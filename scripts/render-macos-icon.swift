@@ -95,7 +95,8 @@ func diskWidthFraction(_ image: NSBitmapImageRep) -> Double {
     }
     return Double(best) / Double(tileW)
 }
-guard let reference = NSBitmapImageRep(contentsOf: URL(fileURLWithPath: arguments[3])) else {
+guard let referenceData = try? Data(contentsOf: URL(fileURLWithPath: arguments[3])),
+      let reference = NSBitmapImageRep(data: referenceData) else {
     fail("Cannot read the generated full-bleed icon reference")
 }
 let referenceWidth = diskWidthFraction(reference)
