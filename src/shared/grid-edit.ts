@@ -4,7 +4,7 @@ import {parseBsonDocument} from './bson-display'
 import {childType,typeName} from './bson-types'
 import {parseMongoDocumentEditor,canSafelyEditMongoDocument} from './bson-editor'
 
-export interface CellDraft {row:number;field:string;text:string;format?:'ejson'|'extended'}
+export interface CellDraft {row:number;field:string;text:string;format?:'ejson'|'extended'|'null'|'empty'|'unset'}
 export interface CellSpec {type:string;text:string}
 const own=(value:unknown,key:string):unknown=>value&&typeof value==='object'&&Object.hasOwn(value,key)?(value as Record<string,unknown>)[key]:undefined
 const numericWrappers:Record<string,string>={Int32:'$numberInt',Int64:'$numberLong',Double:'$numberDouble',Decimal128:'$numberDecimal',ObjectId:'$oid'}
@@ -32,7 +32,7 @@ export function gridCellSpec(result:OperationResult,structure:OperationResult|nu
  }
  if(!['mysql','mariadb','sqlite'].includes(kind)||!keys.length||keys.includes(field))return
  const original=result.rawRows?.[row],column=structure?.rows.find(item=>item.name===field||item.Field===field)
- if(!original||!column||keys.some(key=>!Object.hasOwn(original,key)||original[key]===null)||!Object.hasOwn(original,field)||original[field]===null||original[field]===undefined||/GENERATED|HIDDEN/i.test(column.extra||column.Extra||''))return
+ if(!original||!column||keys.some(key=>!Object.hasOwn(original,key)||original[key]===null)||!Object.hasOwn(original,field)||original[field]===null||original[field]===undefined||/\b(?:VIRTUAL|STORED|PERSISTENT) GENERATED\b|HIDDEN/i.test(column.extra||column.Extra||''))return
  const type=kind==='sqlite'?result.sqliteTypes?.[row]?.[result.columns.indexOf(field)]:(column.type||column.Type||'').toUpperCase()
  if(!type||/BLOB|BINARY|GEOMETRY|JSON|BIT|^NULL|UNKNOWN/.test(type))return
  const text=String(original[field])
@@ -99,7 +99,8 @@ export function prepareGridEdits(result:OperationResult,structure:OperationResul
    for(const draft of items){
     const spec=draft.format?fieldCellSpec(result,structure,kind,keys,row,draft.field):gridCellSpec(result,structure,kind,keys,row,draft.field)
     if(!spec)throw new Error('表格编辑值与原始字段类型不匹配。')
-    doc[draft.field]=fieldDraftValue(kind,spec,draft)
+    if(draft.format==='unset'){if(!Object.hasOwn(doc,draft.field))throw new Error('INVALID_INPUT: 字段不存在');delete doc[draft.field]}
+    else doc[draft.field]=fieldDraftValue(kind,spec,draft)
    }
    mongoEdits.push({original,document:JSON.stringify(doc)})
   }else{
@@ -109,6 +110,7 @@ export function prepareGridEdits(result:OperationResult,structure:OperationResul
    for(const draft of items){
     const spec=draft.format?fieldCellSpec(result,structure,kind,keys,row,draft.field):gridCellSpec(result,structure,kind,keys,row,draft.field)
     if(!spec)throw new Error('表格编辑值与原始字段类型不匹配。')
+    if(draft.format==='null'&&!sqlNullable(structure,draft.field))throw new Error('字段不允许 NULL：'+draft.field)
     changes[draft.field]=fieldDraftValue(kind,spec,draft,original[draft.field]!) as SqlValue
    }
    sqlEdits.push({original:{...original},key:Object.fromEntries(keys.map(key=>[key,original[key]])),changes})
@@ -128,17 +130,25 @@ export function fieldCellSpec(result:OperationResult,structure:OperationResult|n
   const original=result.documents?.[row],meta=result.bsonTypes?.[row]
   if(field==='_id'||!original||!meta||!canSafelyEditMongoDocument(original,meta))return
   const doc=parseBsonDocument(original)
-  if(!doc||!Object.hasOwn(doc,'_id')||!Object.hasOwn(doc,field))return
-  return {type:'EJSON',text:JSON.stringify(doc[field],null,2)}
+  if(!doc||!Object.hasOwn(doc,'_id'))return
+  return {type:'EJSON',text:Object.hasOwn(doc,field)?JSON.stringify(doc[field],null,2):'null'}
  }
  if(!['mysql','mariadb','sqlite'].includes(kind)||!keys.length||keys.includes(field))return
  const original=result.rawRows?.[row],column=structure?.rows.find(item=>item.name===field||item.Field===field)
- if(!original||!column||keys.some(key=>!Object.hasOwn(original,key)||original[key]===null)||!Object.hasOwn(original,field)||/GENERATED|HIDDEN/i.test(column.extra||column.Extra||''))return
+ if(!original||!column||keys.some(key=>!Object.hasOwn(original,key)||original[key]===null)||!Object.hasOwn(original,field)||/\b(?:VIRTUAL|STORED|PERSISTENT) GENERATED\b|HIDDEN/i.test(column.extra||column.Extra||''))return
  const type=kind==='sqlite'?result.sqliteTypes?.[row]?.[result.columns.indexOf(field)]:(column.type||column.Type||'').toUpperCase()
- if(!type||/BLOB|BINARY|GEOMETRY|BIT|UNKNOWN/.test(type)||original[field]===null||original[field]===undefined)return
- return {type,text:String(original[field])}
+ if(!type||/BLOB|BINARY|GEOMETRY|BIT|UNKNOWN/.test(type)||original[field]===undefined)return
+ return {type,text:original[field]===null?'':String(original[field])}
 }
+export function sqlNullable(structure:OperationResult|null,field:string){
+ const col=structure?.rows.find(r=>(r.name??r.Field)===field)
+ return !!col&&['true','yes','1'].includes(String(col.nullable??col.Null??'').toLowerCase())
+}
+export function sqlTextField(type:string){return /^(?:CHAR|VARCHAR|TINYTEXT|TEXT|MEDIUMTEXT|LONGTEXT)\b/i.test(type)}
 export function fieldDraftValue(kind:DatabaseKind,spec:CellSpec,draft:CellDraft,original?:SqlValue):unknown{
+ if(draft.format==='null'){if(kind==='mongodb')return null;return null}
+ if(draft.format==='empty'){if(kind!=='mongodb'&&!sqlTextField(spec.type))throw new Error('表格编辑值与原始字段类型不匹配。');return ''}
+ if(draft.format==='unset')throw new Error('INVALID_INPUT: 不支持删除关系型字段值')
  if(draft.format==='ejson'){
   if(kind!=='mongodb')throw new Error('表格编辑值与原始字段类型不匹配。')
   return JSON.parse(draft.text)

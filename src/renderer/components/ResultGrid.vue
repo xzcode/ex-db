@@ -3,6 +3,8 @@ import { t } from '../i18n'
 import Papa from 'papaparse'
 import GridColumnSettings from './GridColumnSettings.vue'
 import {normalizeGridLayout,visibleGridColumns,gridRange,tsvCell,type GridLayout,type GridPoint} from '../../shared/grid-layout'
+import type {GridMenuAction,GridMenuCan,GridMenuRequest} from '../../shared/cell-menu'
+import {mongoGridTypes,type MongoGridType} from '../../shared/mongo-grid-draft'
 import type {InsertField,InsertMode} from '../../shared/sql-insert-draft'
 import {cellDraftKey,type CellDraft} from '../../shared/grid-edit'
 import type { ColumnAction } from '../../shared/column-actions'
@@ -54,8 +56,11 @@ const props = withDefaults(defineProps<{
   canEditColumn?:(field:string)=>boolean
   insertFields?:InsertField[]
   insertBusy?:boolean
+  mongoInsert?:boolean
+  cellMenu?:boolean
+  cellMenuCan?:GridMenuCan
 }>(), { selected: -1, selectable: false, checked: () => [], offset: 0, showColors:true })
-const emit = defineEmits<{ insertValue:[field:string,text:string];insertMode:[field:string,mode:InsertMode];insertSave:[];insertCancel:[];cellView:[row:number,field:string];stageCells:[drafts:CellDraft[]];exportRows:[indices:number[]];layoutChange:[layout:GridLayout];inlineBegin:[row:number,field:string];inlineInput:[text:string];inlineFinish:[cancel:boolean];columnSelected:[field:string];columnEdit:[field:string]; columnAction:[action:ColumnAction,field:string]; select: [index: number]; open: [index: number]; check: [index: number]; checkAll: []; documentEdit: [index: number]; documentView: [index: number]; documentAction: [action: 'add' | 'copy-value' | 'copy-document' | 'duplicate' | 'delete' | 'null' | 'empty' | 'filter', index: number, field?: string] }>()
+const emit = defineEmits<{ cellMenuAction:[request:GridMenuRequest];insertValue:[field:string,text:string];insertMode:[field:string,mode:InsertMode];insertType:[field:string,type:MongoGridType];insertSave:[];insertCancel:[];cellView:[row:number,field:string];stageCells:[drafts:CellDraft[]];exportRows:[indices:number[]];layoutChange:[layout:GridLayout];inlineBegin:[row:number,field:string];inlineInput:[text:string];inlineFinish:[cancel:boolean];columnSelected:[field:string];columnEdit:[field:string]; columnAction:[action:ColumnAction,field:string]; select: [index: number]; open: [index: number]; check: [index: number]; checkAll: []; documentEdit: [index: number]; documentView: [index: number]; documentAction: [action: 'add' | 'copy-value' | 'copy-document' | 'duplicate' | 'delete' | 'null' | 'empty' | 'filter', index: number, field?: string] }>()
 const mongo = computed(() => props.bsonTypes !== undefined)
 const rowHeight = computed(() => gridRowHeight(preferences.value,mongo.value))
 const headerHeight = computed(() => Math.max(mongo.value?28:34,preferences.value.records.fontSize+12))
@@ -70,6 +75,32 @@ let frame = 0
 let stopResize: (() => void) | undefined
 const rowMenu = ref<{ index: number; x: number; y: number; field?: string }>()
 const menuHost = ref<HTMLElement>()
+const subMenuHost=ref<HTMLElement>()
+const rowSubmenu=ref<{name:'type'|'uuid'|'copy'|'filter'|'sort';x:number;y:number}>()
+const canMenu=(action:GridMenuAction)=>!!rowMenu.value&&!!props.cellMenuCan?.(action,rowMenu.value.index,rowMenu.value.field)
+async function openSubmenu(name:'type'|'uuid'|'copy'|'filter'|'sort',event:MouseEvent){
+ const rect=(event.currentTarget as HTMLElement).getBoundingClientRect(),width=212
+ rowSubmenu.value={name,x:rect.right+width+4<=window.innerWidth?rect.right:Math.max(4,rect.left-width),y:rect.top}
+ await nextTick();if(rowSubmenu.value&&subMenuHost.value)rowSubmenu.value.y=Math.max(4,Math.min(rect.top,window.innerHeight-subMenuHost.value.getBoundingClientRect().height-4))
+}
+async function cellAction(action:GridMenuAction,type?:MongoGridType){
+ const menu=rowMenu.value;if(!menu||!canMenu(action))return
+ const r=range.value,selection=menu.index>=0&&r?{rows:Array.from({length:r.bottom-r.top+1},(_,i)=>r.top+i),fields:displayedColumns.value.slice(r.left,r.right+1)}:undefined
+ closeRowMenu()
+ if(action==='paste'&&menu.index>=0){
+  const snapshot=props.rows
+  try{
+   const text=await window.dbex.readClipboardText()
+   if(snapshot!==props.rows||props.active===false||!props.cellMenuCan?.(action,menu.index,menu.field))return
+   if(/[\t\r\n]/.test(text)){
+    pasteText(text,{row:r?.top??menu.index,column:r?.left??displayedColumns.value.indexOf(menu.field||'')});return
+   }
+   emit('cellMenuAction',{action,row:menu.index,field:menu.field,type,selection,text})
+  }catch{emit('stageCells',[])}
+  return
+ }
+ emit('cellMenuAction',{action,row:menu.index,field:menu.field,type,selection})
+}
 const columnMenu=ref<{field:string;x:number;y:number}>()
 const columnMenuHost=ref<HTMLElement>()
 const selectedColumn=ref('')
@@ -118,16 +149,18 @@ const menuHasField = computed(() => !!menuRaw.value && rowMenu.value?.field !== 
 const menuCanEdit = computed(() => !!props.canEditDocument && !!menuDocument.value && !!menuRaw.value && Object.hasOwn(menuRaw.value, '_id') && canSafelyEditMongoDocument(menuDocument.value, menuMetadata.value))
 const menuCanSetField = computed(() => menuCanEdit.value && menuHasField.value && rowMenu.value?.field !== '_id')
 const menuCanFilter = computed(() => !!props.canFilterDocument && !!menuDocument.value && menuHasField.value && !!mongoFieldFilter(menuDocument.value, menuMetadata.value, rowMenu.value!.field!))
-function closeRowMenu() { rowMenu.value = undefined }
+function closeRowMenu() { rowMenu.value = undefined;rowSubmenu.value=undefined }
 async function openRowMenu(event: MouseEvent | KeyboardEvent, index: number) {
-  if (!props.documentMenu || !props.documents?.[index]) return
+  if (!props.cellMenu&&(!props.documentMenu || !props.documents?.[index])) return
   event.preventDefault(); event.stopPropagation()
-  closeColumnMenu()
-  emit('select', index)
+  closeColumnMenu();rowSubmenu.value=undefined
+  if(index>=0)emit('select', index)
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
   const mouse = 'clientX' in event
-  const target = event.target instanceof Element ? event.target.closest<HTMLElement>('td[data-mongo-field]') : null
-  rowMenu.value = { index, field: target?.dataset.mongoField, x: Math.max(4, Math.min(mouse ? event.clientX : rect.left + 20, window.innerWidth - 260)), y: Math.max(4, Math.min(mouse ? event.clientY : rect.bottom, window.innerHeight - 100)) }
+  const target = event.target instanceof Element ? event.target.closest<HTMLElement>('td[data-grid-field]') : null
+  const field=target?.dataset.gridField||(index>=0&&focus.value?.row===index?displayedColumns.value[focus.value.column]:undefined)
+  if(props.cellMenu&&index>=0&&field&&!inRange(index,displayedColumns.value.indexOf(field)))focusCell(index,displayedColumns.value.indexOf(field))
+  rowMenu.value = { index, field, x: Math.max(4, Math.min(mouse ? event.clientX : rect.left + 20, window.innerWidth - 268)), y: Math.max(4, Math.min(mouse ? event.clientY : rect.bottom, window.innerHeight - 100)) }
   await nextTick()
   if (!rowMenu.value || !menuHost.value) return
   rowMenu.value.y = Math.max(4, Math.min(rowMenu.value.y, window.innerHeight - menuHost.value.getBoundingClientRect().height - 4))
@@ -146,10 +179,11 @@ function menuAction(action: 'view' | 'edit' | 'add' | 'copy-value' | 'copy-docum
   else if (action === 'view') emit('documentView', menu.index)
   else emit('documentAction', action, menu.index, menu.field)
 }
-function outside(event: PointerEvent) { if (rowMenu.value && !menuHost.value?.contains(event.target as Node)) closeRowMenu();if(columnMenu.value&&!columnMenuHost.value?.contains(event.target as Node))closeColumnMenu() }
+function outside(event: PointerEvent) { if (rowMenu.value && !menuHost.value?.contains(event.target as Node)&&!subMenuHost.value?.contains(event.target as Node)) closeRowMenu();if(columnMenu.value&&!columnMenuHost.value?.contains(event.target as Node))closeColumnMenu() }
 function escapeMenu(event: KeyboardEvent) { if (event.key === 'Escape'){closeRowMenu();closeColumnMenu()} }
 watch(() => props.rows,()=>{closeRowMenu();closeColumnMenu();anchor.value=undefined;focus.value=undefined})
 watch(() => props.documentMenu, closeRowMenu)
+watch(()=>props.cellMenu,closeRowMenu)
 const parsed = computed(() => props.documents?.map(parseBsonDocument) || [])
 const layoutKey=computed(()=>props.layoutScope?'dbex.grid-layout.v1:'+props.layoutScope:'')
 function readLayout(){try{return normalizeGridLayout(layoutKey.value?JSON.parse(localStorage.getItem(layoutKey.value)||'null'):null,props.columns)}catch{return normalizeGridLayout(null,props.columns)}}
@@ -222,9 +256,13 @@ function pasteRange(e:ClipboardEvent){
  if(props.insertFields||!props.workspaceTools||!focus.value||e.target instanceof HTMLInputElement||e.target instanceof HTMLTextAreaElement)return
  const text=e.clipboardData?.getData('text/plain');if(text===undefined)return
  e.preventDefault()
+ pasteText(text,range.value?{row:range.value.top,column:range.value.left}:focus.value)
+}
+function pasteText(text:string,start:GridPoint){
+ if(props.insertFields||!props.workspaceTools||start.column<0||start.row<0)return
  const parsed=Papa.parse<string[]>(text.replace(/\r?\n$/,''),{delimiter:'\t',skipEmptyLines:false})
  if(parsed.errors.length||!parsed.data.length){emit('stageCells',[]);return}
- const cells:CellDraft[]=[],start=range.value?{row:range.value.top,column:range.value.left}:focus.value
+ const cells:CellDraft[]=[]
  for(const [r,values] of parsed.data.entries())for(const [c,value] of values.entries()){
   const field=displayedColumns.value[start.column+c],row=start.row+r
   if(!field||row>=props.rows.length){emit('stageCells',[]);return}
@@ -237,6 +275,7 @@ function keyGrid(e:KeyboardEvent){
  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='a'){e.preventDefault();if(props.rows.length&&displayedColumns.value.length){anchor.value={row:0,column:0};focus.value={row:props.rows.length-1,column:displayedColumns.value.length-1}}return}
  if(!focus.value){if(['ArrowDown','ArrowUp','ArrowLeft','ArrowRight','Enter','Tab'].includes(e.key))focusCell(0,0);else return}
  const f=focus.value!
+ if(e.shiftKey&&e.key==='F10'&&props.cellMenu){e.preventDefault();void openRowMenu(e,f.row);return}
  if(e.key==='F2'||e.key==='Enter'){e.preventDefault();const field=displayedColumns.value[f.column]!;if(props.canInlineEdit?.(f.row,field))emit('inlineBegin',f.row,field);else emit('cellView',f.row,field);return}
  const delta:Record<string,[number,number]>={ArrowLeft:[0,-1],ArrowRight:[0,1],ArrowUp:[-1,0],ArrowDown:[1,0],Tab:[0,e.shiftKey?-1:1]}
  const d=delta[e.key];if(!d)return
@@ -300,7 +339,7 @@ const autoWidths = computed(() => {
   }
   return out
 })
-function columnWidth(key: string): number { return widths.value[key] || autoWidths.value[key] || 100 }
+function columnWidth(key: string): number { const width=widths.value[key] || autoWidths.value[key] || 100;return props.mongoInsert?Math.max(210,width):width }
 const tableWidth = computed(() => (props.selectable?76:38) + displayedColumns.value.reduce((sum, column) => sum + columnWidth(column), 0))
 function resizeColumn(event: PointerEvent, key: string) {
   event.preventDefault()
@@ -401,7 +440,7 @@ function display(value: unknown): string {
       </tr></thead>
       <tbody>
         <tr v-if="topSpace" class="virtual-spacer" aria-hidden="true"><td :colspan="columnCount" :style="{ height: topSpace + 'px' }"></td></tr>
-        <tr v-for="item in visibleRows" :key="item.index" :data-row-index="item.index" :aria-rowindex="item.index + 2" :class="{ selected: selected === item.index, 'record-stripe': preferences.records.stripes > 0 && (offset + item.index + 1) % preferences.records.stripes === 0 }" @click="selectedColumn='';emit('select', item.index)" @dblclick="emit('open', item.index)" :tabindex="documentMenu ? 0 : undefined" @contextmenu="openRowMenu($event, item.index)" @keydown.shift.f10="openRowMenu($event, item.index)">
+        <tr v-for="item in visibleRows" :key="item.index" :data-row-index="item.index" :aria-rowindex="item.index + 2" :class="{ selected: selected === item.index, 'record-stripe': preferences.records.stripes > 0 && (offset + item.index + 1) % preferences.records.stripes === 0 }" @click="selectedColumn='';emit('select', item.index)" @dblclick="emit('open', item.index)" :tabindex="documentMenu||cellMenu ? 0 : undefined" @contextmenu="openRowMenu($event, item.index)" @keydown.shift.f10="openRowMenu($event, item.index)">
           <td v-if="selectable" class="number-cell"><input type="checkbox" :aria-label="t('选择第 {0} 行', [item.index + 1])" :checked="checked.includes(item.index)" @click.stop @change="emit('check', item.index)" /></td>
           <td class="number-cell">{{ offset + item.index + 1 }}</td>
           <td v-for="(column, visibleIndex) in displayedColumns" :data-visible-column="visibleIndex" @click="selectCell($event,item.index,visibleIndex)" :key="column"
@@ -419,12 +458,12 @@ function display(value: unknown): string {
           </td>
         </tr>
         <tr v-if="bottomSpace" class="virtual-spacer" aria-hidden="true"><td :colspan="columnCount" :style="{ height: bottomSpace + 'px' }"></td></tr>
-        <tr v-if="insertFields" class="sql-insert-row" :aria-label="t('新增记录')" :aria-rowindex="rows.length+2">
+        <tr v-if="insertFields" @contextmenu="openRowMenu($event,-1)" :class="['sql-insert-row',{'mongo-insert-row':mongoInsert}]" :aria-label="t('新增记录')" :aria-rowindex="rows.length+2">
           <td v-if="selectable" class="number-cell"></td><td class="number-cell" :title="t('待保存修改')">*</td>
           <td v-for="column in displayedColumns" :key="column" :data-grid-field="column" :style="pinStyle(column)">
             <div v-if="insertField(column)" class="sql-insert-cell">
-              <input class="sql-insert-input" :data-insert-field="column" :data-required="insertField(column)!.required" :data-auto="insertField(column)!.automatic" :aria-label="t('新增')+' '+column" :title="column+' · '+insertField(column)!.type" :disabled="insertBusy||insertField(column)!.generated" :value="insertField(column)!.mode==='value'?insertField(column)!.text:''" :placeholder="insertField(column)!.generated?'GENERATED':insertField(column)!.mode==='null'?'NULL':insertField(column)!.automatic?'AUTO':insertField(column)!.required?'':insertField(column)!.defaultValue??'DEFAULT'" :class="{'insert-required':insertField(column)!.required&&insertField(column)!.mode==='default'}" spellcheck="false" @input="emit('insertValue',column,($event.target as HTMLInputElement).value)" @keydown="insertKey($event,column)"/>
-              <select v-if="!insertField(column)!.generated" class="sql-insert-mode" :aria-label="column+' · '+t('默认值')" :title="t('默认值')+' / NULL / '+t('字段值')" :disabled="insertBusy" :value="insertField(column)!.mode" @change="emit('insertMode',column,($event.target as HTMLSelectElement).value as InsertMode)" @keydown.esc.stop.prevent="emit('insertCancel')"><option value="default">DEFAULT</option><option value="value">{{t('字段值')}}</option><option value="null" :disabled="!insertField(column)!.nullable">NULL</option></select>
+              <input class="sql-insert-input" :data-insert-field="column" :data-required="insertField(column)!.required" :data-auto="insertField(column)!.automatic" :aria-label="t('新增')+' '+column" :title="column+' · '+insertField(column)!.type" :disabled="insertBusy||insertField(column)!.generated" :value="insertField(column)!.mode==='value'?insertField(column)!.text:''" :placeholder="insertField(column)!.generated?'GENERATED':insertField(column)!.mode==='null'?'NULL':insertField(column)!.automatic?'AUTO':insertField(column)!.required?'':insertField(column)!.defaultValue??(mongoInsert?'MISSING':'DEFAULT')" :class="{'insert-required':insertField(column)!.required&&insertField(column)!.mode==='default'}" spellcheck="false" @input="emit('insertValue',column,($event.target as HTMLInputElement).value)" @keydown="insertKey($event,column)"/>
+              <select v-if="mongoInsert" class="mongo-insert-type" :aria-label="column+' · '+t('值类型')" :title="t('值类型')" :disabled="insertBusy" :value="insertField(column)!.bsonType" @change="emit('insertType',column,($event.target as HTMLSelectElement).value as MongoGridType)"><option v-for="type in mongoGridTypes" :key="type" :value="type">{{type}}</option></select><select v-if="!insertField(column)!.generated" class="sql-insert-mode" :aria-label="column+' · '+t('默认值')" :title="t('默认值')+' / NULL / '+t('字段值')" :disabled="insertBusy" :value="insertField(column)!.mode" @change="emit('insertMode',column,($event.target as HTMLSelectElement).value as InsertMode)" @keydown.esc.stop.prevent="emit('insertCancel')"><option value="default">{{mongoInsert?'MISSING':'DEFAULT'}}</option><option value="value">{{t('字段值')}}</option><option value="null" :disabled="!insertField(column)!.nullable">NULL</option></select>
             </div>
           </td>
         </tr>
@@ -439,7 +478,50 @@ function display(value: unknown): string {
         <div class="context-menu-divider"></div>
         <button class="context-action" type="button" role="menuitem" @click="columnAction('filter')"><span class="column-menu-symbol"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 4h18l-7 8v6l-4 2v-8z"/></svg></span>{{ t('添加筛选') }}</button>
       </div>
-      <div v-if="rowMenu" ref="menuHost" class="connection-context-menu mongo-row-menu" :style="{ left: rowMenu.x + 'px', top: rowMenu.y + 'px' }" @contextmenu.prevent @pointerdown.stop>
+      <div v-if="rowMenu&&cellMenu" ref="menuHost" :class="['connection-context-menu','grid-cell-menu',mongo?'mongo-row-menu':'sql-row-menu']" :style="{left:rowMenu.x+'px',top:rowMenu.y+'px'}" @contextmenu.prevent @pointerdown.stop>
+        <button class="context-action" :disabled="!canMenu('empty')" @pointerenter="rowSubmenu=undefined" @click="cellAction('empty')">{{t('设为空字符串')}}</button>
+        <button class="context-action" :disabled="!canMenu('null')" @pointerenter="rowSubmenu=undefined" @click="cellAction('null')">{{t('设为 NULL')}}</button>
+        <button v-if="mongo" class="context-action submenu-trigger" :disabled="!canMenu('type')" @mouseenter="canMenu('type')&&openSubmenu('type',$event)" @click="openSubmenu('type',$event)">{{t('值类型')}}<span>›</span></button>
+        <button v-if="mongo" class="context-action" :disabled="!canMenu('unset')" @pointerenter="rowSubmenu=undefined" @click="cellAction('unset')">{{t('删除值')}}</button>
+        <button v-else class="context-action submenu-trigger" :disabled="!canMenu('uuid')" @mouseenter="canMenu('uuid')&&openSubmenu('uuid',$event)" @click="openSubmenu('uuid',$event)">{{t('生成 UUID')}}<span>›</span></button>
+        <button v-if="!mongo&&rowMenu.index>=0" class="context-action" :disabled="!canMenu('field-editor')" @pointerenter="rowSubmenu=undefined" @click="cellAction('field-editor')">{{t('在单元格编辑器中编辑')}}</button>
+        <template v-if="rowMenu.index>=0"><div class="context-menu-divider"/>
+          <button v-if="mongo" class="context-action" :disabled="!canMenu('add')" @pointerenter="rowSubmenu=undefined" @click="cellAction('add')">{{t('新增文档')}}…</button>
+          <button v-if="mongo" class="context-action" :disabled="!canMenu('view')" @pointerenter="rowSubmenu=undefined" @click="cellAction('view')">{{t('查看文档')}}</button>
+          <button v-if="mongo" class="context-action" :disabled="!canMenu('edit')" @pointerenter="rowSubmenu=undefined" @click="cellAction('edit')">{{t('编辑文档')}}…</button>
+          <button v-if="mongo" class="context-action" :disabled="!canMenu('duplicate')" @pointerenter="rowSubmenu=undefined" @click="cellAction('duplicate')">{{t('复制为新文档')}}…</button>
+          <button class="context-action danger" :disabled="!canMenu('delete')" @pointerenter="rowSubmenu=undefined" @click="cellAction('delete')">{{t(mongo?'删除文档':'删除记录')}}…</button>
+        </template>
+        <div class="context-menu-divider"/>
+        <button class="context-action" :disabled="!canMenu('copy-value')" @pointerenter="rowSubmenu=undefined" @click="cellAction('copy-value')">{{t('复制字段值')}}</button>
+        <button class="context-action" :disabled="!canMenu('copy-name')" @pointerenter="rowSubmenu=undefined" @click="cellAction('copy-name')">{{t('复制字段名称')}}</button>
+        <button v-if="mongo&&rowMenu.index>=0" class="context-action" :disabled="!canMenu('copy-document')" @pointerenter="rowSubmenu=undefined" @click="cellAction('copy-document')">{{t('复制完整文档')}}</button>
+        <button v-if="rowMenu.index>=0" class="context-action submenu-trigger" :disabled="!canMenu('copy-tsv-data')" @mouseenter="canMenu('copy-tsv-data')&&openSubmenu('copy',$event)" @click="openSubmenu('copy',$event)">{{t('复制为')}}<span>›</span></button>
+        <button class="context-action" :disabled="!canMenu('paste')" @pointerenter="rowSubmenu=undefined" @click="cellAction('paste')">{{t('粘贴')}}</button>
+        <template v-if="rowMenu.index>=0"><button class="context-action" :disabled="!canMenu('save-data')||rangeCount>1" @pointerenter="rowSubmenu=undefined" @click="cellAction('save-data')">{{t('保存数据为')}}…</button>
+          <div class="context-menu-divider"/><button class="context-action" @pointerenter="rowSubmenu=undefined" @click="cellAction('toggle-filter')">{{t('显示/隐藏筛选与排序')}}</button>
+          <button class="context-action submenu-trigger" :disabled="!canMenu('filter-custom')" @mouseenter="canMenu('filter-custom')&&openSubmenu('filter',$event)" @click="openSubmenu('filter',$event)">{{t('筛选')}}<span>›</span></button>
+          <button class="context-action" :disabled="!canMenu('filter')" @pointerenter="rowSubmenu=undefined" @click="cellAction('filter')">{{t('按此值筛选')}}</button>
+          <button class="context-action submenu-trigger" :disabled="!canMenu('sort-asc')" @mouseenter="canMenu('sort-asc')&&openSubmenu('sort',$event)" @click="openSubmenu('sort',$event)">{{t('排序')}}<span>›</span></button>
+          <button class="context-action" :disabled="!canMenu('clear-filter')" @pointerenter="rowSubmenu=undefined" @click="cellAction('clear-filter')">{{t('移除所有筛选与排序')}}</button><div class="context-menu-divider"/><button class="context-action" :disabled="!canMenu('refresh')" @pointerenter="rowSubmenu=undefined" @click="cellAction('refresh')">{{t('刷新')}}</button>
+        </template>
+      </div>
+      <div v-if="rowMenu&&rowSubmenu&&cellMenu" ref="subMenuHost" class="connection-context-menu grid-cell-submenu" :style="{left:rowSubmenu.x+'px',top:rowSubmenu.y+'px'}" @contextmenu.prevent @pointerdown.stop>
+        <template v-if="rowSubmenu.name==='type'"><button v-for="type in mongoGridTypes" :key="type" class="context-action" @click="cellAction('type',type)">{{type}}</button></template>
+        <template v-else-if="rowSubmenu.name==='uuid'"><button class="context-action" @click="cellAction('uuid')">UUID (36)</button><button class="context-action" @click="cellAction('uuid-compact')">UUID (32)</button></template>
+        <template v-else-if="rowSubmenu.name==='copy'">
+          <button class="context-action" @click="cellAction('copy-tsv-names')">{{t('TSV（仅字段名称）')}}</button>
+          <button class="context-action" @click="cellAction('copy-tsv-data')">{{t('TSV（仅数据）')}}</button>
+          <button class="context-action" @click="cellAction('copy-tsv-both')">{{t('TSV（字段名称和数据）')}}</button>
+          <div class="context-menu-divider"/>
+          <button v-if="!mongo" class="context-action" :disabled="!canMenu('copy-insert')" @click="cellAction('copy-insert')">INSERT</button>
+          <button v-if="!mongo" class="context-action" :disabled="!canMenu('copy-update')" @click="cellAction('copy-update')">UPDATE</button>
+          <button class="context-action" :disabled="!canMenu('copy-json')" @click="cellAction('copy-json')">JSON / EJSON</button><button class="context-action" @click="cellAction('copy-csv')">CSV</button>
+        </template>
+        <template v-else-if="rowSubmenu.name==='filter'"><button class="context-action" :disabled="!canMenu('filter')" @click="cellAction('filter')">{{t('等于此值')}}</button><button class="context-action" :disabled="!canMenu('filter-ne')" @click="cellAction('filter-ne')">{{t('不等于此值')}}</button><button class="context-action" @click="cellAction('filter-custom')">{{t('添加筛选')}}</button></template>
+        <template v-else><button class="context-action" @click="cellAction('sort-asc')">{{t('升序排序')}}</button><button class="context-action" @click="cellAction('sort-desc')">{{t('降序排序')}}</button><button class="context-action" :disabled="!canMenu('clear-sort')" @click="cellAction('clear-sort')">{{t('移除所有排序')}}</button></template>
+      </div>
+      <div v-else-if="rowMenu&&!cellMenu" ref="menuHost" class="connection-context-menu mongo-row-menu" :style="{ left: rowMenu.x + 'px', top: rowMenu.y + 'px' }" @contextmenu.prevent @pointerdown.stop>
         <button class="context-action" type="button" @click="menuAction('view')">{{ t('查看文档') }}</button>
         <button class="context-action" type="button" :disabled="!menuCanEdit" @click="menuAction('edit')">{{ t('编辑文档') }}…</button>
         <button class="context-action" type="button" :disabled="!canAddDocument" @click="menuAction('add')">{{ t('新增文档') }}…</button>
@@ -482,12 +564,13 @@ function display(value: unknown): string {
 .configured-grid.data-table tbody tr.record-stripe:not(.selected):not(:hover) td:not(.has-bson-color) { background:color-mix(in srgb,var(--panel-raised) 70%,var(--panel)); }
 .grid-tools{display:flex;align-items:center;flex-wrap:wrap;gap:5px;padding:4px 8px;background:var(--toolbar-bg);border-bottom:1px solid var(--border);flex:none}.grid-tools input{max-width:160px;min-width:80px}.data-table td.grid-range-cell{box-shadow:inset 0 0 0 1px var(--accent);background:color-mix(in srgb,var(--selected) 68%,var(--panel))}.data-table td.grid-focus-cell{outline:2px solid var(--accent);outline-offset:-2px}.data-table td.grid-search-match .grid-value{text-decoration:underline;text-decoration-color:var(--warning);text-decoration-thickness:2px}.data-table td.grid-pinned-cell{background-color:var(--panel-raised)}.grid-tools+.grid-scroll .data-table .number-cell:first-child{position:sticky;inset-inline-start:0;z-index:3;background:var(--header-bg)}.grid-tools+.grid-scroll .data-table th[style*=sticky]{z-index:4!important}
 
-.sql-insert-row td{background:var(--selected)!important;padding:0 2px;overflow:visible}
+.grid-cell-menu{width:264px;z-index:85}.grid-cell-submenu{width:212px;z-index:86}.grid-cell-menu .submenu-trigger{display:flex;align-items:center;justify-content:space-between}.grid-cell-submenu .context-action{padding:5px 9px}.grid-cell-menu .context-action:disabled{opacity:.45}.sql-insert-row td{background:var(--selected)!important;padding:0 2px;overflow:visible}
 .sql-insert-row .number-cell{font-weight:700;color:var(--accent)}
 .sql-insert-cell{display:flex;align-items:center;min-width:0;gap:2px;height:var(--record-height)}
 .sql-insert-input{width:0;flex:1;min-width:0;height:calc(var(--record-height) - 5px);padding:2px 4px;border:1px solid transparent;background:var(--panel);color:var(--text);font:inherit}
 .sql-insert-input:focus{outline:1px solid var(--accent);border-color:var(--accent)}
 .sql-insert-input.insert-required{border-bottom-color:var(--accent)}
+.mongo-insert-type{flex:0 0 80px;width:80px;min-width:0;height:calc(var(--record-height) - 5px);font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--border-soft)}
 .sql-insert-mode{flex:0 0 20px;width:20px;min-width:0;padding:0;height:calc(var(--record-height) - 5px);font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--border-soft)}
 </style>
 

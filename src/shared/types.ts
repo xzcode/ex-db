@@ -345,6 +345,7 @@ export interface DbExAPI {
   clickhouseTransfer(sessionId:string,input:ClickHouseTransfer):Promise<{bytes:number}|null>
   validateMongoDocument(document: string, original?: string): Promise<void>
   copyText(value: string): Promise<void>
+  readClipboardText(): Promise<string>
   cancel(sessionId: string): Promise<void>
   setWriteAccess(sessionId: string, enabled: boolean): Promise<SessionInfo>
   listBrowseProfiles(id:string,database:string,entity:string):Promise<import('./browse-profile').BrowseProfile[]>
@@ -362,6 +363,7 @@ export interface DbExAPI {
   deleteSnippet(id: string): Promise<void>
   importFile(): Promise<FileImport | null>
   exportFile(name: string, content: string, format: 'csv' | 'json' | 'text'): Promise<boolean>
+  exportBinaryFile(name:string,base64:string):Promise<boolean>
   importConnections(): Promise<number>
   exportConnections(id?: string): Promise<boolean>
   importSshConfig(): Promise<SshImportResult | null>

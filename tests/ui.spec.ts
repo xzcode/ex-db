@@ -222,6 +222,7 @@ async function installBridge(page: Page) {
         if(op.action==='mysql.updateBatch'||op.action==='mongo.replaceBatch')return {columns:[],rows:[],affectedRows:op.edits.length,gridBatch:{total:op.edits.length,completed:op.edits.length,atomic:op.action==='mysql.updateBatch'}}
         if (op.action === 'mysql.begin') return { columns: [], rows: [], transaction: true }
         if (op.action === 'mysql.commit' || op.action === 'mysql.rollback') return { columns: [], rows: [], transaction: false }
+        if(op.action==='mongo.find'&&(window as any).__dbexEmptyMongo)return {columns:[],rows:[],documents:[],bsonTypes:[],queryReadOnly:true}
         if (op.action === 'mongo.find' || op.action === 'mongo.aggregate') return { columns: ['_id', 'name', 'createdAt', 'score', 'nullable', 'nested'], rows: [{ _id: '64b000000000000000000001', name: 'Ada', createdAt: 'date', score: '7', nullable: 'NULL', nested: '{...}' }, { _id: '64b000000000000000000002', name: 'Grace', score: '7', nullable: 'NULL' }, { _id: '64b000000000000000000003', name: 'Lin', score: '7' }], documents: [document, secondDocument, thirdDocument], bsonTypes: mongoMetadata, queryReadOnly:true, durationMs: 3, nextOffset: op.action === 'mongo.find' && (op.offset || 0) < 400 ? (op.offset || 0) + op.limit : undefined }
         if (op.action === 'mysql.inspect') return { columns: [], rows: [], inspection: { kind: 'table', metrics: [{ label: '存储引擎', value: 'InnoDB' }, { label: '记录数（估算）', value: '1234', format: 'estimate' }, { label: '数据大小', value: '32768', format: 'bytes' }], definition: 'CREATE TABLE users (id BIGINT PRIMARY KEY, name VARCHAR(255));' } }
         if (op.action === 'mongo.inspect') return { columns: [], rows: [], inspection: { kind: 'collection', metrics: [{ label: '文档数', value: '3' }, { label: '已固定', value: 'false', format: 'boolean' }, { label: '存储大小', value: '32768', format: 'bytes' }], definition: 'db.getSiblingDB("app").createCollection('+JSON.stringify(op.entity)+');\n\ndb.getSiblingDB("app").getCollection('+JSON.stringify(op.entity)+').createIndex({ "score": Int32("1") }, { "name": "score_1" });' } }
@@ -257,6 +258,8 @@ async function installBridge(page: Page) {
       async cancelFileTransfer(id:string){if(fileJob?.id===id)fileJob.state='cancelled'},
       async cancel(id: string) { calls.push({ action: 'cancel', id }) },
       async copyText(value: string) { calls.push({ action: 'copyText', value }) },
+      async readClipboardText(){return (window as any).__dbexClipboardText||''},
+      async exportBinaryFile(name:string,base64:string){calls.push({action:'exportBinary',name,base64});return true},
       async validateMongoDocument(document: string, original?: string) { calls.push({ action: 'validateMongoDocument', document, original }) },
       async setWriteAccess(id: string, writable: boolean) { sessions[id] = { ...sessions[id], writable }; calls.push({ action: 'writeAccess', id, writable }); return sessions[id] },
       async listSavedQueries(id:string,database:string,mode:string) {
@@ -713,15 +716,14 @@ test('MongoDB row and cell menu copies exact values, prepares duplicate and fiel
   await page.getByRole('button', { name: '只读 · 启用写入', exact: true }).click()
   await cell.click({ button: 'right' })
   await menu.getByRole('button', { name: '复制为新文档…', exact: true }).click()
-  const draft = page.getByRole('dialog', { name: '新增记录' })
-  await expect(draft.locator('.document-editor')).toContainText('Int32')
-  await expect(draft.locator('.document-editor')).not.toContainText('"_id"')
-  await draft.getByRole('button', { name: '取消', exact: true }).click()
+  const draft = page.locator('.workbench:visible .mongo-insert-row')
+  await expect(draft.getByLabel('新增 score',{exact:true})).toHaveValue('{"$numberInt":"7"}')
+  await expect(draft.getByLabel('新增 _id',{exact:true})).toHaveValue('')
+  await page.locator('.workbench:visible').getByRole('button',{name:'取消表格修改',exact:true}).click()
   await cell.click({ button: 'right' })
   await menu.getByRole('button', { name: '设为 NULL', exact: true }).click()
-  const edit = page.getByRole('dialog', { name: '编辑文档' })
-  await expect(edit.locator('.document-editor')).toContainText('null')
-  await edit.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(cell).toContainText('NULL')
+  await page.locator('.workbench:visible').getByRole('button',{name:'取消表格修改',exact:true}).click()
   await expect.poll(() => page.evaluate(() => (window as any).__dbexCalls.filter((c: any) => ['mongo.insert','mongo.replace','mongo.delete'].includes(c.action)).length)).toBe(0)
   await cell.click({ button: 'right' })
   await menu.getByRole('button', { name: '按此值筛选', exact: true }).click()
@@ -3264,4 +3266,86 @@ test('MySQL inline insert on empty table: defaults, exact decimal, NULL, cancell
  await expect(draft).toHaveCount(0)
  await expect.poll(()=>page.evaluate(()=>((window as any).__dbexCalls as any[]).filter(c=>c.action==='mysql.insert').at(-1)?.values)).toEqual({name:''})
  await expect(work.locator('tr[data-row-index]')).toHaveCount(2)
+})
+
+test('MongoDB inline insert from the grid stages exact BSON and arbitrary fields without a document dialog',async({page})=>{
+ await connect(page,'Mongo Local');await openUsers(page)
+ const work=page.locator('.workbench:visible'),draft=work.locator('.mongo-insert-row')
+ await expect(work.getByRole('button',{name:'新增',exact:true})).toBeDisabled()
+ await work.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await work.getByRole('button',{name:'新增',exact:true}).click()
+ await expect(draft).toBeVisible()
+ await expect(work.getByRole('dialog',{name:'新增记录'})).toHaveCount(0)
+ await expect(draft.getByLabel('新增 _id',{exact:true})).toHaveAttribute('placeholder','AUTO')
+ await draft.getByLabel('新增 name',{exact:true}).fill('Inline')
+ await draft.getByLabel('score · 值类型',{exact:true}).selectOption('Int64')
+ await draft.getByLabel('新增 score',{exact:true}).fill('9223372036854775807')
+ await work.getByLabel('字段名称',{exact:true}).fill('newField')
+ await work.getByRole('button',{name:'新增字段',exact:true}).click()
+ await draft.getByLabel('newField · 默认值',{exact:true}).selectOption('null')
+ await expect.poll(()=>page.evaluate(()=>((window as any).__dbexCalls as any[]).filter(c=>c.action==='mongo.insert').length)).toBe(0)
+ await work.getByRole('button',{name:'保存表格修改',exact:true}).click()
+ await expect(draft).toHaveCount(0)
+ await expect.poll(()=>page.evaluate(()=>JSON.parse(((window as any).__dbexCalls as any[]).filter(c=>c.action==='mongo.insert').at(-1)?.documents[0]))).toEqual({name:'Inline',score:{$numberLong:'9223372036854775807'},newField:null})
+})
+test('SQL cell menu supports typed UUID staging, copy field name and preserves read-only safety',async({page})=>{
+ await page.evaluate(()=>{(window as any).__dbexInsertFixture=true;(window as any).__dbexInsertRows=[{id:'1',name:'Ada',email:null,amount:null,calculated:'7'}]})
+ await connect(page,'MySQL Local');await openUsers(page)
+ const work=page.locator('.workbench:visible'),cell=work.locator('tr[data-row-index="0"] [data-grid-field="name"]'),menu=page.locator('.sql-row-menu')
+ await cell.click({button:'right'})
+ await expect(menu.getByRole('button',{name:'生成 UUID',exact:false})).toBeDisabled()
+ await menu.getByRole('button',{name:'复制字段名称',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=>((window as any).__dbexCalls as any[]).filter(c=>c.action==='copyText').at(-1)?.value)).toBe('name')
+ await work.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await cell.click({button:'right'})
+ await menu.getByRole('button',{name:'生成 UUID',exact:false}).hover()
+ await page.locator('.grid-cell-submenu').getByRole('button',{name:'UUID (32)',exact:true}).click()
+ await expect(cell.locator('.grid-value')).toHaveText(/^[0-9a-f]{32}$/)
+ await expect.poll(()=>page.evaluate(()=>((window as any).__dbexCalls as any[]).filter(c=>c.action==='mysql.updateBatch').length)).toBe(0)
+ await work.getByRole('button',{name:'取消表格修改',exact:true}).click()
+ await expect(cell.locator('.grid-value')).toHaveText('Ada')
+})
+
+test('Navicat-style SQL context copy submenu exports TSV and SQL and stages clipboard data',async({page})=>{
+ await page.evaluate(()=>{(window as any).__dbexInsertFixture=true;(window as any).__dbexInsertRows=[{id:'1',name:'Ada',email:'ada@example.test',amount:null,calculated:'7'},{id:'2',name:'Grace',email:'grace@example.test',amount:null,calculated:'7'}]})
+ await connect(page,'MySQL Local');await openUsers(page)
+ const work=page.locator('.workbench:visible'),first=work.locator('tr[data-row-index="0"] [data-grid-field="name"]'),last=work.locator('tr[data-row-index="1"] [data-grid-field="email"]'),menu=page.locator('.sql-row-menu'),sub=page.locator('.grid-cell-submenu')
+ await first.click();await last.click({modifiers:['Shift']})
+ await first.click({button:'right'})
+ await menu.getByRole('button',{name:'复制为',exact:false}).hover()
+ await sub.getByRole('button',{name:'TSV（字段名称和数据）',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=>((window as any).__dbexCalls as any[]).filter(c=>c.action==='copyText').at(-1)?.value)).toBe('name\temail\nAda\tada@example.test\nGrace\tgrace@example.test')
+ await first.click()
+ await first.click({button:'right'})
+ await menu.getByRole('button',{name:'复制为',exact:false}).hover()
+ await sub.getByRole('button',{name:'UPDATE',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=>((window as any).__dbexCalls as any[]).filter(c=>c.action==='copyText').at(-1)?.value)).toContain("SET \x60name\x60 = 'Ada' WHERE \x60id\x60 = 1")
+ await work.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await page.evaluate(()=>{(window as any).__dbexClipboardText='New name\tnew@example.test'})
+ await first.click({button:'right'})
+ await menu.getByRole('button',{name:'粘贴',exact:true}).click()
+ await expect(first.locator('.grid-value')).toHaveText('New name')
+ await expect(work.locator('tr[data-row-index="0"] [data-grid-field="email"] .grid-value')).toHaveText('new@example.test')
+ await work.getByRole('button',{name:'取消表格修改',exact:true}).click()
+ await expect(first.locator('.grid-value')).toHaveText('Ada')
+})
+
+test('MongoDB empty collection supports a new top-level field and omitted automatic id',async({page})=>{
+ await page.evaluate(()=>{(window as any).__dbexEmptyMongo=true})
+ await connect(page,'Mongo Local')
+ const tree=page.locator('.resource-list[data-active-session="true"]')
+ await tree.locator('.resource-node').filter({hasText:'app'}).first().click()
+ await tree.locator('.resource-node[data-object-category="collections"]').click()
+ await tree.locator('.child-node').filter({hasText:'users'}).click()
+ const work=page.locator('.workbench:visible'),draft=work.locator('.mongo-insert-row')
+ await expect(work.locator('.empty-grid')).toBeVisible()
+ await work.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await work.getByRole('button',{name:'新增',exact:true}).click()
+ await expect(draft.getByLabel('新增 _id',{exact:true})).toHaveAttribute('placeholder','AUTO')
+ await work.getByLabel('字段名称',{exact:true}).fill('firstField')
+ await work.getByRole('button',{name:'新增字段',exact:true}).click()
+ await draft.getByLabel('新增 firstField',{exact:true}).fill('first value')
+ await work.getByRole('button',{name:'保存表格修改',exact:true}).click()
+ await expect(draft).toHaveCount(0)
+ await expect.poll(()=>page.evaluate(()=>JSON.parse(((window as any).__dbexCalls as any[]).filter(c=>c.action==='mongo.insert').at(-1)?.documents[0]))).toEqual({firstField:'first value'})
 })

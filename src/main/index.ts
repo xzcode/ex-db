@@ -428,6 +428,11 @@ function registerIpc(): void {
     if (typeof value !== 'string' || Buffer.byteLength(value, 'utf8') > 2 * 1024 * 1024) throw new Error('LIMIT_EXCEEDED: 剪贴板文本过大')
     clipboard.writeText(value)
   }))
+  ipcMain.handle('clipboard:read-text', handler(async () => {
+    const value=await clipboard.readText()
+    if(Buffer.byteLength(value,'utf8')>2*1024*1024)throw new Error('LIMIT_EXCEEDED: 剪贴板文本过大')
+    return value
+  }))
   ipcMain.handle('mongo:validate-document', handler((_win, document: string, original?: string) => validateMongoDocumentEdit(document, original)))
   ipcMain.handle('sessions:sqlite-backup',sessionHandler(async(win,id:string)=>{
     const info=sessions.info(id)
@@ -552,6 +557,15 @@ function registerIpc(): void {
   ipcMain.handle('snippets:delete', handler((_win, id: string) => snippets.delete(id)))
   ipcMain.handle('files:import', handler(win => openText(win, '选择数据文件（最多4 MiB）')))
   ipcMain.handle('files:export', handler((win, name: string, content: string, format: 'csv' | 'json' | 'text') => saveText(win, name, content, format)))
+  ipcMain.handle('files:export-binary',handler(async(win,name:unknown,base64:unknown)=>{
+    if(typeof name!=='string'||!name||name.length>200||typeof base64!=='string'||base64.length>4*1024*1024||base64.length%4!==0||!/^[A-Za-z0-9+/]*={0,2}$/.test(base64))throw new Error('INVALID_INPUT: 无效的二进制数据')
+    const bytes=Buffer.from(base64,'base64')
+    if(bytes.toString('base64')!==base64)throw new Error('INVALID_INPUT: 无效的二进制数据')
+    const answer=await dialog.showSaveDialog(win,{title:tr('导出当前数据'),defaultPath:basename(name),filters:[{name:tr('所有文件'),extensions:['*']}]})
+    if(answer.canceled||!answer.filePath)return false
+    await writeFile(answer.filePath,bytes,{mode:0o600})
+    return true
+  }))
 }
 // Use the same approved generated artwork as the installed app bundle.
 function runtimeIconPath():string {

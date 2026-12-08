@@ -1,9 +1,10 @@
+import type {MongoGridType} from './mongo-grid-draft'
 import type {OperationResult,SqlRow,SqlValue} from './types'
 import {sqlCellValue} from './grid-edit'
 import {validateSqlTemporal,sqlTemporalKind} from './sql-temporal'
 
 export type InsertMode='default'|'value'|'null'
-export interface InsertField {name:string;type:string;nullable:boolean;generated:boolean;automatic:boolean;required:boolean;defaultValue?:string;mode:InsertMode;text:string}
+export interface InsertField {name:string;type:string;nullable:boolean;generated:boolean;automatic:boolean;required:boolean;defaultValue?:string;mode:InsertMode;text:string;bsonType?:MongoGridType}
 export function newSqlInsertFields(structure:OperationResult,columns:string[]):InsertField[]{
  if(structure.truncated)throw Error('LIMIT_EXCEEDED: 表字段过多，不能安全编辑')
  if(!structure.rows.length)throw Error('INVALID_INPUT: 无法读取目标字段')

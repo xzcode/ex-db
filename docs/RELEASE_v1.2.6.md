@@ -1,4 +1,4 @@
-# EX DB v1.2.6 — macOS icon and inline relational insert
+# EX DB v1.2.6 — macOS icon and database grid editing
 
 - Preserve the approved EX Brand V2.4 artwork, all pinned platform exports,
   the legacy ICNS and the existing app identity.
@@ -23,8 +23,19 @@
   validation is unchanged. Native write confirmation and the bound SQL
   execution path are retained. Cancelled confirmation and rejected writes
   keep the draft. Recovery of older SQL insert drafts uses the new row.
-  MongoDB retains its document editor; SQLite and ClickHouse insertion
-  interfaces are unchanged.
+- MongoDB now uses the same grid insertion workflow, including empty
+  collections and arbitrary new fields. Omitted values, explicit null,
+  empty strings, BSON value types and auto-generated ObjectId remain
+  distinct. The document and tree editors remain available for advanced
+  updates. Document duplication opens an inline draft without copying _id.
+- MySQL/MariaDB and MongoDB data-cell context menus provide type-appropriate
+  changes, exact field copying, three TSV modes, JSON/EJSON and CSV, clipboard
+  paste, field export, filter/sort and refresh. Relational menus also provide
+  UUID text generation and copy INSERT/UPDATE statements. MongoDB supports
+  changing BSON types and removing fields. Binary values can be exported as
+  original bytes. Changes are staged and retain the existing write gates.
+- See [grid editing reference and scope](GRID_EDITING.md).
+  SQLite and ClickHouse insertion interfaces are unchanged.
 - The macOS native output must pass CI and visual inspection before
   release. Windows and Linux artwork is unchanged.
 
