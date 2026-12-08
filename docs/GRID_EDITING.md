@@ -76,9 +76,41 @@ References checked against the current [RDBMS Data Editor manual](https://www.na
 - Ctrl/Cmd+N, Ctrl/Cmd+Delete and F5 on the data grid use the existing
   guarded insert, delete and refresh paths.
 
-Still pending: append clipboard rows as new staged records, specialized
-embedded document/array sub-grids, foreign-key value selection, and session
-data-editor command history. No server raw-expression execution or automatic
-save on row changes has been enabled. New UI strings have English and
-Traditional Chinese translations; other locales retain the existing English
-fallback for new strings.
+## Specialized cell editors and clipboard append (Navicat 18)
+
+Official references rechecked: [RDBMS Data Editor: special types and paste](https://www.navicat.com/manual/online_manual/en/navicat_18/win_manual/data_rdbms.html),
+[MongoDB Data Editor: tree, specialized cell editors](https://www.navicat.com/en/products/data-editor-for-mongodb),
+and [RDBMS Data Editor: specialized cell editors](https://www.navicat.com/en/products/data-editor-for-rdbms).
+
+- Double-click a BSON document/array/binary cell or use its field editor.
+  Document trees are scoped to the selected cell; nested arrays have a
+  paged sub-grid with typed add, update, remove and reorder operations.
+  Original document identity and untouched canonical BSON types are retained.
+  All modifications are staged before the existing optimistic batch write.
+- MySQL/MariaDB ENUM and SET choices come from the actual server declaration.
+  They preserve case and escaping; SET values follow the declared order.
+  Dedicated editors work for existing cells and the new-record draft.
+  Temporal and JSON cells also have direct specialized editor entry points.
+- MongoDB binary fields support hex editing, local file selection, raw-byte
+  export and raster image preview; uploads are limited to 512 KiB and the
+  binary subtype is preserved. UUID/MD5 lengths are checked. SQL binary
+  fields remain exact read-only previews/export until SQL binary originals
+  can participate in optimistic concurrency checks.
+- HTML preview renders a static, allowlisted fragment. Scripts, active
+  elements, navigation and external resources are blocked; existing CSP
+  is unchanged. This is not a general web browser or a remote HTML loader.
+- Paste as new records is an explicit alternative to replacing selected
+  cells. The dialog accepts tab-separated rows from the clipboard or manual
+  input, optional headers, editable source/target mapping, MongoDB types
+  and opt-in markers for NULL (backslash-N) and default/missing (backslash-D).
+  Positional mapping excludes automatic/generated fields and respects the
+  visible column order. It previews the first 50 of at most 500 records,
+  validates the entire batch before invoking existing confirmed import
+  operations, and blocks retries after a possible partial write. SQL
+  batch append retains existing InnoDB atomic-import requirements.
+
+Still pending: foreign-key value selection, session data-editor command
+history, full SQL BLOB writes and embedded image thumbnails in the main grid.
+No server raw-expression execution or automatic save on row changes has been
+enabled. New UI strings have English and Traditional Chinese translations;
+other locales retain the existing English fallback for new strings.

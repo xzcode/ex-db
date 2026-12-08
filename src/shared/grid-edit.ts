@@ -1,3 +1,4 @@
+import {sqlChoiceSpec,validateSqlChoice,sqlEditorType} from './sql-choice'
 import {sqlTemporalKind,validateSqlTemporal} from './sql-temporal'
 import type {DatabaseKind,OperationResult,SqlValue,SqlRow,SqlGridEdit,MongoGridEdit} from './types'
 import {parseBsonDocument} from './bson-display'
@@ -33,8 +34,8 @@ export function gridCellSpec(result:OperationResult,structure:OperationResult|nu
  if(!['mysql','mariadb','sqlite'].includes(kind)||!keys.length||keys.includes(field))return
  const original=result.rawRows?.[row],column=structure?.rows.find(item=>item.name===field||item.Field===field)
  if(!original||!column||keys.some(key=>!Object.hasOwn(original,key)||original[key]===null)||!Object.hasOwn(original,field)||original[field]===null||original[field]===undefined||/\b(?:VIRTUAL|STORED|PERSISTENT) GENERATED\b|HIDDEN/i.test(column.extra||column.Extra||''))return
- const type=kind==='sqlite'?result.sqliteTypes?.[row]?.[result.columns.indexOf(field)]:(column.type||column.Type||'').toUpperCase()
- if(!type||/BLOB|BINARY|GEOMETRY|JSON|BIT|^NULL|UNKNOWN/.test(type))return
+ const type=kind==='sqlite'?result.sqliteTypes?.[row]?.[result.columns.indexOf(field)]:sqlEditorType(column.type||column.Type||'')
+ if(!type||!sqlChoiceSpec(type)&&/BLOB|BINARY|GEOMETRY|JSON|BIT|^NULL|UNKNOWN/.test(type))return
  const text=String(original[field])
  return inlineText(text)?{type,text}:undefined
 }
@@ -51,6 +52,7 @@ export function mongoCellValue(type:string,text:string):unknown{
 }
 export function sqlCellValue(kind:DatabaseKind,type:string,text:string,original:SqlValue):SqlValue{
  const value=text.trim()
+ if(kind!=='sqlite'&&/^\s*(?:enum|set)\s*\(/i.test(type))return validateSqlChoice(type,text)
  if(kind==='sqlite'){
   if(type==='TEXT')return text
   if(type==='INTEGER'){
@@ -136,8 +138,8 @@ export function fieldCellSpec(result:OperationResult,structure:OperationResult|n
  if(!['mysql','mariadb','sqlite'].includes(kind)||!keys.length||keys.includes(field))return
  const original=result.rawRows?.[row],column=structure?.rows.find(item=>item.name===field||item.Field===field)
  if(!original||!column||keys.some(key=>!Object.hasOwn(original,key)||original[key]===null)||!Object.hasOwn(original,field)||/\b(?:VIRTUAL|STORED|PERSISTENT) GENERATED\b|HIDDEN/i.test(column.extra||column.Extra||''))return
- const type=kind==='sqlite'?result.sqliteTypes?.[row]?.[result.columns.indexOf(field)]:(column.type||column.Type||'').toUpperCase()
- if(!type||/BLOB|BINARY|GEOMETRY|BIT|UNKNOWN/.test(type)||original[field]===undefined)return
+ const type=kind==='sqlite'?result.sqliteTypes?.[row]?.[result.columns.indexOf(field)]:sqlEditorType(column.type||column.Type||'')
+ if(!type||!sqlChoiceSpec(type)&&/BLOB|BINARY|GEOMETRY|BIT|UNKNOWN/.test(type)||original[field]===undefined)return
  return {type,text:original[field]===null?'':String(original[field])}
 }
 export function sqlNullable(structure:OperationResult|null,field:string){

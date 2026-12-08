@@ -178,6 +178,16 @@ async function installBridge(page: Page) {
 
         if(op.action==='mongo.createDatabase'||op.action==='mysql.createDatabase'){additionalDbs[id]=[...(additionalDbs[id]||[]),op.database];return {columns:[],rows:[],message:'数据库已创建'}}
         if(op.action==='mongo.dropDatabase'||op.action==='mysql.dropDatabase'){additionalDbs[id]=(additionalDbs[id]||[]).filter(name=>name!==op.database);return {columns:[],rows:[],message:'数据库已删除'}}
+        if(op.action==='mysql.structure'&&(window as any).__dbexChoiceFixture)return {...grid([{name:'id',type:'BIGINT',nullable:'false',key:'PRI',extra:'auto_increment',hasDefault:'false'},{name:'name',type:'VARCHAR(100)',nullable:'false',key:'',extra:'',hasDefault:'false'},{name:'status',type:"enum('Active','Disabled','O''Brien')",nullable:'false',key:'',extra:'',hasDefault:'true',default:'Active'},{name:'roles',type:"set('Reader','Writer','Admin')",nullable:'true',key:'',extra:'',hasDefault:'true',default:''},{name:'html',type:'TEXT',nullable:'true',key:'',extra:'',hasDefault:'false'}]),primaryKeys:['id'],objectCapabilities:{insert:true,update:true,delete:true,import:true,transactional:true}}
+        if(op.action==='mysql.browse'&&!op.countOnly&&(window as any).__dbexChoiceFixture){
+          const values=[{id:'1',name:'Ada',status:'Active',roles:'Reader',html:'<h2 style="color:red">Preview</h2><script>window.__unsafe=1</script><img src="https://example.test/evil.png" onerror="window.__unsafe=2"><a href="https://example.test">Link</a>'}]
+          return {...grid(values),rawRows:values,columnTypes:['BIGINT','VARCHAR','ENUM','SET','TEXT'],nullCells:[[]]}
+        }
+        if(op.action==='mysql.import'&&(window as any).__dbexInsertFixture){
+          const stored=(window as any).__dbexInsertRows||((window as any).__dbexInsertRows=[])
+          for(const row of op.rows)stored.push({id:String(stored.length+1),email:'guest@example.test',amount:null,calculated:'7',...row})
+          return {columns:[],rows:[],affectedRows:op.rows.length,message:'操作已完成'}
+        }
         if (op.action === 'mysql.structure' && (window as any).__dbexInsertFixture) return {...grid([
           {name:'id',type:'BIGINT UNSIGNED',nullable:'false',key:'PRI',extra:'auto_increment',hasDefault:'false'},
           {name:'name',type:'VARCHAR(100)',nullable:'false',key:'',extra:'',hasDefault:'false'},
@@ -222,6 +232,11 @@ async function installBridge(page: Page) {
         if(op.action==='mysql.updateBatch'||op.action==='mongo.replaceBatch')return {columns:[],rows:[],affectedRows:op.edits.length,gridBatch:{total:op.edits.length,completed:op.edits.length,atomic:op.action==='mysql.updateBatch'}}
         if (op.action === 'mysql.begin') return { columns: [], rows: [], transaction: true }
         if (op.action === 'mysql.commit' || op.action === 'mysql.rollback') return { columns: [], rows: [], transaction: false }
+        if(op.action==='mongo.find'&&(window as any).__dbexBinaryFieldFixture){
+          const doc={_id:{$oid:'64b000000000000000000001'},name:'Ada',payload:{$binary:{base64:'AP8=',subType:'00'}}}
+          return {columns:['_id','name','payload'],rows:[{_id:'64b000000000000000000001',name:'Ada',payload:'binary'}],documents:[JSON.stringify(doc)],bsonTypes:[{type:'Document',children:{_id:'ObjectId',name:'String',payload:'Binary'}}],queryReadOnly:true}
+        }
+        if(op.action==='mongo.insert'&&(window as any).__dbexAppendPartial)throw Error('PARTIAL_WRITE: fixture partial batch')
         if(op.action==='mongo.find'&&(window as any).__dbexEmptyMongo)return {columns:[],rows:[],documents:[],bsonTypes:[],queryReadOnly:true}
         if (op.action === 'mongo.find' || op.action === 'mongo.aggregate') return { columns: ['_id', 'name', 'createdAt', 'score', 'nullable', 'nested'], rows: [{ _id: '64b000000000000000000001', name: 'Ada', createdAt: 'date', score: '7', nullable: 'NULL', nested: '{...}' }, { _id: '64b000000000000000000002', name: 'Grace', score: '7', nullable: 'NULL' }, { _id: '64b000000000000000000003', name: 'Lin', score: '7' }], documents: [document, secondDocument, thirdDocument], bsonTypes: mongoMetadata, queryReadOnly:true, durationMs: 3, nextOffset: op.action === 'mongo.find' && (op.offset || 0) < 400 ? (op.offset || 0) + op.limit : undefined }
         if (op.action === 'mysql.inspect') return { columns: [], rows: [], inspection: { kind: 'table', metrics: [{ label: '存储引擎', value: 'InnoDB' }, { label: '记录数（估算）', value: '1234', format: 'estimate' }, { label: '数据大小', value: '32768', format: 'bytes' }], definition: 'CREATE TABLE users (id BIGINT PRIMARY KEY, name VARCHAR(255));' } }
@@ -3430,4 +3445,117 @@ test('Navicat grid quick filter retains an existing SQL predicate and header cop
  await page.locator('.sql-row-menu').getByRole('button',{name:'筛选',exact:false}).filter({hasText:'›'}).hover()
  await page.locator('.grid-cell-submenu').getByRole('button',{name:'大于或等于此值',exact:true}).click()
  await expect.poll(()=>page.evaluate(()=>((window as any).__dbexCalls as any[]).filter(c=>c.action==='mysql.browse'&&!c.countOnly).at(-1)?.filter?.groups?.flatMap((g:any)=>g.rules.map((r:any)=>[r.field,r.operator,r.value])))).toEqual([['name','eq','Ada'],['id','gte','1']])
+})
+
+test('Navicat nested BSON cell editor supports a field tree and array sub-grid with staged exact values',async({page})=>{
+ await connect(page,'Mongo Local');await openUsers(page)
+ const w=page.locator('.workbench:visible'),cell=w.locator('tr[data-row-index="0"] [data-grid-field="nested"]')
+ await w.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await cell.dblclick()
+ const field=page.getByRole('dialog',{name:'字段编辑器',exact:true})
+ const tree=field.locator('.bson-tree-editor')
+ await expect(tree).toBeVisible()
+ await tree.locator('tr[data-tree-path]').filter({hasText:'values'}).first().click()
+ await tree.getByRole('button',{name:'数组表格',exact:true}).click()
+ const array=tree.locator('.bson-array-editor')
+ await expect(array.locator('tr[data-array-index="0"]')).toContainText('Int64')
+ await array.getByRole('button',{name:'新增元素',exact:true}).click()
+ await array.getByLabel('元素值',{exact:true}).fill('Long("9007199254740993")')
+ await array.getByRole('button',{name:'暂存修改',exact:true}).click()
+ await expect(array.locator('tr[data-array-index="2"]')).toContainText('9007199254740993')
+ await tree.locator('.tree-array-pane > .editor-toolbar').getByRole('button',{name:'暂存修改',exact:true}).click()
+ await field.locator('.dialog-footer').getByRole('button',{name:'暂存修改',exact:true}).click()
+ await expect(field).toHaveCount(0)
+ expect(await page.evaluate(()=> (window as any).__dbexCalls.some((x:any)=>x.action==='mongo.replaceBatch'))).toBe(false)
+ await w.getByRole('button',{name:'保存全部修改',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=>JSON.parse((window as any).__dbexCalls.filter((x:any)=>x.action==='mongo.replaceBatch').at(-1)?.edits[0]?.document||'{}').nested?.values)).toEqual([{$numberLong:'99'},'99',{$numberLong:'9007199254740993'}])
+})
+
+test('Navicat SQL choice editors keep ENUM case, SET order and isolate HTML preview',async({page})=>{
+ await page.evaluate(()=>{(window as any).__dbexChoiceFixture=true})
+ await connect(page,'MySQL Local');await openUsers(page)
+ const w=page.locator('.workbench:visible'),cell=(field:string)=>w.locator('tr[data-row-index="0"] [data-grid-field="'+field+'"]')
+ await w.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await cell('status').dblclick()
+ let field=page.getByRole('dialog',{name:'字段编辑器',exact:true})
+ await expect(field.getByRole('radio',{name:'Active',exact:true})).toBeChecked()
+ await field.getByRole('radio',{name:"O'Brien",exact:true}).check()
+ await field.locator('.dialog-footer').getByRole('button',{name:'暂存修改',exact:true}).click()
+ await cell('roles').dblclick()
+ await field.getByRole('checkbox',{name:'Admin',exact:true}).check()
+ await field.getByRole('checkbox',{name:'Writer',exact:true}).check()
+ await field.locator('.dialog-footer').getByRole('button',{name:'暂存修改',exact:true}).click()
+ await w.getByRole('button',{name:'保存全部修改',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.filter((x:any)=>x.action==='mysql.updateBatch').at(-1)?.edits[0]?.changes)).toMatchObject({status:"O'Brien",roles:'Reader,Writer,Admin'})
+ await cell('html').click({button:'right'})
+ await page.locator('.sql-row-menu').getByRole('button',{name:'在单元格编辑器中编辑',exact:true}).click()
+ await field.getByRole('button',{name:'网页预览',exact:true}).click()
+ await expect(field.locator('.safe-html-preview h2')).toHaveText('Preview')
+ await expect(field.locator('.safe-html-preview script,.safe-html-preview img,.safe-html-preview a,.safe-html-preview [onerror]')).toHaveCount(0)
+ expect(await page.evaluate(()=> (window as any).__unsafe)).toBeUndefined()
+ await field.locator('.dialog-footer').getByRole('button',{name:'关闭',exact:true}).click()
+ await w.getByRole('button',{name:'新增',exact:true}).click()
+ await w.locator('.sql-insert-row').getByLabel('新增 name',{exact:true}).fill('New record')
+ await w.locator('.sql-insert-row').getByRole('button',{name:'编辑 status',exact:true}).click()
+ await field.getByRole('radio',{name:'Disabled',exact:true}).check()
+ await field.locator('.dialog-footer').getByRole('button',{name:'暂存修改',exact:true}).click()
+ await w.getByRole('button',{name:'保存表格修改',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.filter((x:any)=>x.action==='mysql.insert').at(-1)?.values)).toMatchObject({name:'New record',status:'Disabled'})
+})
+
+test('Navicat BSON binary editor stages raw bytes and can export the exact edited value',async({page})=>{
+ await page.evaluate(()=>{(window as any).__dbexBinaryFieldFixture=true})
+ await connect(page,'Mongo Local');await openUsers(page)
+ const w=page.locator('.workbench:visible')
+ await w.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await w.locator('tr[data-row-index="0"] [data-grid-field="payload"]').dblclick()
+ const field=page.getByRole('dialog',{name:'字段编辑器',exact:true})
+ const hex=field.getByRole('textbox',{name:'十六进制',exact:true})
+ await expect(hex).toHaveValue('00 ff')
+ await hex.fill('00 80 ff')
+ await field.getByRole('button',{name:'图片预览',exact:true}).click()
+ await expect(field).toContainText('当前二进制内容不是支持的图片格式')
+ await field.getByRole('button',{name:'保存数据为…',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.filter((x:any)=>x.action==='exportBinary').at(-1)?.base64)).toBe('AID/')
+ await field.locator('input[type=file]').setInputFiles({name:'bytes.bin',mimeType:'application/octet-stream',buffer:Buffer.from([0,128,254,255])})
+ await expect(hex).toHaveValue('00 80 fe ff')
+ await field.locator('.dialog-footer').getByRole('button',{name:'暂存修改',exact:true}).click()
+ await w.getByRole('button',{name:'保存全部修改',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=>JSON.parse((window as any).__dbexCalls.filter((x:any)=>x.action==='mongo.replaceBatch').at(-1)?.edits[0]?.document||'{}').payload)).toEqual({$binary:{base64:'AID+/w==',subType:'00'}})
+})
+
+test('Navicat clipboard append previews SQL rows and preserves defaults, NULL and exact decimals',async({page})=>{
+ await page.evaluate(()=>{(window as any).__dbexInsertFixture=true;(window as any).__dbexInsertRows=[{id:'1',name:'Ada',email:'ada@example.test',amount:null,calculated:'7'}];(window as any).__dbexClipboardText='name\temail\tamount\nAlice\t\\D\t9007199254740993.125\nBob\t\\N\t\\D'})
+ await connect(page,'MySQL Local');await openUsers(page)
+ const w=page.locator('.workbench:visible')
+ const button=w.getByRole('button',{name:'粘贴新增记录',exact:true})
+ await expect(button).toBeDisabled()
+ await w.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await button.click()
+ const dialog=page.getByRole('dialog',{name:'粘贴新增记录',exact:true})
+ await dialog.getByLabel('第一行是字段名称',{exact:true}).check()
+ await dialog.getByLabel(/识别特殊值标记/).check()
+ await expect(dialog.locator('.clipboard-preview tbody tr')).toHaveCount(2)
+ expect(await page.evaluate(()=> (window as any).__dbexCalls.some((x:any)=>x.action==='mysql.import'))).toBe(false)
+ await dialog.getByRole('button',{name:'确认新增',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.filter((x:any)=>x.action==='mysql.import').at(-1)?.rows)).toEqual([{name:'Alice',amount:'9007199254740993.125'},{name:'Bob',email:null}])
+ await expect(dialog).toHaveCount(0)
+ await expect(w.locator('tr[data-row-index]')).toHaveCount(3)
+})
+
+test('Navicat BSON clipboard append maps types and blocks retries after a partial write',async({page})=>{
+ await page.evaluate(()=>{(window as any).__dbexClipboardText='name\tscore\nAlice\t9007199254740993\nBob\t9223372036854775807';(window as any).__dbexAppendPartial=true})
+ await connect(page,'Mongo Local');await openUsers(page)
+ const w=page.locator('.workbench:visible')
+ await w.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await w.getByRole('button',{name:'粘贴新增记录',exact:true}).click()
+ const dialog=page.getByRole('dialog',{name:'粘贴新增记录',exact:true})
+ await dialog.getByLabel('第一行是字段名称',{exact:true}).check()
+ await dialog.getByLabel('值类型 2',{exact:true}).selectOption('Int64')
+ await dialog.getByRole('button',{name:'确认新增',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.filter((x:any)=>x.action==='mongo.insert').at(-1)?.documents?.map((x:string)=>JSON.parse(x)))).toEqual([{name:'Alice',score:{$numberLong:'9007199254740993'}},{name:'Bob',score:{$numberLong:'9223372036854775807'}}])
+ await expect(dialog).toContainText('写入结果可能不完整')
+ await expect(dialog.getByRole('button',{name:'确认新增',exact:true})).toBeDisabled()
+ await dialog.getByRole('button',{name:'取消',exact:true}).click()
+ await expect(dialog).toHaveCount(0)
 })

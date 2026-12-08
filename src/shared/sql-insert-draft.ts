@@ -1,5 +1,6 @@
 import type {MongoGridType} from './mongo-grid-draft'
 import type {OperationResult,SqlRow,SqlValue} from './types'
+import {sqlEditorType,validateSqlChoice} from './sql-choice'
 import {sqlCellValue} from './grid-edit'
 import {validateSqlTemporal,sqlTemporalKind} from './sql-temporal'
 
@@ -12,7 +13,7 @@ export function newSqlInsertFields(structure:OperationResult,columns:string[]):I
  const fields=columns.map(name=>{
   const row=rows.find(r=>(r.name??r.Field)===name)
   if(!row)throw Error('INVALID_INPUT: 无法读取目标字段')
-  const type=String(row.type??row.Type??'').toUpperCase()
+  const type=sqlEditorType(String(row.type??row.Type??''))
   if(!type)throw Error('INVALID_INPUT: 无法读取目标字段')
   const extra=String(row.extra??row.Extra??'')
   const nullable=!['false','no','0'].includes(String(row.nullable??row.Null??'').toLowerCase())
@@ -37,7 +38,8 @@ export function prepareSqlInsert(fields:InsertField[]):SqlRow{
   if(mode==='default'){if(required)throw Error('请填写必填字段：'+name);continue}
   if(mode==='null'){if(!nullable)throw Error('字段不允许 NULL：'+name);out[name]=null;continue}
   let value:SqlValue
-  if(sqlTemporalKind(type))value=validateSqlTemporal(type,text.trim())
+  if(/^\s*(?:enum|set)\s*\(/i.test(type))value=validateSqlChoice(type,text)
+  else if(sqlTemporalKind(type))value=validateSqlTemporal(type,text.trim())
   else if(/^(?:TINYINT|SMALLINT|MEDIUMINT|INT|INTEGER|BIGINT|YEAR|DECIMAL|NUMERIC|FIXED|FLOAT|DOUBLE|REAL)\b/i.test(type))value=sqlCellValue('mysql',type,text,'')
   else if(/^JSON\b/i.test(type)){JSON.parse(text);value=text}
   else if(/^(?:BINARY|VARBINARY|TINYBLOB|BLOB|MEDIUMBLOB|LONGBLOB|BIT|GEOMETRY|POINT|LINESTRING|POLYGON|MULTI|GEOMETRYCOLLECTION)\b/i.test(type))throw Error('此字段类型请使用 SQL 编辑器：'+name)

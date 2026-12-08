@@ -4,6 +4,8 @@ import Papa from 'papaparse'
 import GridColumnSettings from './GridColumnSettings.vue'
 import {normalizeGridLayout,visibleGridColumns,gridRange,tsvCell,moveGridColumn,type GridLayout,type GridPoint} from '../../shared/grid-layout'
 import type {GridMenuAction,GridMenuCan,GridMenuRequest} from '../../shared/cell-menu'
+import {sqlChoiceSpec} from '../../shared/sql-choice'
+import {sqlTemporalKind} from '../../shared/sql-temporal'
 import {mongoGridTypes,type MongoGridType} from '../../shared/mongo-grid-draft'
 import type {InsertField,InsertMode} from '../../shared/sql-insert-draft'
 import {cellDraftKey,type CellDraft} from '../../shared/grid-edit'
@@ -53,6 +55,7 @@ const props = withDefaults(defineProps<{
   inlineCell?:CellDraft
   inlineDrafts?:Record<string,string>
   canInlineEdit?:(row:number,field:string)=>boolean
+  specialCell?:(row:number,field:string)=>boolean
   canEditColumn?:(field:string)=>boolean
   insertFields?:InsertField[]
   insertBusy?:boolean
@@ -60,7 +63,7 @@ const props = withDefaults(defineProps<{
   cellMenu?:boolean
   cellMenuCan?:GridMenuCan
 }>(), { selected: -1, selectable: false, checked: () => [], offset: 0, showColors:true })
-const emit = defineEmits<{ cellMenuAction:[request:GridMenuRequest];insertValue:[field:string,text:string];insertMode:[field:string,mode:InsertMode];insertType:[field:string,type:MongoGridType];insertSave:[];insertCancel:[];cellView:[row:number,field:string];stageCells:[drafts:CellDraft[]];exportRows:[indices:number[]];layoutChange:[layout:GridLayout];inlineBegin:[row:number,field:string];inlineInput:[text:string];inlineFinish:[cancel:boolean];columnSelected:[field:string];columnEdit:[field:string]; columnAction:[action:ColumnAction,field:string]; select: [index: number]; open: [index: number]; check: [index: number]; checkAll: []; documentEdit: [index: number]; documentView: [index: number]; documentAction: [action: 'add' | 'copy-value' | 'copy-document' | 'duplicate' | 'delete' | 'null' | 'empty' | 'filter', index: number, field?: string] }>()
+const emit = defineEmits<{ specialCellView:[row:number,field:string];insertEditor:[field:string];cellMenuAction:[request:GridMenuRequest];insertValue:[field:string,text:string];insertMode:[field:string,mode:InsertMode];insertType:[field:string,type:MongoGridType];insertSave:[];insertCancel:[];cellView:[row:number,field:string];stageCells:[drafts:CellDraft[]];exportRows:[indices:number[]];layoutChange:[layout:GridLayout];inlineBegin:[row:number,field:string];inlineInput:[text:string];inlineFinish:[cancel:boolean];columnSelected:[field:string];columnEdit:[field:string]; columnAction:[action:ColumnAction,field:string]; select: [index: number]; open: [index: number]; check: [index: number]; checkAll: []; documentEdit: [index: number]; documentView: [index: number]; documentAction: [action: 'add' | 'copy-value' | 'copy-document' | 'duplicate' | 'delete' | 'null' | 'empty' | 'filter', index: number, field?: string] }>()
 const mongo = computed(() => props.bsonTypes !== undefined)
 const rowHeight = computed(() => Math.max(layout.value.rowHeight??gridRowHeight(preferences.value,mongo.value),preferences.value.records.fontSize+10))
 const headerHeight = computed(() => Math.max(mongo.value?28:34,preferences.value.records.fontSize+12)+(layout.value.showTypes?16:0)+(layout.value.showComments?16:0))
@@ -162,6 +165,7 @@ function selectColumn(field:string){
  if(canUseColumn(field)||props.canEditColumn?.(field)){selectedColumn.value=field;emit('columnSelected',field)}
 }
 function beginInline(event:MouseEvent,row:number,field:string){
+ if(props.specialCell?.(row,field)){event.preventDefault();event.stopPropagation();emit('specialCellView',row,field);return}
  if(!props.canInlineEdit?.(row,field))return
  event.preventDefault();event.stopPropagation();emit('inlineBegin',row,field)
 }
@@ -248,6 +252,7 @@ const layout=ref<GridLayout>(readLayout()),settingsOpen=ref(false)
 const widths=computed(()=>layout.value.widths)
 const insertFieldMap=computed(()=>new Map(props.insertFields?.map(f=>[f.name,f])))
 function insertField(name:string){return insertFieldMap.value.get(name)}
+function hasInsertEditor(name:string){const f=insertField(name);return !!f&&!f.generated&&(!!sqlChoiceSpec(f.type)||!!sqlTemporalKind(f.type)||/^JSON\b/i.test(f.type)||['Array','Document','Binary','EJSON'].includes(f.bsonType||''))}
 function insertKey(event:KeyboardEvent,field:string){
  if(event.key==='Escape'){event.preventDefault();event.stopPropagation();emit('insertCancel');return}
  if(event.key==='Enter'){event.preventDefault();event.stopPropagation();emit('insertSave');return}
@@ -345,7 +350,7 @@ function keyGrid(e:KeyboardEvent){
  if(!focus.value){if(['ArrowDown','ArrowUp','ArrowLeft','ArrowRight','Enter','Tab'].includes(e.key))focusCell(0,0);else return}
  const f=focus.value!
  if(e.shiftKey&&e.key==='F10'&&props.cellMenu){e.preventDefault();void openRowMenu(e,f.row);return}
- if(e.key==='F2'||e.key==='Enter'){e.preventDefault();const field=displayedColumns.value[f.column]!;if(props.canInlineEdit?.(f.row,field))emit('inlineBegin',f.row,field);else emit('cellView',f.row,field);return}
+ if(e.key==='F2'||e.key==='Enter'){e.preventDefault();const field=displayedColumns.value[f.column]!;if(props.specialCell?.(f.row,field)||props.specialCell&&(e.ctrlKey||e.metaKey)&&e.key==='Enter'){emit('specialCellView',f.row,field);return}if(props.canInlineEdit?.(f.row,field))emit('inlineBegin',f.row,field);else emit('cellView',f.row,field);return}
  const delta:Record<string,[number,number]>={ArrowLeft:[0,-1],ArrowRight:[0,1],ArrowUp:[-1,0],ArrowDown:[1,0],Tab:[0,e.shiftKey?-1:1]}
  const d=delta[e.key];if(!d)return
  e.preventDefault();let row=f.row+d[0],column=f.column+d[1]
@@ -452,7 +457,7 @@ const autoWidths = computed(() => {
   }
   return out
 })
-function columnWidth(key: string): number { const width=widths.value[key] || autoWidths.value[key] || 100;return props.mongoInsert?Math.max(210,width):width }
+function columnWidth(key: string): number { const width=widths.value[key] || autoWidths.value[key] || 100;return props.mongoInsert?Math.max(235,width):props.insertFields&&hasInsertEditor(key)?Math.max(130,width):width }
 const tableWidth = computed(() => (props.selectable?76:38) + displayedColumns.value.reduce((sum, column) => sum + columnWidth(column), 0))
 function resizeColumn(event: PointerEvent, key: string) {
   event.preventDefault()
@@ -585,7 +590,7 @@ function display(value: unknown): string {
           <td v-for="column in displayedColumns" :key="column" :data-grid-field="column" :style="pinStyle(column)">
             <div v-if="insertField(column)" class="sql-insert-cell">
               <input class="sql-insert-input" :data-insert-field="column" :data-required="insertField(column)!.required" :data-auto="insertField(column)!.automatic" :aria-label="t('新增')+' '+column" :title="column+' · '+insertField(column)!.type" :disabled="insertBusy||insertField(column)!.generated" :value="insertField(column)!.mode==='value'?insertField(column)!.text:''" :placeholder="insertField(column)!.generated?'GENERATED':insertField(column)!.mode==='null'?'NULL':insertField(column)!.automatic?'AUTO':insertField(column)!.required?'':insertField(column)!.defaultValue??(mongoInsert?'MISSING':'DEFAULT')" :class="{'insert-required':insertField(column)!.required&&insertField(column)!.mode==='default'}" spellcheck="false" @input="emit('insertValue',column,($event.target as HTMLInputElement).value)" @keydown="insertKey($event,column)"/>
-              <select v-if="mongoInsert" class="mongo-insert-type" :aria-label="column+' · '+t('值类型')" :title="t('值类型')" :disabled="insertBusy" :value="insertField(column)!.bsonType" @change="emit('insertType',column,($event.target as HTMLSelectElement).value as MongoGridType)"><option v-for="type in mongoGridTypes" :key="type" :value="type">{{type}}</option></select><select v-if="!insertField(column)!.generated" class="sql-insert-mode" :aria-label="column+' · '+t('默认值')" :title="t('默认值')+' / NULL / '+t('字段值')" :disabled="insertBusy" :value="insertField(column)!.mode" @change="emit('insertMode',column,($event.target as HTMLSelectElement).value as InsertMode)" @keydown.esc.stop.prevent="emit('insertCancel')"><option value="default">{{mongoInsert?'MISSING':'DEFAULT'}}</option><option value="value">{{t('字段值')}}</option><option value="null" :disabled="!insertField(column)!.nullable">NULL</option></select>
+              <button v-if="hasInsertEditor(column)" class="insert-special-button" type="button" :aria-label="t('编辑')+' '+column" :title="t('字段编辑器')" :disabled="insertBusy" @click="emit('insertEditor',column)">…</button><select v-if="mongoInsert" class="mongo-insert-type" :aria-label="column+' · '+t('值类型')" :title="t('值类型')" :disabled="insertBusy" :value="insertField(column)!.bsonType" @change="emit('insertType',column,($event.target as HTMLSelectElement).value as MongoGridType)"><option v-for="type in mongoGridTypes" :key="type" :value="type">{{type}}</option></select><select v-if="!insertField(column)!.generated" class="sql-insert-mode" :aria-label="column+' · '+t('默认值')" :title="t('默认值')+' / NULL / '+t('字段值')" :disabled="insertBusy" :value="insertField(column)!.mode" @change="emit('insertMode',column,($event.target as HTMLSelectElement).value as InsertMode)" @keydown.esc.stop.prevent="emit('insertCancel')"><option value="default">{{mongoInsert?'MISSING':'DEFAULT'}}</option><option value="value">{{t('字段值')}}</option><option value="null" :disabled="!insertField(column)!.nullable">NULL</option></select>
             </div>
           </td>
         </tr>
@@ -627,7 +632,7 @@ function display(value: unknown): string {
         <button v-if="mongo" class="context-action submenu-trigger" :disabled="!canMenu('type')" @mouseenter="canMenu('type')&&openSubmenu('type',$event)" @click="openSubmenu('type',$event)">{{t('值类型')}}<span>›</span></button>
         <button v-if="mongo" class="context-action" :disabled="!canMenu('unset')" @pointerenter="rowSubmenu=undefined" @click="cellAction('unset')">{{t('删除值')}}</button>
         <button v-else class="context-action submenu-trigger" :disabled="!canMenu('uuid')" @mouseenter="canMenu('uuid')&&openSubmenu('uuid',$event)" @click="openSubmenu('uuid',$event)">{{t('生成 UUID')}}<span>›</span></button>
-        <button v-if="!mongo&&rowMenu.index>=0" class="context-action" :disabled="!canMenu('field-editor')" @pointerenter="rowSubmenu=undefined" @click="cellAction('field-editor')">{{t('在单元格编辑器中编辑')}}</button>
+        <button v-if="rowMenu.index>=0||canMenu('field-editor')" class="context-action" :disabled="!canMenu('field-editor')" @pointerenter="rowSubmenu=undefined" @click="cellAction('field-editor')">{{t('在单元格编辑器中编辑')}}</button>
         <template v-if="rowMenu.index>=0"><div class="context-menu-divider"/>
           <button v-if="mongo" class="context-action" :disabled="!canMenu('add')" @pointerenter="rowSubmenu=undefined" @click="cellAction('add')">{{t('新增文档')}}…</button>
           <button v-if="mongo" class="context-action" :disabled="!canMenu('view')" @pointerenter="rowSubmenu=undefined" @click="cellAction('view')">{{t('查看文档')}}</button>
@@ -710,7 +715,7 @@ function display(value: unknown): string {
 .grid-cell-menu{width:264px;z-index:85}.grid-cell-submenu{width:212px;z-index:86}.grid-cell-menu .submenu-trigger{display:flex;align-items:center;justify-content:space-between}.grid-cell-submenu .context-action{padding:5px 9px}.grid-cell-menu .context-action:disabled{opacity:.45}.sql-insert-row td{background:var(--selected)!important;padding:0 2px;overflow:visible}
 .sql-insert-row .number-cell{font-weight:700;color:var(--accent)}
 .sql-insert-cell{display:flex;align-items:center;min-width:0;gap:2px;height:var(--record-height)}
-.sql-insert-input{width:0;flex:1;min-width:0;height:calc(var(--record-height) - 5px);padding:2px 4px;border:1px solid transparent;background:var(--panel);color:var(--text);font:inherit}
+.insert-special-button{width:24px;min-width:24px;padding:0;height:calc(var(--record-height) - 5px)}.sql-insert-input{width:0;flex:1;min-width:0;height:calc(var(--record-height) - 5px);padding:2px 4px;border:1px solid transparent;background:var(--panel);color:var(--text);font:inherit}
 .sql-insert-input:focus{outline:1px solid var(--accent);border-color:var(--accent)}
 .sql-insert-input.insert-required{border-bottom-color:var(--accent)}
 .mongo-insert-type{flex:0 0 80px;width:80px;min-width:0;height:calc(var(--record-height) - 5px);font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--border-soft)}

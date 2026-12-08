@@ -42,6 +42,14 @@
   contextual filters preserve the prior predicate and sorting.
 - Fixed the English locale core-key ordering regression without relaxing
   the locale completeness tests.
+- Specialized cell editing adds BSON field-scoped document trees and paged
+  nested array grids, exact ENUM/SET choices, direct temporal/JSON editors,
+  BSON hex/image editing and file import/export, and script-free static
+  HTML preview. SQL binary fields remain read-only.
+- Paste as new records adds a reviewed clipboard import with explicit column
+  and BSON type mapping, optional headers and NULL/default/missing markers.
+  Existing atomic SQL import and confirmed MongoDB write gates remain.
+  A possibly partial write blocks retry until the user refreshes.
 - See [grid editing reference and scope](GRID_EDITING.md).
   SQLite and ClickHouse insertion interfaces are unchanged.
 - The macOS native output must pass CI and visual inspection before
