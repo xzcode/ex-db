@@ -44,9 +44,41 @@ workflows, with separate SQL and BSON semantics. References reviewed
   raw bytes through a native save dialog. SQL JSON/statement copying uses
   server snapshots; pending edits must be resolved first.
 - Sort uses existing multi-field sorting. A MongoDB contextual equality/
-  inequality filter adds to the current predicate; SQL cell equality/
-  inequality filters replace the current predicate and retain its sort.
+  inequality filter adds to the current predicate; SQL cell comparison filters
+  now add to the complete current predicate,
+  including OR groups and raw parameterized filters, retaining existing sort.
   The custom filter action opens the editable filter builder.
 - These are independent EX DB implementations, not a pixel-perfect clone
   of Navicat. Existing safety limits, read-only defaults, concurrency
   checks, no-execution-on-copy, and release gates remain in force.
+
+## Further data-editor refinement (Navicat 18)
+
+References checked against the current [RDBMS Data Editor manual](https://www.navicat.com/manual/online_manual/en/navicat_18/win_manual/data_rdbms.html) and [MongoDB Data Editor feature description](https://www.navicat.com/en/products/data-editor-for-mongodb):
+
+- Select a row via its number or a rectangular cell range; stage a uniform
+  value using Fill selection or typing into a multi-cell selection. A mixed
+  or noneditable range is rejected rather than partially written.
+- Current-page first/previous/next/last record and direct record navigation.
+  Ctrl/Cmd+F and F3 open/find; Shift+F3 moves backwards. Search fields or
+  exact current-page data, optionally match case, highlight all, or enable
+  incremental search. Replace one match or stage all matches.
+- Drag column names to reorder columns within their pinned/unpinned group.
+  Header menu supports select/copy column, freeze/unfreeze, hide/show,
+  numeric width and row-height settings, and type/comment labels. Layout
+  settings are scoped to the existing per-object browse profile.
+- Single-field sort removal retains all other sort rules. Context comparison,
+  NULL and MongoDB exists/missing filters append a new condition without
+  discarding the current predicate or coercing canonical BSON values.
+  The visual builder provides between/not-between with exactly two typed
+  endpoints. All SQL still passes the existing query policy and bound
+  parameter validation.
+- Ctrl/Cmd+N, Ctrl/Cmd+Delete and F5 on the data grid use the existing
+  guarded insert, delete and refresh paths.
+
+Still pending: append clipboard rows as new staged records, specialized
+embedded document/array sub-grids, foreign-key value selection, and session
+data-editor command history. No server raw-expression execution or automatic
+save on row changes has been enabled. New UI strings have English and
+Traditional Chinese translations; other locales retain the existing English
+fallback for new strings.

@@ -2,7 +2,7 @@
 import { t } from '../i18n'
 import Papa from 'papaparse'
 import GridColumnSettings from './GridColumnSettings.vue'
-import {normalizeGridLayout,visibleGridColumns,gridRange,tsvCell,type GridLayout,type GridPoint} from '../../shared/grid-layout'
+import {normalizeGridLayout,visibleGridColumns,gridRange,tsvCell,moveGridColumn,type GridLayout,type GridPoint} from '../../shared/grid-layout'
 import type {GridMenuAction,GridMenuCan,GridMenuRequest} from '../../shared/cell-menu'
 import {mongoGridTypes,type MongoGridType} from '../../shared/mongo-grid-draft'
 import type {InsertField,InsertMode} from '../../shared/sql-insert-draft'
@@ -62,8 +62,8 @@ const props = withDefaults(defineProps<{
 }>(), { selected: -1, selectable: false, checked: () => [], offset: 0, showColors:true })
 const emit = defineEmits<{ cellMenuAction:[request:GridMenuRequest];insertValue:[field:string,text:string];insertMode:[field:string,mode:InsertMode];insertType:[field:string,type:MongoGridType];insertSave:[];insertCancel:[];cellView:[row:number,field:string];stageCells:[drafts:CellDraft[]];exportRows:[indices:number[]];layoutChange:[layout:GridLayout];inlineBegin:[row:number,field:string];inlineInput:[text:string];inlineFinish:[cancel:boolean];columnSelected:[field:string];columnEdit:[field:string]; columnAction:[action:ColumnAction,field:string]; select: [index: number]; open: [index: number]; check: [index: number]; checkAll: []; documentEdit: [index: number]; documentView: [index: number]; documentAction: [action: 'add' | 'copy-value' | 'copy-document' | 'duplicate' | 'delete' | 'null' | 'empty' | 'filter', index: number, field?: string] }>()
 const mongo = computed(() => props.bsonTypes !== undefined)
-const rowHeight = computed(() => gridRowHeight(preferences.value,mongo.value))
-const headerHeight = computed(() => Math.max(mongo.value?28:34,preferences.value.records.fontSize+12))
+const rowHeight = computed(() => Math.max(layout.value.rowHeight??gridRowHeight(preferences.value,mongo.value),preferences.value.records.fontSize+10))
+const headerHeight = computed(() => Math.max(mongo.value?28:34,preferences.value.records.fontSize+12)+(layout.value.showTypes?16:0)+(layout.value.showComments?16:0))
 const gridStyle=computed(()=>({'--record-height':rowHeight.value+'px','--record-header-height':headerHeight.value+'px','--record-font-size':preferences.value.records.fontSize+'px','--record-font':preferences.value.records.fontFamily==='default'?(mongo.value?'inherit':'"SFMono-Regular", Consolas, monospace'):'"'+preferences.value.records.fontFamily+'", sans-serif',...((mongo.value||props.resizeAll||props.workspaceTools)?{width:tableWidth.value+'px'}:{})}))
 const OVERSCAN = 6
 const scrollHost = ref<HTMLElement>()
@@ -104,6 +104,59 @@ async function cellAction(action:GridMenuAction,type?:MongoGridType){
 const columnMenu=ref<{field:string;x:number;y:number}>()
 const columnMenuHost=ref<HTMLElement>()
 const selectedColumn=ref('')
+const dragColumn=ref(''),dragTarget=ref('')
+const layoutDialog=ref<{kind:'width'|'height';field?:string;value:number}>()
+function beginHeaderDrag(event:DragEvent,field:string){
+ if(!props.workspaceTools||props.insertFields||event.target instanceof HTMLButtonElement){event.preventDefault();return}
+ dragColumn.value=field;event.dataTransfer?.setData('text/plain',field);if(event.dataTransfer)event.dataTransfer.effectAllowed='move'
+}
+function allowHeaderDrop(event:DragEvent,field:string){
+ if(!dragColumn.value||layout.value.pinned.includes(dragColumn.value)!==layout.value.pinned.includes(field))return
+ event.preventDefault();dragTarget.value=field;if(event.dataTransfer)event.dataTransfer.dropEffect='move'
+}
+function endHeaderDrag(){dragColumn.value='';dragTarget.value=''}
+function dropHeader(event:DragEvent,field:string){
+ if(!dragColumn.value)return
+ event.preventDefault();const rect=(event.currentTarget as HTMLElement).getBoundingClientRect()
+ saveLayout(moveGridColumn(layout.value,dragColumn.value,field,event.clientX>rect.left+rect.width/2));endHeaderDrag()
+}
+function headerType(field:string){
+ if(props.columnDetails?.[field]?.type)return props.columnDetails[field]!.type
+ if(!mongo.value)return props.columnTypes?.[props.columns.indexOf(field)]||''
+ const types=[...new Set((props.bsonTypes||[]).map((meta,i)=>gridBsonType(props.rows[i]||{},meta,field)).filter(t=>t!=='Missing'&&t!=='Unknown'))]
+ return types.length===1?types[0]:types.length?t('混合类型'):''
+}
+function layoutAction(action:'pin'|'unpin-all'|'hide'|'show-all'|'width'|'auto-width'|'types'|'comments'|'height'|'select'){
+ const field=columnMenu.value?.field
+ if(!field)return
+ closeColumnMenu()
+ if(action==='width'){layoutDialog.value={kind:'width',field,value:columnWidth(field)};return}
+ if(action==='height'){layoutDialog.value={kind:'height',value:rowHeight.value};return}
+ if(action==='select'){const c=displayedColumns.value.indexOf(field);if(props.rows.length&&c>=0){focusCell(0,c);focusCell(props.rows.length-1,c,true,true)}return}
+ const next=normalizeGridLayout(layout.value,props.columns)
+ if(action==='pin')next.pinned=next.pinned.includes(field)?next.pinned.filter(f=>f!==field):[...next.pinned,field]
+ else if(action==='unpin-all')next.pinned=[]
+ else if(action==='hide'){if(displayedColumns.value.length<=1)return;next.hidden=[...next.hidden,field]}
+ else if(action==='show-all')next.hidden=[]
+ else if(action==='auto-width')delete next.widths[field]
+ else if(action==='types')next.showTypes=!next.showTypes
+ else if(action==='comments')next.showComments=!next.showComments
+ saveLayout(next)
+}
+function copyHeader(action:'copy-tsv-names'|'copy-tsv-data'|'copy-tsv-both'|'copy-insert'|'copy-update'){
+ const field=columnMenu.value?.field;if(!field)return
+ const selection={rows:Array.from({length:props.rows.length},(_,i)=>i),fields:[field]}
+ if(action==='copy-tsv-names'){void window.dbex.copyText(tsvCell(field)).catch(()=>{});closeColumnMenu();return}
+ if(!props.rows.length||!props.cellMenuCan?.(action,0,field))return
+ closeColumnMenu();emit('cellMenuAction',{action,row:0,field,selection})
+}
+function applyLayoutDialog(){
+ const d=layoutDialog.value;if(!d||!Number.isFinite(d.value))return
+ const next=normalizeGridLayout(layout.value,props.columns)
+ if(d.kind==='width'&&d.field)next.widths[d.field]=Math.max(52,Math.min(1000,Math.round(d.value)))
+ else if(d.kind==='height')next.rowHeight=Math.max(24,Math.min(96,Math.round(d.value)))
+ saveLayout(next);layoutDialog.value=undefined
+}
 const canUseColumn=(field:string)=>props.actionColumns?.includes(field)===true
 function selectColumn(field:string){
  if(canUseColumn(field)||props.canEditColumn?.(field)){selectedColumn.value=field;emit('columnSelected',field)}
@@ -124,7 +177,7 @@ function isInline(row:number,field:string){return props.inlineCell?.row===row&&p
 function directionFor(field:string){return props.columnSort?.find(rule=>rule.field===field)?.direction}
 function closeColumnMenu(){columnMenu.value=undefined}
 async function openColumnMenu(event:MouseEvent|KeyboardEvent,field:string){
-  if(!canUseColumn(field))return
+  if(!canUseColumn(field)&&!props.workspaceTools)return
   event.preventDefault();event.stopPropagation();closeRowMenu();selectColumn(field)
   const rect=(event.currentTarget as HTMLElement).getBoundingClientRect()
   columnMenu.value={field,x:Math.max(4,Math.min(rect.right-195,window.innerWidth-212)),y:Math.max(4,rect.bottom+3)}
@@ -140,8 +193,8 @@ function columnAction(action:ColumnAction){
   closeColumnMenu();emit('columnAction',action,field)
 }
 watch(()=>props.columns.join('\u0000'),()=>{if(!props.columns.includes(selectedColumn.value))selectedColumn.value='';closeColumnMenu()})
-watch(()=>props.actionColumns,()=>{if(columnMenu.value&&!canUseColumn(columnMenu.value.field))closeColumnMenu()})
-watch(()=>props.active,value=>{if(value===false){closeColumnMenu();closeRowMenu()}})
+watch(()=>props.actionColumns,()=>{if(columnMenu.value&&!canUseColumn(columnMenu.value.field)&&!props.workspaceTools)closeColumnMenu()})
+watch(()=>props.active,value=>{if(value===false){closeColumnMenu();closeRowMenu();layoutDialog.value=undefined;fillDialog.value=undefined;endHeaderDrag()}})
 const menuDocument = computed(() => rowMenu.value ? props.documents?.[rowMenu.value.index] : undefined)
 const menuMetadata = computed(() => rowMenu.value ? props.bsonTypes?.[rowMenu.value.index] : undefined)
 const menuRaw = computed(() => menuDocument.value ? parseBsonDocument(menuDocument.value) : undefined)
@@ -158,7 +211,11 @@ async function openRowMenu(event: MouseEvent | KeyboardEvent, index: number) {
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
   const mouse = 'clientX' in event
   const target = event.target instanceof Element ? event.target.closest<HTMLElement>('td[data-grid-field]') : null
-  const field=target?.dataset.gridField||(index>=0&&focus.value?.row===index?displayedColumns.value[focus.value.column]:undefined)
+  const rowHeader=event.target instanceof Element&&!!event.target.closest('td.number-cell')
+  if(props.cellMenu&&props.workspaceTools&&rowHeader&&index>=0&&displayedColumns.value.length&&!props.insertFields){
+    focusCell(index,0);focusCell(index,displayedColumns.value.length-1,true)
+  }
+  const field=target?.dataset.gridField||(rowHeader&&index>=0?displayedColumns.value[0]:undefined)||(index>=0&&focus.value?.row===index?displayedColumns.value[focus.value.column]:undefined)
   if(props.cellMenu&&index>=0&&field&&!inRange(index,displayedColumns.value.indexOf(field)))focusCell(index,displayedColumns.value.indexOf(field))
   rowMenu.value = { index, field, x: Math.max(4, Math.min(mouse ? event.clientX : rect.left + 20, window.innerWidth - 268)), y: Math.max(4, Math.min(mouse ? event.clientY : rect.bottom, window.innerHeight - 100)) }
   await nextTick()
@@ -272,6 +329,18 @@ function pasteText(text:string,start:GridPoint){
 }
 function keyGrid(e:KeyboardEvent){
  if(!props.workspaceTools||e.target!==scrollHost.value)return
+ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='f'){e.preventDefault();openFind();return}
+ if(e.key==='F3'){e.preventDefault();if(showFind.value)nextMatch(e.shiftKey?-1:1);else openFind();return}
+ if(e.key==='Escape'&&showFind.value){showFind.value=false;return}
+ if(props.cellMenu&&!props.insertFields){
+  const current=focus.value?.row??props.selected??-1
+  const field=focus.value?displayedColumns.value[focus.value.column]:undefined
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='n'){e.preventDefault();if(props.cellMenuCan?.('add',current,field))emit('cellMenuAction',{action:'add',row:current,field});return}
+  if((e.ctrlKey||e.metaKey)&&e.key==='Delete'){e.preventDefault();if(current>=0&&props.cellMenuCan?.('delete',current,field))emit('cellMenuAction',{action:'delete',row:current,field});return}
+  if(e.key==='F5'){e.preventDefault();if(props.cellMenuCan?.('refresh',current,field))emit('cellMenuAction',{action:'refresh',row:current,field});return}
+ }
+ if(props.insertFields||!props.rows.length||!displayedColumns.value.length)return
+ if(!e.ctrlKey&&!e.metaKey&&!e.altKey&&e.key.length===1&&rangeCount.value>1&&props.editableCellText){e.preventDefault();openFill(e.key);return}
  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='a'){e.preventDefault();if(props.rows.length&&displayedColumns.value.length){anchor.value={row:0,column:0};focus.value={row:props.rows.length-1,column:displayedColumns.value.length-1}}return}
  if(!focus.value){if(['ArrowDown','ArrowUp','ArrowLeft','ArrowRight','Enter','Tab'].includes(e.key))focusCell(0,0);else return}
  const f=focus.value!
@@ -292,15 +361,59 @@ async function finishAndAdvance(e:KeyboardEvent,row:number,field:string){
  const next=focus.value;if(next){const nextField=displayedColumns.value[next.column]!;if(props.canInlineEdit?.(next.row,nextField))emit('inlineBegin',next.row,nextField);else scrollHost.value?.focus()}
 }
 const search=ref(''),replace=ref(''),searchIndex=ref(-1),showFind=ref(false)
-const matches=computed(()=>{if(!search.value)return [];const out:GridPoint[]=[];for(let row=0;row<props.rows.length;row++)for(const [column,field] of displayedColumns.value.entries())if(fullText(row,field).includes(search.value))out.push({row,column});return out})
-watch(search,()=>{searchIndex.value=-1})
-function nextMatch(){if(!matches.value.length)return;searchIndex.value=(searchIndex.value+1)%matches.value.length;const p=matches.value[searchIndex.value]!;focusCell(p.row,p.column,false,true)}
-function replaceMatches(){
- if(!search.value)return
- const drafts:CellDraft[]=[]
- for(const m of matches.value){const field=displayedColumns.value[m.column]!,text=props.editableCellText?.(m.row,field);if(text===undefined){emit('stageCells',[]);return}drafts.push({row:m.row,field,text:(draftText(m.row,field)??text).split(search.value).join(replace.value)})}
- if(drafts.length)emit('stageCells',drafts)
+const findInput=ref<HTMLInputElement>(),findMode=ref<'data'|'fields'>('data'),matchCase=ref(false),highlightAll=ref(true),incrementalFind=ref(false)
+function matching(text:string){return !!search.value&&(matchCase.value?text.includes(search.value):text.toLowerCase().includes(search.value.toLowerCase()))}
+const matches=computed(()=>{if(!search.value)return [];const out:GridPoint[]=[];if(findMode.value==='fields'){for(const [column,field] of displayedColumns.value.entries())if(matching(field))out.push({row:0,column});return out}for(let row=0;row<props.rows.length;row++)for(const [column,field] of displayedColumns.value.entries())if(matching(fullText(row,field)))out.push({row,column});return out})
+function openFind(){showFind.value=true;void nextTick(()=>findInput.value?.focus())}
+watch([search,findMode,matchCase],()=>{searchIndex.value=-1;if(incrementalFind.value&&showFind.value&&matches.value.length)nextMatch()})
+watch(()=>props.rows,()=>{searchIndex.value=-1})
+watch(()=>props.editableCellText,value=>{if(!value)fillDialog.value=undefined})
+function nextMatch(direction=1){
+ if(!matches.value.length)return
+ searchIndex.value=searchIndex.value<0?(direction>0?0:matches.value.length-1):(searchIndex.value+direction+matches.value.length)%matches.value.length
+ const p=matches.value[searchIndex.value]!
+ if(findMode.value==='fields'){const field=displayedColumns.value[p.column]!;selectColumn(field);void nextTick(()=>scrollHost.value?.querySelector<HTMLElement>('th[data-header-index="'+p.column+'"]')?.scrollIntoView({block:'nearest',inline:'nearest'}))}
+ else focusCell(p.row,p.column,false,true)
 }
+function highlighted(row:number,field:string){return showFind.value&&findMode.value==='data'&&(highlightAll.value?matching(fullText(row,field)):matches.value[searchIndex.value]?.row===row&&displayedColumns.value[matches.value[searchIndex.value]!.column]===field)}
+function replaceMatches(single=false){
+ if(!search.value||findMode.value!=='data'||!props.editableCellText||props.insertFields)return
+ const points=single?[matches.value[searchIndex.value]||matches.value[0]].filter((p):p is GridPoint=>!!p):matches.value
+ const drafts:CellDraft[]=[]
+ const literal=new RegExp(search.value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),matchCase.value?(single?'':'g'):(single?'i':'gi'))
+ for(const m of points){const field=displayedColumns.value[m.column]!,text=props.editableCellText(m.row,field);if(text===undefined){emit('stageCells',[]);return}const current=draftText(m.row,field)??text;drafts.push({row:m.row,field,text:current.replace(literal,()=>replace.value)})}
+ if(drafts.length)emit('stageCells',drafts)
+ searchIndex.value=-1
+}
+const fillDialog=ref<{range:ReturnType<typeof gridRange>;text:string}>()
+function openFill(initial=''){
+ if(!range.value||rangeCount.value<2||!props.editableCellText||props.insertFields)return
+ fillDialog.value={range:{...range.value},text:initial}
+}
+function applyFill(){
+ const d=fillDialog.value;if(!d||!props.editableCellText)return
+ const drafts:CellDraft[]=[]
+ for(let row=d.range.top;row<=d.range.bottom;row++)for(let col=d.range.left;col<=d.range.right;col++){
+  const field=displayedColumns.value[col];if(!field||props.editableCellText(row,field)===undefined){emit('stageCells',[]);return}
+  drafts.push({row,field,text:d.text})
+ }
+ emit('stageCells',drafts);fillDialog.value=undefined
+}
+const goPosition=ref<number|string>('')
+watch(()=>props.selected,value=>{if(value!==undefined&&value>=0)goPosition.value=value+1})
+watch(()=>props.rows,()=>{goPosition.value='';fillDialog.value=undefined})
+function goRecord(index:number){
+ if(!props.rows.length||!displayedColumns.value.length||props.insertFields)return
+ if(!Number.isInteger(index)||index<0||index>=props.rows.length)return
+ focusCell(index,focus.value?.column??0,false,true);goPosition.value=index+1
+}
+function selectGridRecord(event:MouseEvent,row:number){
+ if(!props.workspaceTools||props.insertFields||!displayedColumns.value.length)return
+ event.stopPropagation()
+ const anchorRow=event.shiftKey&&anchor.value?anchor.value.row:row
+ focusCell(anchorRow,0);focusCell(row,displayedColumns.value.length-1,true)
+}
+
 function pinStyle(field:string){
  if(!props.workspaceTools||!layout.value.pinned.includes(field))return {}
  const left=(props.selectable?76:38)+displayedColumns.value.slice(0,displayedColumns.value.indexOf(field)).reduce((n,f)=>n+columnWidth(f),0)
@@ -426,8 +539,17 @@ function display(value: unknown): string {
 
 <template>
   <div v-if="workspaceTools" class="grid-tools">
-    <button class="btn secondary small" :disabled="!focus" @click="focus&&emit('cellView',focus.row,displayedColumns[focus.column]!)">{{t('字段编辑器')}}</button><button class="btn secondary small" @click="settingsOpen=true">{{t('列管理')}}</button><button class="btn secondary small" @click="showFind=!showFind">{{t('查找替换')}}</button><button class="btn secondary small" :disabled="!rangeCount" @click="copyRange()">{{t('复制选区')}}</button><button v-if="exportSelection" class="btn secondary small" :disabled="!selectionRows.length" @click="emit('exportRows',selectionRows)">{{t('导出所选记录')}}</button><span class="muted-text">{{rangeCount?rangeCount+' '+t('个单元格'):''}}</span>
-    <template v-if="showFind"><input v-model="search" :aria-label="t('查找')" :placeholder="t('查找')"/><button class="btn secondary small" :disabled="!matches.length" @click="nextMatch">{{t('查找下一处')}} · {{matches.length}}</button><input v-if="editableCellText" v-model="replace" :aria-label="t('替换为')" :placeholder="t('替换为')"/><button v-if="editableCellText" class="btn secondary small" :disabled="!matches.length" @click="replaceMatches">{{t('暂存当前页替换')}}</button></template>
+    <button class="btn secondary small" :disabled="!focus" @click="focus&&emit('cellView',focus.row,displayedColumns[focus.column]!)">{{t('字段编辑器')}}</button><button class="btn secondary small" @click="settingsOpen=true">{{t('列管理')}}</button><button class="btn secondary small" @click="showFind?showFind=false:openFind()">{{t('查找替换')}}</button><button class="btn secondary small" :disabled="!rangeCount" @click="copyRange()">{{t('复制选区')}}</button><button v-if="exportSelection" class="btn secondary small" :disabled="!selectionRows.length" @click="emit('exportRows',selectionRows)">{{t('导出所选记录')}}</button><button v-if="editableCellText" class="btn secondary small" :disabled="rangeCount<2||!!insertFields" @click="openFill()">{{t('填充选区')}}</button><span class="muted-text">{{rangeCount?rangeCount+' '+t('个单元格'):''}}</span>
+    <div class="grid-record-nav" v-if="rows.length&&!insertFields">
+      <button class="btn secondary small" :aria-label="t('首条记录')" :disabled="selected===0" @click="goRecord(0)">|‹</button>
+      <button class="btn secondary small" :aria-label="t('上一条记录')" :disabled="selected<=0" @click="goRecord(selected-1)">‹</button>
+      <input type="number" min="1" :max="rows.length" v-model.number="goPosition" :aria-label="t('跳转到当前页记录')" :placeholder="t('记录')" @keydown.enter.prevent="goRecord(Number(goPosition)-1)"/>
+      <span class="muted-text">/ {{rows.length}}</span><button class="btn secondary small" :aria-label="t('下一条记录')" :disabled="selected>=rows.length-1" @click="goRecord(Math.max(0,selected+1))">›</button>
+      <button class="btn secondary small" :aria-label="t('末条记录')" :disabled="selected===rows.length-1" @click="goRecord(rows.length-1)">›|</button>
+    </div>
+    <div v-if="showFind" class="grid-find-tools"><select v-model="findMode" :aria-label="t('查找范围')"><option value="data">{{t('查找数据')}}</option><option value="fields">{{t('查找字段')}}</option></select><input ref="findInput" v-model="search" :aria-label="t('查找')" :placeholder="t('查找')" @keydown.enter.prevent="nextMatch($event.shiftKey?-1:1)" @keydown.esc.prevent="showFind=false"/><button class="btn secondary small" :disabled="!matches.length" @click="nextMatch(-1)">{{t('查找上一处')}}</button><button class="btn secondary small" :disabled="!matches.length" @click="nextMatch()">{{t('查找下一处')}} · {{matches.length}}</button>
+      <label class="inline-field"><input type="checkbox" v-model="matchCase"/>{{t('区分大小写')}}</label><label class="inline-field"><input type="checkbox" v-model="highlightAll"/>{{t('高亮全部匹配')}}</label><label class="inline-field"><input type="checkbox" v-model="incrementalFind"/>{{t('增量查找')}}</label>
+      <template v-if="editableCellText&&findMode==='data'"><input v-model="replace" :aria-label="t('替换为')" :placeholder="t('替换为')"/><button class="btn secondary small" :disabled="!matches.length" @click="replaceMatches(true)">{{t('替换当前匹配')}}</button><button class="btn secondary small" :disabled="!matches.length" @click="replaceMatches()">{{t('暂存当前页替换')}}</button></template><button class="btn secondary small" :aria-label="t('关闭查找')" @click="showFind=false">×</button></div>
     <GridColumnSettings v-if="settingsOpen" :fields="columns" :model-value="layout" :details="columnDetails" @update:model-value="saveLayout" @close="settingsOpen=false"/>
   </div>
   <div ref="scrollHost" class="grid-scroll" tabindex="0" :aria-label="t('结果表格')" @scroll.passive="onScroll" @keydown="keyGrid" @copy="copyRange" @paste="pasteRange">
@@ -435,16 +557,16 @@ function display(value: unknown): string {
       <colgroup v-if="mongo||resizeAll||workspaceTools"><col v-if="selectable" style="width:38px"/><col style="width: 38px" /><col v-for="column in displayedColumns" :key="column" :style="{ width: columnWidth(column) + 'px' }" /></colgroup>
       <thead><tr>
         <th v-if="selectable" class="number-cell"><input type="checkbox" :aria-label="t('选择当前页')" :checked="rows.length > 0 && checked.length === rows.length" @change="emit('checkAll')" /></th>
-        <th class="number-cell">#</th><th v-for="column in displayedColumns" :style="pinStyle(column)" :key="column" :title="column" :class="{'column-active':selectedColumn===column,'column-actionable':canUseColumn(column)}" :aria-sort="columnSort?.[0]?.field===column?(directionFor(column)===1?'ascending':'descending'):undefined" @click="selectColumn(column)" @dblclick="canEditColumn?.(column)&&emit('columnEdit',column)" @contextmenu="openColumnMenu($event,column)">
-          <div class="grid-heading-content"><span class="grid-column-title">{{ column }}</span><span v-if="directionFor(column)" class="column-sort-indicator" aria-hidden="true">{{ directionFor(column)===1?'↑':'↓' }}<small v-if="(columnSort?.length||0)>1">{{ (columnSort?.findIndex(rule=>rule.field===column)??0)+1 }}</small></span><button v-if="canUseColumn(column)" type="button" class="column-menu-trigger" :title="t('列操作')+': '+column" :aria-label="t('列操作')+': '+column" aria-haspopup="menu" :aria-expanded="columnMenu?.field===column" @click.stop="openColumnMenu($event,column)" @keydown.shift.f10.stop="openColumnMenu($event,column)">···</button></div><span v-if="mongo||resizeAll||workspaceTools" class="grid-column-resize" role="separator" aria-orientation="vertical" :aria-label="t('调整列宽') + ': ' + column" :aria-valuemin="52" :aria-valuemax="1000" :aria-valuenow="columnWidth(column)" tabindex="0" @pointerdown.stop="resizeColumn($event, column)" @keydown.stop="resizeColumnKey($event, column)" @dblclick.stop="delete widths[column];saveLayout(layout)"></span></th>
+        <th class="number-cell">#</th><th v-for="column in displayedColumns" :style="pinStyle(column)" :key="column" :title="column" :data-header-index="displayedColumns.indexOf(column)" :class="{'column-active':selectedColumn===column,'column-actionable':canUseColumn(column),'header-drag-target':dragTarget===column}" @dragover="allowHeaderDrop($event,column)" @drop="dropHeader($event,column)" :aria-sort="columnSort?.[0]?.field===column?(directionFor(column)===1?'ascending':'descending'):undefined" @click="selectColumn(column)" @dblclick="canEditColumn?.(column)&&emit('columnEdit',column)" @contextmenu="openColumnMenu($event,column)">
+          <div class="grid-heading-content"><span class="grid-column-title" :draggable="workspaceTools&&!insertFields" @dragstart="beginHeaderDrag($event,column)" @dragend="endHeaderDrag">{{ column }}</span><span v-if="directionFor(column)" class="column-sort-indicator" aria-hidden="true">{{ directionFor(column)===1?'↑':'↓' }}<small v-if="(columnSort?.length||0)>1">{{ (columnSort?.findIndex(rule=>rule.field===column)??0)+1 }}</small></span><button v-if="canUseColumn(column)||workspaceTools" type="button" class="column-menu-trigger" :title="t('列操作')+': '+column" :aria-label="t('列操作')+': '+column" aria-haspopup="menu" :aria-expanded="columnMenu?.field===column" @click.stop="openColumnMenu($event,column)" @keydown.shift.f10.stop="openColumnMenu($event,column)">···</button></div><div v-if="layout.showTypes" class="grid-header-meta" :title="headerType(column)">{{headerType(column)||"—"}}</div><div v-if="layout.showComments" class="grid-header-meta" :title="columnDetails?.[column]?.comment">{{columnDetails?.[column]?.comment||"—"}}</div><span v-if="mongo||resizeAll||workspaceTools" class="grid-column-resize" role="separator" aria-orientation="vertical" :aria-label="t('调整列宽') + ': ' + column" :aria-valuemin="52" :aria-valuemax="1000" :aria-valuenow="columnWidth(column)" tabindex="0" @pointerdown.stop="resizeColumn($event, column)" @keydown.stop="resizeColumnKey($event, column)" @dblclick.stop="delete widths[column];saveLayout(layout)"></span></th>
       </tr></thead>
       <tbody>
         <tr v-if="topSpace" class="virtual-spacer" aria-hidden="true"><td :colspan="columnCount" :style="{ height: topSpace + 'px' }"></td></tr>
         <tr v-for="item in visibleRows" :key="item.index" :data-row-index="item.index" :aria-rowindex="item.index + 2" :class="{ selected: selected === item.index, 'record-stripe': preferences.records.stripes > 0 && (offset + item.index + 1) % preferences.records.stripes === 0 }" @click="selectedColumn='';emit('select', item.index)" @dblclick="emit('open', item.index)" :tabindex="documentMenu||cellMenu ? 0 : undefined" @contextmenu="openRowMenu($event, item.index)" @keydown.shift.f10="openRowMenu($event, item.index)">
           <td v-if="selectable" class="number-cell"><input type="checkbox" :aria-label="t('选择第 {0} 行', [item.index + 1])" :checked="checked.includes(item.index)" @click.stop @change="emit('check', item.index)" /></td>
-          <td class="number-cell">{{ offset + item.index + 1 }}</td>
+          <td class="number-cell" @click="selectGridRecord($event,item.index)">{{ offset + item.index + 1 }}</td>
           <td v-for="(column, visibleIndex) in displayedColumns" :data-visible-column="visibleIndex" @click="selectCell($event,item.index,visibleIndex)" :key="column"
-            :class="{ 'grid-range-cell':inRange(item.index,visibleIndex),'grid-focus-cell':focus?.row===item.index&&focus?.column===visibleIndex,'grid-search-match':!!search&&fullText(item.index,column).includes(search),'grid-pinned-cell':workspaceTools&&layout.pinned.includes(column),'column-active':selectedColumn===column&&canUseColumn(column), 'inline-draft-cell':draftText(item.index,column)!==undefined, 'inline-editable-cell':!!canInlineEdit?.(item.index,column), 'null-cell': item.row[column] === null || !Object.hasOwn(item.row, column) || cellType(item.row, item.index, column) === 'Null' || cellType(item.row, item.index, column) === 'Undefined' || genericType(item.index, columns.indexOf(column)) === 'NULL', 'has-bson-color': !!gridColor(item.row, item.index, column, columns.indexOf(column)) }"
+            :class="{ 'grid-range-cell':inRange(item.index,visibleIndex),'grid-focus-cell':focus?.row===item.index&&focus?.column===visibleIndex,'grid-search-match':highlighted(item.index,column),'grid-pinned-cell':workspaceTools&&layout.pinned.includes(column),'column-active':selectedColumn===column&&canUseColumn(column), 'inline-draft-cell':draftText(item.index,column)!==undefined, 'inline-editable-cell':!!canInlineEdit?.(item.index,column), 'null-cell': item.row[column] === null || !Object.hasOwn(item.row, column) || cellType(item.row, item.index, column) === 'Null' || cellType(item.row, item.index, column) === 'Undefined' || genericType(item.index, columns.indexOf(column)) === 'NULL', 'has-bson-color': !!gridColor(item.row, item.index, column, columns.indexOf(column)) }"
             :data-mongo-field="documentMenu ? column : undefined"
             :data-grid-field="column" @dblclick="beginInline($event,item.index,column)"
             :data-bson-type="cellType(item.row, item.index, column)"
@@ -472,12 +594,33 @@ function display(value: unknown): string {
     </table>
     <Teleport to="body">
       <div v-if="columnMenu" ref="columnMenuHost" class="connection-context-menu grid-column-menu" role="menu" :style="{left:columnMenu.x+'px',top:columnMenu.y+'px'}" @contextmenu.prevent @pointerdown.stop>
-        <button class="context-action" type="button" role="menuitem" @click="columnAction('asc')"><span class="column-menu-symbol" aria-hidden="true">↑</span>{{ t('升序排序') }}</button>
-        <button class="context-action" type="button" role="menuitem" @click="columnAction('desc')"><span class="column-menu-symbol" aria-hidden="true">↓</span>{{ t('降序排序') }}</button>
-        <button class="context-action" type="button" role="menuitem" :disabled="!columnSort?.length" @click="columnAction('clear')"><span class="column-menu-symbol clear-sort" aria-hidden="true">⊖</span>{{ t('移除所有排序') }}</button>
+        <button class="context-action" type="button" role="menuitem" :disabled="!canUseColumn(columnMenu.field)" @click="columnAction('asc')"><span class="column-menu-symbol" aria-hidden="true">↑</span>{{ t('升序排序') }}</button>
+        <button class="context-action" type="button" role="menuitem" :disabled="!canUseColumn(columnMenu.field)" @click="columnAction('desc')"><span class="column-menu-symbol" aria-hidden="true">↓</span>{{ t('降序排序') }}</button>
+        <button class="context-action" type="button" role="menuitem" :disabled="!canUseColumn(columnMenu.field)||!directionFor(columnMenu.field)" @click="columnAction('remove')">{{t('移除此列排序')}}</button>
+        <button class="context-action" type="button" role="menuitem" :disabled="!columnSort?.length||!canUseColumn(columnMenu.field)" @click="columnAction('clear')"><span class="column-menu-symbol clear-sort" aria-hidden="true">⊖</span>{{ t('移除所有排序') }}</button>
         <div class="context-menu-divider"></div>
-        <button class="context-action" type="button" role="menuitem" @click="columnAction('filter')"><span class="column-menu-symbol"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 4h18l-7 8v6l-4 2v-8z"/></svg></span>{{ t('添加筛选') }}</button>
+        <button class="context-action" type="button" role="menuitem" :disabled="!canUseColumn(columnMenu.field)" @click="columnAction('filter')"><span class="column-menu-symbol"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 4h18l-7 8v6l-4 2v-8z"/></svg></span>{{ t('添加筛选') }}</button>
+        <template v-if="workspaceTools&&!insertFields"><div class="context-menu-divider"/>
+          <button class="context-action" role="menuitem" :disabled="!rows.length" @click="layoutAction('select')">{{t('选择整列')}}</button>
+          <template v-if="cellMenu">
+            <button class="context-action" role="menuitem" @click="copyHeader('copy-tsv-names')">{{t('复制字段名称')}}</button>
+            <button class="context-action" role="menuitem" :disabled="!rows.length||!cellMenuCan?.('copy-tsv-data',0,columnMenu.field)" @click="copyHeader('copy-tsv-data')">{{t('复制整列数据')}}</button>
+            <button class="context-action" role="menuitem" :disabled="!rows.length||!cellMenuCan?.('copy-tsv-both',0,columnMenu.field)" @click="copyHeader('copy-tsv-both')">{{t('TSV（字段名称和数据）')}}</button>
+          </template>
+          <button class="context-action" role="menuitem" @click="layoutAction('pin')">{{t(layout.pinned.includes(columnMenu.field)?'取消固定列':'固定列')}}</button>
+          <button class="context-action" role="menuitem" :disabled="!layout.pinned.length" @click="layoutAction('unpin-all')">{{t('取消固定全部列')}}</button>
+          <button class="context-action" role="menuitem" :disabled="displayedColumns.length<=1" @click="layoutAction('hide')">{{t('隐藏此列')}}</button>
+          <button class="context-action" role="menuitem" :disabled="!layout.hidden.length" @click="layoutAction('show-all')">{{t('显示全部列')}}</button>
+          <button class="context-action" role="menuitem" @click="layoutAction('width')">{{t('设置列宽')}}…</button>
+          <button class="context-action" role="menuitem" @click="layoutAction('auto-width')">{{t('自动列宽')}}</button>
+          <button class="context-action" role="menuitem" @click="layoutAction('height')">{{t('设置行高')}}…</button>
+          <div class="context-menu-divider"/>
+          <button class="context-action" role="menuitemcheckbox" :aria-checked="!!layout.showTypes" @click="layoutAction('types')">{{layout.showTypes?'✓ ':''}}{{t('显示字段类型')}}</button>
+          <button v-if="!mongo" class="context-action" role="menuitemcheckbox" :aria-checked="!!layout.showComments" @click="layoutAction('comments')">{{layout.showComments?'✓ ':''}}{{t('显示字段注释')}}</button>
+        </template>
       </div>
+      <div v-if="layoutDialog" class="modal-backdrop"><section class="dialog" role="dialog" :aria-label="t(layoutDialog.kind==='width'?'设置列宽':'设置行高')"><header class="dialog-header"><h2>{{t(layoutDialog.kind==='width'?'设置列宽':'设置行高')}}</h2></header><form @submit.prevent="applyLayoutDialog"><label class="field" style="padding:12px">{{t(layoutDialog.kind==='width'?'列宽':'行高')}}<input type="number" v-model.number="layoutDialog.value" :min="layoutDialog.kind==='width'?52:24" :max="layoutDialog.kind==='width'?1000:96" required/></label><footer class="dialog-footer"><button type="button" class="btn secondary" @click="layoutDialog=undefined">{{t('取消')}}</button><button type="submit" class="btn primary">{{t('确认')}}</button></footer></form></section></div>
+      <div v-if="fillDialog" class="modal-backdrop"><section class="dialog" role="dialog" :aria-label="t('填充选区')"><header class="dialog-header"><h2>{{t('填充选区')}}</h2><span class="muted-text">{{(fillDialog.range.bottom-fillDialog.range.top+1)*(fillDialog.range.right-fillDialog.range.left+1)}} {{t('个单元格')}}</span></header><form @submit.prevent="applyFill"><label class="field" style="padding:12px">{{t('字段值')}}<input v-model="fillDialog.text" autofocus spellcheck="false"/></label><footer class="dialog-footer"><button type="button" class="btn secondary" @click="fillDialog=undefined">{{t('取消')}}</button><button type="submit" class="btn primary">{{t('暂存修改')}}</button></footer></form></section></div>
       <div v-if="rowMenu&&cellMenu" ref="menuHost" :class="['connection-context-menu','grid-cell-menu',mongo?'mongo-row-menu':'sql-row-menu']" :style="{left:rowMenu.x+'px',top:rowMenu.y+'px'}" @contextmenu.prevent @pointerdown.stop>
         <button class="context-action" :disabled="!canMenu('empty')" @pointerenter="rowSubmenu=undefined" @click="cellAction('empty')">{{t('设为空字符串')}}</button>
         <button class="context-action" :disabled="!canMenu('null')" @pointerenter="rowSubmenu=undefined" @click="cellAction('null')">{{t('设为 NULL')}}</button>
@@ -518,8 +661,8 @@ function display(value: unknown): string {
           <button v-if="!mongo" class="context-action" :disabled="!canMenu('copy-update')" @click="cellAction('copy-update')">UPDATE</button>
           <button class="context-action" :disabled="!canMenu('copy-json')" @click="cellAction('copy-json')">JSON / EJSON</button><button class="context-action" @click="cellAction('copy-csv')">CSV</button>
         </template>
-        <template v-else-if="rowSubmenu.name==='filter'"><button class="context-action" :disabled="!canMenu('filter')" @click="cellAction('filter')">{{t('等于此值')}}</button><button class="context-action" :disabled="!canMenu('filter-ne')" @click="cellAction('filter-ne')">{{t('不等于此值')}}</button><button class="context-action" @click="cellAction('filter-custom')">{{t('添加筛选')}}</button></template>
-        <template v-else><button class="context-action" @click="cellAction('sort-asc')">{{t('升序排序')}}</button><button class="context-action" @click="cellAction('sort-desc')">{{t('降序排序')}}</button><button class="context-action" :disabled="!canMenu('clear-sort')" @click="cellAction('clear-sort')">{{t('移除所有排序')}}</button></template>
+        <template v-else-if="rowSubmenu.name==='filter'"><button class="context-action" :disabled="!canMenu('filter')" @click="cellAction('filter')">{{t('等于此值')}}</button><button class="context-action" :disabled="!canMenu('filter-ne')" @click="cellAction('filter-ne')">{{t('不等于此值')}}</button><button class="context-action" :disabled="!canMenu('filter-lt')" @click="cellAction('filter-lt')">{{t('小于此值')}}</button><button class="context-action" :disabled="!canMenu('filter-lte')" @click="cellAction('filter-lte')">{{t('小于或等于此值')}}</button><button class="context-action" :disabled="!canMenu('filter-gt')" @click="cellAction('filter-gt')">{{t('大于此值')}}</button><button class="context-action" :disabled="!canMenu('filter-gte')" @click="cellAction('filter-gte')">{{t('大于或等于此值')}}</button><div class="context-menu-divider"/><button class="context-action" :disabled="!canMenu('filter-null')" @click="cellAction('filter-null')">{{t('为 NULL')}}</button><button class="context-action" :disabled="!canMenu('filter-not-null')" @click="cellAction('filter-not-null')">{{t('不为 NULL')}}</button><button v-if="mongo" class="context-action" :disabled="!canMenu('filter-exists')" @click="cellAction('filter-exists')">{{t('字段存在')}}</button><button v-if="mongo" class="context-action" :disabled="!canMenu('filter-missing')" @click="cellAction('filter-missing')">{{t('字段缺失')}}</button><div class="context-menu-divider"/><button class="context-action" @click="cellAction('filter-custom')">{{t('添加筛选')}}</button></template>
+        <template v-else><button class="context-action" @click="cellAction('sort-asc')">{{t('升序排序')}}</button><button class="context-action" @click="cellAction('sort-desc')">{{t('降序排序')}}</button><button class="context-action" :disabled="!canMenu('remove-sort')" @click="cellAction('remove-sort')">{{t('移除此列排序')}}</button><button class="context-action" :disabled="!canMenu('clear-sort')" @click="cellAction('clear-sort')">{{t('移除所有排序')}}</button></template>
       </div>
       <div v-else-if="rowMenu&&!cellMenu" ref="menuHost" class="connection-context-menu mongo-row-menu" :style="{ left: rowMenu.x + 'px', top: rowMenu.y + 'px' }" @contextmenu.prevent @pointerdown.stop>
         <button class="context-action" type="button" @click="menuAction('view')">{{ t('查看文档') }}</button>
@@ -575,7 +718,7 @@ function display(value: unknown): string {
 </style>
 
 <style>
-.grid-heading-content{user-select:none;-webkit-user-select:none;display:flex;align-items:center;gap:5px;min-width:0;white-space:nowrap}.grid-heading-content .grid-column-title{min-width:0;overflow:hidden;text-overflow:ellipsis;flex:1}.column-menu-trigger{width:23px;height:22px;flex:none;padding:0;border:0;border-radius:3px;background:transparent;color:var(--accent);font-size:17px;line-height:18px;font-weight:700;opacity:0;cursor:pointer}.column-actionable:hover .column-menu-trigger,.column-active .column-menu-trigger,.column-menu-trigger:focus-visible,.column-menu-trigger[aria-expanded=true]{opacity:1}.column-sort-indicator{flex:none;color:var(--accent);font-size:12px;font-weight:700}.column-sort-indicator small{font-size:9px}.data-table th.column-active{color:var(--text);box-shadow:inset 0 -2px var(--accent)}.data-table tbody td.column-active{background:color-mix(in srgb,var(--accent) 18%,var(--panel));}.data-table tbody tr.selected td.column-active{background:color-mix(in srgb,var(--accent) 28%,var(--panel));}.grid-column-menu{width:208px;z-index:85}.grid-column-menu .context-action{display:flex;align-items:center;gap:9px;padding:8px 10px}.column-menu-symbol{display:inline-flex;width:18px;justify-content:center;align-items:center;font-size:16px;color:var(--muted)}.column-menu-symbol.clear-sort{color:var(--danger)}
+.grid-find-tools{display:flex;align-items:center;gap:5px;flex-wrap:wrap;width:100%;border-top:1px solid var(--border-soft);padding-top:4px}.grid-find-tools .inline-field input{min-width:0;max-width:none}.grid-record-nav{display:flex;align-items:center;gap:3px;margin-inline-start:auto}.grid-record-nav input{min-width:46px;max-width:66px;width:66px}.grid-header-meta{font-size:11px;line-height:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-weight:400}.header-drag-target{box-shadow:inset 3px 0 var(--accent)}.grid-heading-content{user-select:none;-webkit-user-select:none;display:flex;align-items:center;gap:5px;min-width:0;white-space:nowrap}.grid-heading-content .grid-column-title{min-width:0;overflow:hidden;text-overflow:ellipsis;flex:1}.column-menu-trigger{width:23px;height:22px;flex:none;padding:0;border:0;border-radius:3px;background:transparent;color:var(--accent);font-size:17px;line-height:18px;font-weight:700;opacity:0;cursor:pointer}.column-actionable:hover .column-menu-trigger,.column-active .column-menu-trigger,.column-menu-trigger:focus-visible,.column-menu-trigger[aria-expanded=true]{opacity:1}.column-sort-indicator{flex:none;color:var(--accent);font-size:12px;font-weight:700}.column-sort-indicator small{font-size:9px}.data-table th.column-active{color:var(--text);box-shadow:inset 0 -2px var(--accent)}.data-table tbody td.column-active{background:color-mix(in srgb,var(--accent) 18%,var(--panel));}.data-table tbody tr.selected td.column-active{background:color-mix(in srgb,var(--accent) 28%,var(--panel));}.grid-column-menu{width:208px;z-index:85}.grid-column-menu .context-action{display:flex;align-items:center;gap:9px;padding:8px 10px}.column-menu-symbol{display:inline-flex;width:18px;justify-content:center;align-items:center;font-size:16px;color:var(--muted)}.column-menu-symbol.clear-sort{color:var(--danger)}
 .grid-tools{display:flex;align-items:center;flex-wrap:wrap;gap:5px;padding:4px 8px;background:var(--toolbar-bg);border-bottom:1px solid var(--border);flex:none}.grid-tools input{max-width:160px;min-width:80px}.data-table td.grid-range-cell{box-shadow:inset 0 0 0 1px var(--accent);background:color-mix(in srgb,var(--selected) 68%,var(--panel))}.data-table td.grid-focus-cell{outline:2px solid var(--accent);outline-offset:-2px}.data-table td.grid-search-match .grid-value{text-decoration:underline;text-decoration-color:var(--warning);text-decoration-thickness:2px}.data-table td.grid-pinned-cell{background-color:var(--panel-raised)}.grid-tools+.grid-scroll .data-table .number-cell:first-child{position:sticky;inset-inline-start:0;z-index:3;background:var(--header-bg)}.grid-tools+.grid-scroll .data-table th[style*=sticky]{z-index:4!important}
 </style>
 

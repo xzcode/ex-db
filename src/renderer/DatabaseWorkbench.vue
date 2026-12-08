@@ -37,7 +37,7 @@ import MongoIndexHelp from './components/MongoIndexHelp.vue'
 import VisualQueryBuilder from './components/VisualQueryBuilder.vue'
 import { filterSuggestions } from '../shared/filter-suggestions'
 import BrowseRecordView from './components/BrowseRecordView.vue'
-import { browseOffset, compileMongoFilter, compileMysqlFilter, MAX_BROWSE_OFFSET, newBrowseFilter, type BrowseFilter } from '../shared/browse-filter'
+import { browseOffset, compileMongoFilter, compileMysqlFilter, appendAndFilterRule, MAX_BROWSE_OFFSET, newBrowseFilter, type BrowseFilter } from '../shared/browse-filter'
 import type { ObjectInspection } from '../shared/object-inspection'
 import BsonDocumentTree from './components/BsonDocumentTree.vue'
 import BsonTreeEditor from './components/BsonTreeEditor.vue'
@@ -352,8 +352,12 @@ function canGridMenu(action:GridMenuAction,row:number,field?:string):boolean{
   case 'copy-csv':case 'copy-tsv-data':case 'copy-tsv-both':case 'copy-tsv-names':return !!field&&!!snapshot.rows[row]
   case 'copy-insert':return !isMongo.value&&!gridDirty.value&&!!raw&&!!structure.value
   case 'copy-update':return !isMongo.value&&!gridDirty.value&&!!raw&&!!structure.value&&primaryKeys.value.length>0
-  case 'filter':case 'filter-ne':return !gridDirty.value&&filterField&&hasField&&(isMongo.value?!!mongoFieldFilter(docText!,snapshot.bsonTypes?.[row],field!):!snapshot.binaryCells?.[row]?.[field!])
+  case 'filter':case 'filter-ne':case 'filter-lt':case 'filter-lte':case 'filter-gt':case 'filter-gte':
+   return !gridDirty.value&&filterField&&hasField&&(isMongo.value?!!mongoFieldFilter(docText!,snapshot.bsonTypes?.[row],field!)&&(['filter','filter-ne'].includes(action)||doc?.[field!]!==null):!snapshot.binaryCells?.[row]?.[field!]&&(['filter','filter-ne'].includes(action)||raw?.[field!]!==null))
+  case 'filter-null':case 'filter-not-null':return !gridDirty.value&&filterField&&(!isMongo.value||safeMongoGridField(field!))
+  case 'filter-exists':case 'filter-missing':return isMongo.value&&!gridDirty.value&&filterField&&safeMongoGridField(field!)
   case 'filter-custom':case 'sort-asc':case 'sort-desc':return !gridDirty.value&&filterField
+  case 'remove-sort':return !gridDirty.value&&!gridUncertain.value&&activeSortRules.value.some(r=>r.field===field)&&filterField
   case 'clear-sort':return !gridDirty.value&&!gridUncertain.value&&activeSortRules.value.length>0&&filterField
   case 'clear-filter':case 'refresh':return !gridDirty.value&&!gridUncertain.value
   case 'toggle-filter':return true
@@ -371,29 +375,43 @@ function stageBsonCell(){
   stageMenuDraft({row:d.row,field:d.field,text:JSON.stringify(mongoGridValue(d.type,d.text)),format:'ejson'});bsonCellDialog.value=undefined
  }catch(e){d.error=messageOf(e)}
 }
-async function contextFilter(row:number,field:string,not:boolean){
+async function contextFilter(row:number,field:string,action:GridMenuAction){
  const snapshot=result.value;if(!snapshot||!guardGridDraft())return
+ const operators:Record<string,'eq'|'ne'|'lt'|'lte'|'gt'|'gte'|'null'|'notNull'|'exists'|'missing'>={'filter':'eq','filter-ne':'ne','filter-lt':'lt','filter-lte':'lte','filter-gt':'gt','filter-gte':'gte','filter-null':'null','filter-not-null':'notNull','filter-exists':'exists','filter-missing':'missing'}
+ const op=operators[action];if(!op)return
  if(isMongo.value){
   const document=snapshot.documents?.[row];if(!document)return
-  const condition=mongoFieldFilter(document,snapshot.bsonTypes?.[row],field)
-  if(!condition)return
-  if(not){const rule=condition[field] as Record<string,unknown>;condition[field]={$ne:rule.$eq,$exists:true}}
-  const previous=JSON.parse(appliedMongo.value.filter||'{}')
-  const proposed={...appliedMongo.value,filter:JSON.stringify(Object.keys(previous).length?{$and:[previous,condition]}:condition)}
+  let condition:Record<string,unknown>
+  if(op==='exists'||op==='missing')condition={[field]:{$exists:op==='exists'}}
+  else if(op==='null'||op==='notNull')condition={[field]:{[op==='null'?'$eq':'$ne']:null,$exists:true}}
+  else {
+   const equal=mongoFieldFilter(document,snapshot.bsonTypes?.[row],field);if(!equal)return
+   const value=(equal[field] as Record<string,unknown>).$eq
+   condition=op==='eq'?equal:{[field]:{['$'+op]:value,...(op==='ne'?{$exists:true}:{})}}
+  }
+  const priorText=appliedMongo.value.filter.trim()||'{}',previous=JSON.parse(priorText)
+  const conditionText=JSON.stringify(condition)
+  const proposed={...appliedMongo.value,filter:Object.keys(previous).length?'{"$and":['+priorText+','+conditionText+']}':conditionText}
   if(await loadData(0,proposed)){filter.value=proposed.filter;projection.value=proposed.projection;sort.value=proposed.sort;showMongoFilters.value=true;filterMode.value='text'}
  }else{
+  if(op==='exists'||op==='missing')return
   const raw=snapshot.rawRows?.[row];if(!raw||!Object.hasOwn(raw,field))return
   const value=raw[field],type=structure.value?.rows.find(r=>(r.name??r.Field)===field)?.type||''
-  // Exact integer/decimal values stay strings; the filter compiler performs
-  // the bound decimal conversion instead of lossy JS-number coercion.
   const numeric=/^(?:TINYINT|SMALLINT|MEDIUMINT|INT|INTEGER|BIGINT|YEAR|DECIMAL|NUMERIC|FIXED)\b/i.test(type)
   const filterType=numeric?'Decimal128':typeof value==='boolean'?'Boolean':'String'
-  const rule={field,operator:value===null?(not?'notNull':'null'):(not?'ne':'eq'),type:filterType,value:value===null?'':String(value)} as const
+  const operator=op==='null'||op==='notNull'?op:value===null?(op==='ne'?'notNull':'null'):op
+  const rule={field,operator,type:filterType,value:value===null||operator==='null'||operator==='notNull'?'':String(value)} as const
   const previous=JSON.parse(JSON.stringify(appliedMysql.value)) as BrowseFilter
-  // A cell filter is an explicit replacement of the current SQL predicate,
-  // preserving the current sort; use Custom filter to add a rule without replacing it.
-  const next:BrowseFilter={...newBrowseFilter(),sort:previous.sort,groups:[{join:'and',rules:[rule]}]}
-  if(await loadData(0,appliedMongo.value,next)){setSqlFilterDraft(next);filterMode.value='builder';showMongoFilters.value=true}
+  let next:BrowseFilter
+  if(previous.raw){
+   const sqlOperator={eq:'=',ne:'<>',lt:'<',lte:'<=',gt:'>',gte:'>='}
+   const nullCheck=operator==='null'||operator==='notNull'
+   const exactNumeric=numeric&&typeof value==='string'&&/^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(value)&&value.length<=128
+   const expression=nullCheck?quote(field)+(operator==='null'?' IS NULL':' IS NOT NULL'):quote(field)+' '+sqlOperator[operator]+' '+(exactNumeric?value:'?')
+   const prior=previous.raw
+   next={...previous,raw:{text:(prior.text.trim()?'('+prior.text+') AND ':'')+expression,parameters:[...prior.parameters,...(nullCheck||exactNumeric?[]:[value as SqlValue])]}}
+  }else next=appendAndFilterRule(previous,rule)
+  if(await loadData(0,appliedMongo.value,next)){setSqlFilterDraft(next);showMongoFilters.value=true}
  }
 }
 async function gridContextAction(request:GridMenuRequest){
@@ -453,9 +471,9 @@ async function gridContextAction(request:GridMenuRequest){
   if(action==='refresh'){await loadData(offset.value);return}
   if(!field)return
   if(action==='field-editor'){openField(row,field);return}
-  if(action==='filter'||action==='filter-ne'){await contextFilter(row,field,action==='filter-ne');return}
+  if(['filter','filter-ne','filter-lt','filter-lte','filter-gt','filter-gte','filter-null','filter-not-null','filter-exists','filter-missing'].includes(action)){await contextFilter(row,field,action);return}
   if(action==='filter-custom'){await handleColumnAction('filter',field);return}
-  if(action==='sort-asc'||action==='sort-desc'||action==='clear-sort'){await handleColumnAction(action==='clear-sort'?'clear':action==='sort-asc'?'asc':'desc',field);return}
+  if(action==='sort-asc'||action==='sort-desc'||action==='clear-sort'||action==='remove-sort'){await handleColumnAction(action==='clear-sort'?'clear':action==='remove-sort'?'remove':action==='sort-asc'?'asc':'desc',field);return}
   if(action==='type'&&type&&isMongo.value){
    if(['Null','MinKey','MaxKey'].includes(type)){stageMenuDraft({row,field,text:JSON.stringify(mongoGridValue(type,'')),format:'ejson'});return}
    let text=mongoGridDefault(type)
@@ -713,7 +731,7 @@ const activeSortRules=computed(()=>{
 const columnActionFields=computed(()=>tab.value==='data'&&!busy.value&&hasEntity.value&&!isRedis.value?
   (result.value?.columns||[]).filter(field=>canActOnColumn(field,isMongo.value)&&(isMongo.value||browseFields.value.includes(field))):[])
 async function handleColumnAction(action:ColumnAction,field:string){
-  if(!columnActionFields.value.includes(field))return
+  if(!columnActionFields.value.includes(field)||!guardGridDraft())return
   filterError.value=''
   try{
     if(action==='filter'){

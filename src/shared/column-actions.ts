@@ -1,11 +1,12 @@
 import type { SortRule } from './browse-filter'
-export type ColumnAction='asc'|'desc'|'clear'|'filter'
+export type ColumnAction='asc'|'desc'|'clear'|'remove'|'filter'
 export function canActOnColumn(field:string,mongo:boolean):boolean{
   if(!field.trim()||field.length>200||/[\u0000-\u001f]/.test(field))return false
   return mongo?!field.split('.').some(part=>!part||part.startsWith('$')||['__proto__','constructor','prototype'].includes(part)):!field.includes('\\')
 }
 export function changeColumnSort(rules:readonly SortRule[],field:string,action:Exclude<ColumnAction,'filter'>):SortRule[]{
   if(action==='clear')return []
+  if(action==='remove')return rules.filter(r=>r.field!==field).map(r=>({...r}))
   const direction=action==='asc'?1:-1
   const next=rules.map(rule=>({...rule}))
   const existing=next.find(rule=>rule.field===field)

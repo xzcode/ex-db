@@ -34,6 +34,14 @@
   UUID text generation and copy INSERT/UPDATE statements. MongoDB supports
   changing BSON types and removing fields. Binary values can be exported as
   original bytes. Changes are staged and retain the existing write gates.
+- Data-grid refinement adds current-page record navigation, rectangular fill,
+  data/field search, case-sensitive and incremental search, staged single/all
+  replacement, header drag/reorder, column freeze/hide/width and row-height
+  settings, field type/comment labels, copy whole-column/row selections,
+  single-field sort removal, comparison and typed range filters. Rapid
+  contextual filters preserve the prior predicate and sorting.
+- Fixed the English locale core-key ordering regression without relaxing
+  the locale completeness tests.
 - See [grid editing reference and scope](GRID_EDITING.md).
   SQLite and ClickHouse insertion interfaces are unchanged.
 - The macOS native output must pass CI and visual inspection before

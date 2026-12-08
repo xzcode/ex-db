@@ -11,7 +11,7 @@ const emit = defineEmits<{ apply: []; reset: [] }>()
 const fieldListId = useId()
 const operators = computed(() => filterOperators.filter(op => props.kind === 'mongodb' || !mongoOnlyOperators.includes(op)))
 const types = computed(() => filterTypes.filter(type => props.kind === 'mongodb' || !['ObjectId','ISODate','Number','Custom'].includes(type)))
-const labels: Record<FilterOperator,string> = { eq:'=',ne:'!=',lt:'<',lte:'<=',gt:'>',gte:'>=',contains:'包含',notContains:'不包含',starts:'开头是',notStarts:'开头不是',ends:'结尾是',notEnds:'结尾不是',null:'为 NULL',notNull:'不为 NULL',empty:'是空的',notEmpty:'是非空的',in:'在列表',notIn:'不在列表',exists:'字段存在',missing:'字段缺失',isType:'是字段类型',notType:'不是字段类型',custom:'自定义条件' }
+const labels: Record<FilterOperator,string> = { eq:'=',ne:'!=',lt:'<',lte:'<=',gt:'>',gte:'>=',contains:'包含',notContains:'不包含',starts:'开头是',notStarts:'开头不是',ends:'结尾是',notEnds:'结尾不是',null:'为 NULL',notNull:'不为 NULL',empty:'是空的',notEmpty:'是非空的',in:'在列表',notIn:'不在列表',between:'介于',notBetween:'不介于',exists:'字段存在',missing:'字段缺失',isType:'是字段类型',notType:'不是字段类型',custom:'自定义条件' }
 const editing=ref<{group:number;row:number}>()
 const editingRule=computed(()=>editing.value?model.value.groups[editing.value.group]?.rules[editing.value.row]:undefined)
 const selected=ref<{group:number;row:number}>()
