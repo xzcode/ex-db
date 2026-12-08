@@ -3,6 +3,7 @@ import { t } from '../i18n'
 import Papa from 'papaparse'
 import GridColumnSettings from './GridColumnSettings.vue'
 import {normalizeGridLayout,visibleGridColumns,gridRange,tsvCell,type GridLayout,type GridPoint} from '../../shared/grid-layout'
+import type {InsertField,InsertMode} from '../../shared/sql-insert-draft'
 import {cellDraftKey,type CellDraft} from '../../shared/grid-edit'
 import type { ColumnAction } from '../../shared/column-actions'
 import type { SortRule } from '../../shared/browse-filter'
@@ -51,8 +52,10 @@ const props = withDefaults(defineProps<{
   inlineDrafts?:Record<string,string>
   canInlineEdit?:(row:number,field:string)=>boolean
   canEditColumn?:(field:string)=>boolean
+  insertFields?:InsertField[]
+  insertBusy?:boolean
 }>(), { selected: -1, selectable: false, checked: () => [], offset: 0, showColors:true })
-const emit = defineEmits<{ cellView:[row:number,field:string];stageCells:[drafts:CellDraft[]];exportRows:[indices:number[]];layoutChange:[layout:GridLayout];inlineBegin:[row:number,field:string];inlineInput:[text:string];inlineFinish:[cancel:boolean];columnSelected:[field:string];columnEdit:[field:string]; columnAction:[action:ColumnAction,field:string]; select: [index: number]; open: [index: number]; check: [index: number]; checkAll: []; documentEdit: [index: number]; documentView: [index: number]; documentAction: [action: 'add' | 'copy-value' | 'copy-document' | 'duplicate' | 'delete' | 'null' | 'empty' | 'filter', index: number, field?: string] }>()
+const emit = defineEmits<{ insertValue:[field:string,text:string];insertMode:[field:string,mode:InsertMode];insertSave:[];insertCancel:[];cellView:[row:number,field:string];stageCells:[drafts:CellDraft[]];exportRows:[indices:number[]];layoutChange:[layout:GridLayout];inlineBegin:[row:number,field:string];inlineInput:[text:string];inlineFinish:[cancel:boolean];columnSelected:[field:string];columnEdit:[field:string]; columnAction:[action:ColumnAction,field:string]; select: [index: number]; open: [index: number]; check: [index: number]; checkAll: []; documentEdit: [index: number]; documentView: [index: number]; documentAction: [action: 'add' | 'copy-value' | 'copy-document' | 'duplicate' | 'delete' | 'null' | 'empty' | 'filter', index: number, field?: string] }>()
 const mongo = computed(() => props.bsonTypes !== undefined)
 const rowHeight = computed(() => gridRowHeight(preferences.value,mongo.value))
 const headerHeight = computed(() => Math.max(mongo.value?28:34,preferences.value.records.fontSize+12))
@@ -152,7 +155,28 @@ const layoutKey=computed(()=>props.layoutScope?'dbex.grid-layout.v1:'+props.layo
 function readLayout(){try{return normalizeGridLayout(layoutKey.value?JSON.parse(localStorage.getItem(layoutKey.value)||'null'):null,props.columns)}catch{return normalizeGridLayout(null,props.columns)}}
 const layout=ref<GridLayout>(readLayout()),settingsOpen=ref(false)
 const widths=computed(()=>layout.value.widths)
-const displayedColumns=computed(()=>props.workspaceTools?visibleGridColumns(layout.value):props.columns)
+const insertFieldMap=computed(()=>new Map(props.insertFields?.map(f=>[f.name,f])))
+function insertField(name:string){return insertFieldMap.value.get(name)}
+function insertKey(event:KeyboardEvent,field:string){
+ if(event.key==='Escape'){event.preventDefault();event.stopPropagation();emit('insertCancel');return}
+ if(event.key==='Enter'){event.preventDefault();event.stopPropagation();emit('insertSave');return}
+ if(event.key==='Tab'){
+  const inputs=[...scrollHost.value?.querySelectorAll<HTMLInputElement>('.sql-insert-input:not(:disabled)')||[]]
+  const i=inputs.findIndex(input=>input.dataset.insertField===field),next=inputs[i+(event.shiftKey?-1:1)]
+  if(next){event.preventDefault();next.focus();next.select()}
+ }
+}
+watch(()=>!!props.insertFields,async open=>{
+ if(!open)return
+ anchor.value=undefined;focus.value=undefined
+ await nextTick()
+ const row=scrollHost.value?.querySelector<HTMLElement>('.sql-insert-row')
+ row?.scrollIntoView({block:'nearest',inline:'nearest'})
+ const input=row?.querySelector<HTMLInputElement>('.sql-insert-input[data-required="true"]:not(:disabled)')||row?.querySelector<HTMLInputElement>('.sql-insert-input:not([data-auto="true"]):not(:disabled)')||row?.querySelector<HTMLInputElement>('.sql-insert-input:not(:disabled)')
+ input?.scrollIntoView({block:'nearest',inline:'nearest'});input?.focus({preventScroll:true})
+})
+
+const displayedColumns=computed(()=>props.insertFields?props.columns:props.workspaceTools?visibleGridColumns(layout.value):props.columns)
 function saveLayout(value:GridLayout){
  const next=normalizeGridLayout(value,props.columns)
  if(JSON.stringify(visibleGridColumns(layout.value))!==JSON.stringify(visibleGridColumns(next))){anchor.value=undefined;focus.value=undefined}
@@ -189,12 +213,13 @@ function clipboardText(){
  return lines.join('\n')
 }
 function copyRange(e?:ClipboardEvent){
+ if(e?.target instanceof HTMLInputElement||e?.target instanceof HTMLTextAreaElement||e?.target instanceof HTMLSelectElement)return
  if(!range.value)return
  const text=clipboardText()
  if(e?.clipboardData){e.preventDefault();e.clipboardData.setData('text/plain',text)}else void window.dbex.copyText(text).catch(()=>{})
 }
 function pasteRange(e:ClipboardEvent){
- if(!props.workspaceTools||!focus.value||e.target instanceof HTMLInputElement||e.target instanceof HTMLTextAreaElement)return
+ if(props.insertFields||!props.workspaceTools||!focus.value||e.target instanceof HTMLInputElement||e.target instanceof HTMLTextAreaElement)return
  const text=e.clipboardData?.getData('text/plain');if(text===undefined)return
  e.preventDefault()
  const parsed=Papa.parse<string[]>(text.replace(/\r?\n$/,''),{delimiter:'\t',skipEmptyLines:false})
@@ -367,7 +392,7 @@ function display(value: unknown): string {
     <GridColumnSettings v-if="settingsOpen" :fields="columns" :model-value="layout" :details="columnDetails" @update:model-value="saveLayout" @close="settingsOpen=false"/>
   </div>
   <div ref="scrollHost" class="grid-scroll" tabindex="0" :aria-label="t('结果表格')" @scroll.passive="onScroll" @keydown="keyGrid" @copy="copyRange" @paste="pasteRange">
-    <table :class="['data-table', 'configured-grid', { 'virtual-grid': virtual, 'mongo-grid': mongo||resizeAll||workspaceTools, 'typed-grid': !!columnTypes || !!redisRowTypes || !!sqliteTypes }]" :style="gridStyle" :aria-rowcount="rows.length + 1" :dir="mongo ? 'ltr' : undefined">
+    <table :class="['data-table', 'configured-grid', { 'virtual-grid': virtual, 'mongo-grid': mongo||resizeAll||workspaceTools, 'typed-grid': !!columnTypes || !!redisRowTypes || !!sqliteTypes }]" :style="gridStyle" :aria-rowcount="rows.length + 1 + (insertFields?1:0)" :dir="mongo ? 'ltr' : undefined">
       <colgroup v-if="mongo||resizeAll||workspaceTools"><col v-if="selectable" style="width:38px"/><col style="width: 38px" /><col v-for="column in displayedColumns" :key="column" :style="{ width: columnWidth(column) + 'px' }" /></colgroup>
       <thead><tr>
         <th v-if="selectable" class="number-cell"><input type="checkbox" :aria-label="t('选择当前页')" :checked="rows.length > 0 && checked.length === rows.length" @change="emit('checkAll')" /></th>
@@ -394,7 +419,16 @@ function display(value: unknown): string {
           </td>
         </tr>
         <tr v-if="bottomSpace" class="virtual-spacer" aria-hidden="true"><td :colspan="columnCount" :style="{ height: bottomSpace + 'px' }"></td></tr>
-        <tr v-if="!rows.length"><td :colspan="columnCount" class="empty-grid">{{ t('暂无记录') }}</td></tr>
+        <tr v-if="insertFields" class="sql-insert-row" :aria-label="t('新增记录')" :aria-rowindex="rows.length+2">
+          <td v-if="selectable" class="number-cell"></td><td class="number-cell" :title="t('待保存修改')">*</td>
+          <td v-for="column in displayedColumns" :key="column" :data-grid-field="column" :style="pinStyle(column)">
+            <div v-if="insertField(column)" class="sql-insert-cell">
+              <input class="sql-insert-input" :data-insert-field="column" :data-required="insertField(column)!.required" :data-auto="insertField(column)!.automatic" :aria-label="t('新增')+' '+column" :title="column+' · '+insertField(column)!.type" :disabled="insertBusy||insertField(column)!.generated" :value="insertField(column)!.mode==='value'?insertField(column)!.text:''" :placeholder="insertField(column)!.generated?'GENERATED':insertField(column)!.mode==='null'?'NULL':insertField(column)!.automatic?'AUTO':insertField(column)!.required?'':insertField(column)!.defaultValue??'DEFAULT'" :class="{'insert-required':insertField(column)!.required&&insertField(column)!.mode==='default'}" spellcheck="false" @input="emit('insertValue',column,($event.target as HTMLInputElement).value)" @keydown="insertKey($event,column)"/>
+              <select v-if="!insertField(column)!.generated" class="sql-insert-mode" :aria-label="column+' · '+t('默认值')" :title="t('默认值')+' / NULL / '+t('字段值')" :disabled="insertBusy" :value="insertField(column)!.mode" @change="emit('insertMode',column,($event.target as HTMLSelectElement).value as InsertMode)" @keydown.esc.stop.prevent="emit('insertCancel')"><option value="default">DEFAULT</option><option value="value">{{t('字段值')}}</option><option value="null" :disabled="!insertField(column)!.nullable">NULL</option></select>
+            </div>
+          </td>
+        </tr>
+        <tr v-if="!rows.length&&!insertFields"><td :colspan="columnCount" class="empty-grid">{{ t('暂无记录') }}</td></tr>
       </tbody>
     </table>
     <Teleport to="body">
@@ -447,6 +481,14 @@ function display(value: unknown): string {
 .configured-grid.data-table tbody tr:not(.virtual-spacer) td { font-size:var(--record-font-size);font-family:var(--record-font);padding-top:3px;padding-bottom:3px;line-height:calc(var(--record-font-size) + 4px); }
 .configured-grid.data-table tbody tr.record-stripe:not(.selected):not(:hover) td:not(.has-bson-color) { background:color-mix(in srgb,var(--panel-raised) 70%,var(--panel)); }
 .grid-tools{display:flex;align-items:center;flex-wrap:wrap;gap:5px;padding:4px 8px;background:var(--toolbar-bg);border-bottom:1px solid var(--border);flex:none}.grid-tools input{max-width:160px;min-width:80px}.data-table td.grid-range-cell{box-shadow:inset 0 0 0 1px var(--accent);background:color-mix(in srgb,var(--selected) 68%,var(--panel))}.data-table td.grid-focus-cell{outline:2px solid var(--accent);outline-offset:-2px}.data-table td.grid-search-match .grid-value{text-decoration:underline;text-decoration-color:var(--warning);text-decoration-thickness:2px}.data-table td.grid-pinned-cell{background-color:var(--panel-raised)}.grid-tools+.grid-scroll .data-table .number-cell:first-child{position:sticky;inset-inline-start:0;z-index:3;background:var(--header-bg)}.grid-tools+.grid-scroll .data-table th[style*=sticky]{z-index:4!important}
+
+.sql-insert-row td{background:var(--selected)!important;padding:0 2px;overflow:visible}
+.sql-insert-row .number-cell{font-weight:700;color:var(--accent)}
+.sql-insert-cell{display:flex;align-items:center;min-width:0;gap:2px;height:var(--record-height)}
+.sql-insert-input{width:0;flex:1;min-width:0;height:calc(var(--record-height) - 5px);padding:2px 4px;border:1px solid transparent;background:var(--panel);color:var(--text);font:inherit}
+.sql-insert-input:focus{outline:1px solid var(--accent);border-color:var(--accent)}
+.sql-insert-input.insert-required{border-bottom-color:var(--accent)}
+.sql-insert-mode{flex:0 0 20px;width:20px;min-width:0;padding:0;height:calc(var(--record-height) - 5px);font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--border-soft)}
 </style>
 
 <style>

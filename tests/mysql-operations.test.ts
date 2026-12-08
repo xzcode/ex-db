@@ -143,3 +143,13 @@ test('SQL binary preview keeps all bounded bytes separate from lossy row display
  assert.equal(result.binaryCells?.[0]?.name,Buffer.alloc(5000,255).toString('base64'))
  assert(result.rows[0]?.name?.endsWith('…'))
 })
+
+
+test('explicit single-row insertion can use database defaults, while bulk import keeps its original guard',async()=>{
+ const {operations,calls}=fixture()
+ await operations.execute({action:'mysql.insert',database:'test',entity:'users',values:{}},write)
+ const inserted=calls.find(c=>c.sql.startsWith('INSERT'))
+ assert.equal(inserted?.sql,'INSERT INTO `test`.`users` () VALUES ()')
+ assert.deepEqual(inserted?.values,[])
+ await assert.rejects(operations.execute({action:'mysql.import',database:'test',entity:'users',rows:[{}]},write),/新增记录至少需要一个字段/)
+})

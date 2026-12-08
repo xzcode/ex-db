@@ -178,6 +178,25 @@ async function installBridge(page: Page) {
 
         if(op.action==='mongo.createDatabase'||op.action==='mysql.createDatabase'){additionalDbs[id]=[...(additionalDbs[id]||[]),op.database];return {columns:[],rows:[],message:'数据库已创建'}}
         if(op.action==='mongo.dropDatabase'||op.action==='mysql.dropDatabase'){additionalDbs[id]=(additionalDbs[id]||[]).filter(name=>name!==op.database);return {columns:[],rows:[],message:'数据库已删除'}}
+        if (op.action === 'mysql.structure' && (window as any).__dbexInsertFixture) return {...grid([
+          {name:'id',type:'BIGINT UNSIGNED',nullable:'false',key:'PRI',extra:'auto_increment',hasDefault:'false'},
+          {name:'name',type:'VARCHAR(100)',nullable:'false',key:'',extra:'',hasDefault:'false'},
+          {name:'email',type:'VARCHAR(100)',nullable:'true',key:'',extra:'',hasDefault:'true',default:'guest@example.test'},
+          {name:'amount',type:'DECIMAL(30,8)',nullable:'true',key:'',extra:'',hasDefault:'false'},
+          {name:'calculated',type:'INT',nullable:'true',key:'',extra:'VIRTUAL GENERATED',hasDefault:'false'}
+        ]),primaryKeys:['id'],objectCapabilities:{insert:true,update:true,delete:true,import:true,transactional:true}}
+        if (op.action === 'mysql.browse' && !op.countOnly && (window as any).__dbexInsertFixture) {
+          const cols=['id','name','email','amount','calculated']
+          const values=(window as any).__dbexInsertRows||[]
+          return {columns:cols,rows:values.map((r:any)=>Object.fromEntries(cols.map(c=>[c,r[c]===null?'NULL':String(r[c]??'')]))),rawRows:structuredClone(values),columnTypes:['BIGINT','VARCHAR','VARCHAR','DECIMAL','INT'],nullCells:values.map((r:any)=>cols.flatMap((c,i)=>r[c]===null?[i]:[]))}
+        }
+        if (op.action === 'mysql.insert' && (window as any).__dbexInsertFixture){
+          if((window as any).__dbexInsertDeclined){(window as any).__dbexInsertDeclined=false;throw Error('CONFIRMATION_CANCELLED: DBEX_USER_DECLINED')}
+          if((window as any).__dbexInsertFails){(window as any).__dbexInsertFails=false;throw Error('DATABASE_ERROR: duplicate fixture')}
+          const stored=(window as any).__dbexInsertRows||((window as any).__dbexInsertRows=[])
+          stored.push({id:String(stored.length+1),email:'guest@example.test',amount:null,calculated:'7',...op.values})
+          return {columns:[],rows:[],affectedRows:1,message:'操作已完成'}
+        }
         if (op.action === 'mysql.structure' && (window as any).__dbexQueryEditFixture) return {...grid([{name:'id',type:'BIGINT',key:'PRI',extra:''},{name:'name',type:'VARCHAR(50)',key:'',extra:''},{name:'email',type:'VARCHAR(100)',key:'',extra:''}]),primaryKeys:['id'],objectCapabilities:{insert:true,update:true,delete:true,import:true,transactional:true}}
         if (op.action === 'mysql.query' && (window as any).__dbexQueryEditFixture) {
           const values=id==='sql2'?[{id:'2',name:'Grace',email:'grace@example.test'}]:rows
@@ -1232,7 +1251,8 @@ test('workspace restores the selected object and editor tab without executing a 
  }
 })
 
-test('saved record draft restores as an editor only after explicit write access',async({page})=>{
+test('saved SQL record draft restores inline only after explicit write access',async({page})=>{
+ await page.addInitScript(()=>{(window as any).__dbexInsertFixture=true;(window as any).__dbexInsertRows=[{id:'1',name:'Ada',email:'ada@example.test',amount:null,calculated:'7'}]})
  await page.evaluate(()=>{
   localStorage.setItem('dbex.preferences.v1',JSON.stringify({recoverySeconds:15}))
   const draft={connectionId:'sql',database:'app',entity:'users',kind:'record-edit',text:JSON.stringify({mode:'insert',text:'{"name":"Draft only","email":"draft@example.test"}'})}
@@ -1244,10 +1264,13 @@ test('saved record draft restores as an editor only after explicit write access'
  await expect(page.getByRole('button',{name:'恢复草稿',exact:true})).toBeDisabled()
  await page.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
  await page.getByRole('button',{name:'恢复草稿',exact:true}).click()
- await expect(page.getByRole('heading',{name:'新增记录',exact:true})).toBeVisible()
- await expect(page.locator('.document-editor .view-lines')).toContainText('Draft only')
+ const draft=page.locator('.workbench:visible .sql-insert-row')
+ await expect(draft.getByLabel('新增 name',{exact:true})).toHaveValue('Draft only')
+ await expect(draft.getByLabel('新增 email',{exact:true})).toHaveValue('draft@example.test')
+ await expect(page.getByRole('dialog',{name:'新增记录'})).toHaveCount(0)
  expect(await page.evaluate(()=> (window as any).__dbexCalls.filter((call:any)=>call.action==='mysql.insert'||call.action==='mysql.update'))).toEqual([])
- await page.getByRole('dialog').getByRole('button',{name:'取消',exact:true}).click()
+ await page.locator('.workbench:visible').getByRole('button',{name:'取消表格修改',exact:true}).click()
+ await expect(draft).toHaveCount(0)
  await expect.poll(()=>page.evaluate(()=>Object.keys(JSON.parse(localStorage.getItem('mock.recovery')||'{}')).length)).toBe(0)
 })
 
@@ -3191,4 +3214,54 @@ test('MySQL to MongoDB direct transfer supports new database without manual fiel
  await dialog.getByRole('button',{name:'比较 / 生成计划',exact:true}).click()
  await expect.poll(()=>page.evaluate(()=>((window as any).__dbexCalls as any[]).filter(c=>c.action==='previewMigration').at(-1)?.request)).toEqual({source:{connectionId:'sql',database:'app'},target:{connectionId:'mongo',database:'new_database'},mode:'structure-data',objects:['users']})
  await expect(dialog.getByRole('button',{name:'确认执行',exact:true})).toBeEnabled()
+})
+
+
+test('MySQL inline insert on empty table: defaults, exact decimal, NULL, cancellation and retry',async({page})=>{
+ await page.evaluate(()=>{(window as any).__dbexInsertFixture=true})
+ await connect(page,'MySQL Local')
+ const tree=page.locator('.resource-list[data-active-session="true"]')
+ await tree.locator('.resource-node').filter({hasText:'app'}).first().click()
+ await tree.locator('.child-node').filter({hasText:'users'}).click()
+ const work=page.locator('.workbench:visible'),draft=work.locator('.sql-insert-row')
+ const add=work.getByRole('button',{name:'新增',exact:true}),save=work.getByRole('button',{name:'保存表格修改',exact:true}),discard=work.getByRole('button',{name:'取消表格修改',exact:true})
+ await expect(work.locator('.empty-grid')).toBeVisible()
+ await expect(add).toBeDisabled()
+ await work.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await add.click()
+ await expect(draft).toBeVisible()
+ await expect(work.getByRole('dialog',{name:'新增记录'})).toHaveCount(0)
+ await expect(draft.getByLabel('新增 id',{exact:true})).toHaveAttribute('placeholder','AUTO')
+ await expect(draft.getByLabel('新增 calculated',{exact:true})).toBeDisabled()
+ await expect(draft.getByLabel('新增 name',{exact:true})).toBeFocused()
+ await expect(draft.getByLabel('新增 email',{exact:true})).toHaveAttribute('placeholder','guest@example.test')
+ await save.click()
+ await expect(work.getByRole('alert')).toContainText('name')
+ await expect.poll(()=>page.evaluate(()=>((window as any).__dbexCalls as any[]).filter(c=>c.action==='mysql.insert').length)).toBe(0)
+ await draft.getByLabel('新增 name',{exact:true}).fill('cancelled')
+ await discard.click()
+ await expect(draft).toHaveCount(0)
+ await add.click()
+ await draft.getByLabel('新增 name',{exact:true}).fill('New row')
+ await draft.getByLabel('email · 默认值',{exact:true}).selectOption('null')
+ await draft.getByLabel('新增 amount',{exact:true}).fill('12345678901234567890.12345678')
+ await page.evaluate(()=>{(window as any).__dbexInsertDeclined=true})
+ await save.click()
+ await expect(draft.getByLabel('新增 name',{exact:true})).toHaveValue('New row')
+ await expect(work.getByRole('alert')).toHaveCount(0)
+ await page.evaluate(()=>{(window as any).__dbexInsertFails=true})
+ await save.click()
+ await expect(work.getByRole('alert')).toContainText('duplicate fixture')
+ await expect(draft).toBeVisible()
+ await save.click()
+ await expect(draft).toHaveCount(0)
+ await expect(work.locator('tr[data-row-index="0"]')).toContainText('New row')
+ await expect.poll(()=>page.evaluate(()=>((window as any).__dbexCalls as any[]).filter(c=>c.action==='mysql.insert').at(-1)?.values)).toEqual({name:'New row',email:null,amount:'12345678901234567890.12345678'})
+ await expect(work.locator('tr[data-row-index]')).toHaveCount(1)
+ await add.click()
+ await draft.getByLabel('name · 默认值',{exact:true}).selectOption('value')
+ await draft.getByLabel('新增 name',{exact:true}).press('Enter')
+ await expect(draft).toHaveCount(0)
+ await expect.poll(()=>page.evaluate(()=>((window as any).__dbexCalls as any[]).filter(c=>c.action==='mysql.insert').at(-1)?.values)).toEqual({name:''})
+ await expect(work.locator('tr[data-row-index]')).toHaveCount(2)
 })

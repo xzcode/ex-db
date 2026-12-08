@@ -33,6 +33,18 @@ test('MySQL real database: pagination, prepared CRUD, conflicts, transactions an
     await assert.rejects(operations.execute({action:'mysql.dropDatabase',database:'mysql'},write),/PROTECTED_DATABASE/)
     await client.query(`CREATE TABLE \`${database}\`.records (id BIGINT PRIMARY KEY, name VARCHAR(255) COLLATE utf8mb4_general_ci NULL, amount DECIMAL(20,5) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`)
     const target = { database, entity: 'records' }
+    const autoTarget={database,entity:'auto_rows'}
+    await client.query('CREATE TABLE '+database+'.auto_rows (id BIGINT AUTO_INCREMENT PRIMARY KEY, label VARCHAR(50) NOT NULL DEFAULT \'auto\', note VARCHAR(50) NULL, computed INT GENERATED ALWAYS AS (CHAR_LENGTH(label)) VIRTUAL) ENGINE=InnoDB')
+    const autoStructure=await operations.execute({action:'mysql.structure',...autoTarget},read)
+    assert.equal(autoStructure.rows.find(r=>r.name==='label')?.default,'auto')
+    assert.equal(autoStructure.rows.find(r=>r.name==='label')?.hasDefault,'true')
+    await operations.execute({action:'mysql.insert',...autoTarget,values:{}},write)
+    await operations.execute({action:'mysql.insert',...autoTarget,values:{label:'',note:null}},write)
+    const autoResult=await operations.execute({action:'mysql.query',database,sql:'SELECT * FROM auto_rows ORDER BY id'},read)
+    assert.equal(autoResult.rawRows?.[0]?.label,'auto');assert.equal(autoResult.rawRows?.[1]?.label,'')
+    assert.equal(autoResult.rawRows?.[0]?.note,null);assert.equal(autoResult.rawRows?.[1]?.note,null)
+    await assert.rejects(operations.execute({action:'mysql.insert',...autoTarget,values:{computed:1}},write),/生成列/)
+
     await operations.execute({ action: 'mysql.insert', ...target, values: { id: '9007199254740993', name: 'original', amount: '123456789012345.12345' } }, write)
     const result = await operations.execute({ action: 'mysql.query', database, sql: 'SELECT * FROM records' }, read)
     assert.equal(result.rawRows?.[0].id, '9007199254740993')
