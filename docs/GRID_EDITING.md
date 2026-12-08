@@ -109,8 +109,31 @@ and [RDBMS Data Editor: specialized cell editors](https://www.navicat.com/en/pro
   operations, and blocks retries after a possible partial write. SQL
   batch append retains existing InnoDB atomic-import requirements.
 
-Still pending: foreign-key value selection, session data-editor command
-history, full SQL BLOB writes and embedded image thumbnails in the main grid.
+## Foreign-key lookup, column profiling and editor history
+
+References: [Navicat 18 RDBMS Data Editor](https://www.navicat.com/manual/online_manual/en/navicat_18/win_manual/data_rdbms.html) and [Navicat Premium data editor features](https://www.navicat.com/en/products/data-editor-for-rdbms?product=navicat-premium).
+- MySQL/MariaDB foreign-key lookup uses structured metadata from
+  information_schema, including cross-schema references and composite keys.
+  Double-click or use the cell menu to browse the reference table. Filter
+  by field, paginate, sort, and show/hide additional columns. The chosen
+  tuple is validated and staged in its entirety; read-only or immutable
+  fields permit preview only. Selection never writes directly. The database
+  remains authoritative about reference validity and concurrent changes.
+- Data profiling works on the currently loaded records (not the entire
+  table). It distinguishes NULL, missing, empty-string and unavailable
+  values, displays exact typed distinct/unique counts, frequencies and
+  exact numeric min/max where possible. It does not use server collation
+  or claim server-side aggregate semantics. Top 30 frequencies are shown.
+- Current editor history records supported browse and write operations
+  with time, status, duration and affected rows. MySQL/MariaDB successful
+  responses carry bounded SQL templates observed at the driver boundary,
+  without bound parameter values. MongoDB history records operation
+  metadata, not invented SQL. Failed operations without a trace display
+  their status/error. History is in memory only and can be searched,
+  filtered, copied or cleared; it is not a durable audit log.
+
+Still pending: full-table server-side profiling, full SQL BLOB writes,
+embedded image thumbnails in the main grid, data generation and masking.
 No server raw-expression execution or automatic save on row changes has been
 enabled. New UI strings have English and Traditional Chinese translations;
 other locales retain the existing English fallback for new strings.

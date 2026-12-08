@@ -7,7 +7,7 @@ import { MysqlOperations } from '../src/main/operations/mysql'
 const read = { writable: false, confirmed: false }
 const write = { writable: true, confirmed: true }
 
-function fixture(options: { affected?: number; huge?: boolean; binary?:boolean; many?: boolean; pending?: boolean; failInsert?: number } = {}) {
+function fixture(options: { affected?: number; huge?: boolean; binary?:boolean; many?: boolean; pending?: boolean; failInsert?: number; foreign?:boolean } = {}) {
   const calls: { sql: string; values: unknown[]; prepared: boolean }[] = []
   let destroyed = false
   let inserts = 0
@@ -24,7 +24,8 @@ function fixture(options: { affected?: number; huge?: boolean; binary?:boolean; 
     queueMicrotask(() => {
       if (input.sql.startsWith('SHOW FULL COLUMNS')) emit(query, ['Field', 'Type', 'Null', 'Key', 'Extra'], [[ 'id', 'bigint', 'NO', 'PRI', ''], ['name', 'varchar(255)', 'YES', '', '']])
       else if (input.sql.startsWith('SHOW INDEX')) emit(query, ['Key_name', 'Column_name', 'Seq_in_index', 'Non_unique'], [['PRIMARY', 'id', 1, 0]])
-      else if (input.sql.startsWith('SELECT ENGINE')) emit(query, ['ENGINE'], [['InnoDB']])
+      else if (input.sql.startsWith('SELECT ENGINE')) emit(query, ['ENGINE','TABLE_TYPE'], [['InnoDB','BASE TABLE']])
+      else if(input.sql.includes('information_schema.KEY_COLUMN_USAGE'))emit(query,['CONSTRAINT_NAME','COLUMN_NAME','REFERENCED_TABLE_SCHEMA','REFERENCED_TABLE_NAME','REFERENCED_COLUMN_NAME','ORDINAL_POSITION'],options.foreign?[['fk_owner','name','parent_db','owners','code',1]]:[])
       else if (input.sql.startsWith('SELECT * FROM (')) {
         onSelect()
         if (!options.pending) emit(query, ['id', 'name'], options.many?Array.from({length:40},(_,i)=>[i+1,'a'.repeat(100*1024)]):[[1, options.huge ? 'x'.repeat(512 * 1024 + 1) : options.binary?Buffer.alloc(5000,255):'Alice']])
@@ -152,4 +153,15 @@ test('explicit single-row insertion can use database defaults, while bulk import
  assert.equal(inserted?.sql,'INSERT INTO `test`.`users` () VALUES ()')
  assert.deepEqual(inserted?.values,[])
  await assert.rejects(operations.execute({action:'mysql.import',database:'test',entity:'users',rows:[{}]},write),/新增记录至少需要一个字段/)
+})
+
+test('structure returns trusted foreign-key metadata and driver trace excludes bound values',async()=>{
+ const {operations,calls}=fixture({foreign:true})
+ const result=await operations.execute({action:'mysql.structure',database:'test',entity:'users'},read)
+ assert.deepEqual(result.foreignKeys,[{name:'fk_owner',database:'parent_db',entity:'owners',columns:['name'],parentColumns:['code']}])
+ assert.deepEqual(result.sqlTrace?.map(x=>x.sql),calls.map(c=>c.sql))
+ assert(result.sqlTrace?.some(x=>x.parameterCount===2))
+ const written=await operations.execute({action:'mysql.insert',database:'test',entity:'users',values:{id:1,name:'private fixture value'}},write)
+ assert(written.sqlTrace?.some(x=>x.sql.startsWith('INSERT INTO')&&x.parameterCount===2))
+ assert(!JSON.stringify(written.sqlTrace).includes('private fixture value'))
 })

@@ -50,6 +50,12 @@
   and BSON type mapping, optional headers and NULL/default/missing markers.
   Existing atomic SQL import and confirmed MongoDB write gates remain.
   A possibly partial write blocks retry until the user refreshes.
+- MySQL/MariaDB foreign-key record picker uses structured server metadata,
+  supports composite tuples and cross-schema references, search, sort and
+  paging, and stages linked fields together before saving.
+- Current-page data profiling displays null/missing/empty counts, exact
+  typed frequencies and numeric extrema. Editor-session history records
+  operation status and bounded actual SQL templates without bound values.
 - See [grid editing reference and scope](GRID_EDITING.md).
   SQLite and ClickHouse insertion interfaces are unchanged.
 - The macOS native output must pass CI and visual inspection before

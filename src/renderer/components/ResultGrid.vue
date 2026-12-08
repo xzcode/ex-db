@@ -56,6 +56,7 @@ const props = withDefaults(defineProps<{
   inlineDrafts?:Record<string,string>
   canInlineEdit?:(row:number,field:string)=>boolean
   specialCell?:(row:number,field:string)=>boolean
+  foreignFields?:string[]
   canEditColumn?:(field:string)=>boolean
   insertFields?:InsertField[]
   insertBusy?:boolean
@@ -252,7 +253,7 @@ const layout=ref<GridLayout>(readLayout()),settingsOpen=ref(false)
 const widths=computed(()=>layout.value.widths)
 const insertFieldMap=computed(()=>new Map(props.insertFields?.map(f=>[f.name,f])))
 function insertField(name:string){return insertFieldMap.value.get(name)}
-function hasInsertEditor(name:string){const f=insertField(name);return !!f&&!f.generated&&(!!sqlChoiceSpec(f.type)||!!sqlTemporalKind(f.type)||/^JSON\b/i.test(f.type)||['Array','Document','Binary','EJSON'].includes(f.bsonType||''))}
+function hasInsertEditor(name:string){const f=insertField(name);return !!f&&!f.generated&&(props.foreignFields?.includes(name)||!!sqlChoiceSpec(f.type)||!!sqlTemporalKind(f.type)||/^JSON\b/i.test(f.type)||['Array','Document','Binary','EJSON'].includes(f.bsonType||''))}
 function insertKey(event:KeyboardEvent,field:string){
  if(event.key==='Escape'){event.preventDefault();event.stopPropagation();emit('insertCancel');return}
  if(event.key==='Enter'){event.preventDefault();event.stopPropagation();emit('insertSave');return}
@@ -632,6 +633,7 @@ function display(value: unknown): string {
         <button v-if="mongo" class="context-action submenu-trigger" :disabled="!canMenu('type')" @mouseenter="canMenu('type')&&openSubmenu('type',$event)" @click="openSubmenu('type',$event)">{{t('值类型')}}<span>›</span></button>
         <button v-if="mongo" class="context-action" :disabled="!canMenu('unset')" @pointerenter="rowSubmenu=undefined" @click="cellAction('unset')">{{t('删除值')}}</button>
         <button v-else class="context-action submenu-trigger" :disabled="!canMenu('uuid')" @mouseenter="canMenu('uuid')&&openSubmenu('uuid',$event)" @click="openSubmenu('uuid',$event)">{{t('生成 UUID')}}<span>›</span></button>
+        <button v-if="!mongo&&canMenu('foreign-key')" class="context-action" @pointerenter="rowSubmenu=undefined" @click="cellAction('foreign-key')">{{t('选择外键关联值')}}…</button>
         <button v-if="rowMenu.index>=0||canMenu('field-editor')" class="context-action" :disabled="!canMenu('field-editor')" @pointerenter="rowSubmenu=undefined" @click="cellAction('field-editor')">{{t('在单元格编辑器中编辑')}}</button>
         <template v-if="rowMenu.index>=0"><div class="context-menu-divider"/>
           <button v-if="mongo" class="context-action" :disabled="!canMenu('add')" @pointerenter="rowSubmenu=undefined" @click="cellAction('add')">{{t('新增文档')}}…</button>
@@ -646,7 +648,7 @@ function display(value: unknown): string {
         <button v-if="mongo&&rowMenu.index>=0" class="context-action" :disabled="!canMenu('copy-document')" @pointerenter="rowSubmenu=undefined" @click="cellAction('copy-document')">{{t('复制完整文档')}}</button>
         <button v-if="rowMenu.index>=0" class="context-action submenu-trigger" :disabled="!canMenu('copy-tsv-data')" @mouseenter="canMenu('copy-tsv-data')&&openSubmenu('copy',$event)" @click="openSubmenu('copy',$event)">{{t('复制为')}}<span>›</span></button>
         <button class="context-action" :disabled="!canMenu('paste')" @pointerenter="rowSubmenu=undefined" @click="cellAction('paste')">{{t('粘贴')}}</button>
-        <template v-if="rowMenu.index>=0"><button class="context-action" :disabled="!canMenu('save-data')||rangeCount>1" @pointerenter="rowSubmenu=undefined" @click="cellAction('save-data')">{{t('保存数据为')}}…</button>
+        <template v-if="rowMenu.index>=0"><button class="context-action" :disabled="!canMenu('profile')" @pointerenter="rowSubmenu=undefined" @click="cellAction('profile')">{{t('分析此字段')}}…</button><button class="context-action" :disabled="!canMenu('save-data')||rangeCount>1" @pointerenter="rowSubmenu=undefined" @click="cellAction('save-data')">{{t('保存数据为')}}…</button>
           <div class="context-menu-divider"/><button class="context-action" @pointerenter="rowSubmenu=undefined" @click="cellAction('toggle-filter')">{{t('显示/隐藏筛选与排序')}}</button>
           <button class="context-action submenu-trigger" :disabled="!canMenu('filter-custom')" @mouseenter="canMenu('filter-custom')&&openSubmenu('filter',$event)" @click="openSubmenu('filter',$event)">{{t('筛选')}}<span>›</span></button>
           <button class="context-action" :disabled="!canMenu('filter')" @pointerenter="rowSubmenu=undefined" @click="cellAction('filter')">{{t('按此值筛选')}}</button>

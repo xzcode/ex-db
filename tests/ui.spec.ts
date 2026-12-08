@@ -178,6 +178,15 @@ async function installBridge(page: Page) {
 
         if(op.action==='mongo.createDatabase'||op.action==='mysql.createDatabase'){additionalDbs[id]=[...(additionalDbs[id]||[]),op.database];return {columns:[],rows:[],message:'数据库已创建'}}
         if(op.action==='mongo.dropDatabase'||op.action==='mysql.dropDatabase'){additionalDbs[id]=(additionalDbs[id]||[]).filter(name=>name!==op.database);return {columns:[],rows:[],message:'数据库已删除'}}
+        if(op.action==='mysql.structure'&&(window as any).__dbexForeignFixture){
+         const parent=op.entity==='owners',fields=parent?[{name:'tenant',type:'BIGINT',key:'PRI'},{name:'code',type:'BIGINT',key:'PRI'},{name:'label',type:'VARCHAR(100)',key:''}]:[{name:'id',type:'BIGINT',key:'PRI',extra:'auto_increment',nullable:'false'},{name:'name',type:'VARCHAR(100)',key:'',nullable:'false'},{name:'tenant_id',type:'BIGINT',key:'',nullable:'false'},{name:'owner_id',type:'BIGINT',key:'',nullable:'false'}]
+         return {...grid(fields),primaryKeys:parent?['tenant','code']:['id'],foreignKeys:parent?[]:[{name:'fk_owner',database:'app',entity:'owners',columns:['tenant_id','owner_id'],parentColumns:['tenant','code']}],objectCapabilities:{insert:true,update:true,delete:true,import:true,transactional:true}}
+        }
+        if(op.action==='mysql.browse'&&!op.countOnly&&(window as any).__dbexForeignFixture){
+         const parent=op.entity==='owners',values=parent?[{tenant:'42',code:'9007199254740993',label:'Parent A'},{tenant:'43',code:'9007199254740994',label:'Parent B'}]:[{id:'1',name:'Ada',tenant_id:'1',owner_id:'2'}]
+         return {...grid(values),rawRows:values,columnTypes:parent?['BIGINT','BIGINT','VARCHAR']:['BIGINT','VARCHAR','BIGINT','BIGINT'],nullCells:values.map(()=>[]),sqlTrace:[{sql:'SELECT * FROM '+op.entity+' LIMIT ?',parameterCount:1,status:'success',durationMs:3}]}
+        }
+        if(op.action==='mysql.updateBatch'&&(window as any).__dbexForeignFixture)return {columns:[],rows:[],affectedRows:op.edits.length,gridBatch:{total:op.edits.length,completed:op.edits.length,atomic:true},sqlTrace:[{sql:'UPDATE users SET tenant_id=?, owner_id=? WHERE id=?',parameterCount:3,status:'success',durationMs:4}]}
         if(op.action==='mysql.structure'&&(window as any).__dbexChoiceFixture)return {...grid([{name:'id',type:'BIGINT',nullable:'false',key:'PRI',extra:'auto_increment',hasDefault:'false'},{name:'name',type:'VARCHAR(100)',nullable:'false',key:'',extra:'',hasDefault:'false'},{name:'status',type:"enum('Active','Disabled','O''Brien')",nullable:'false',key:'',extra:'',hasDefault:'true',default:'Active'},{name:'roles',type:"set('Reader','Writer','Admin')",nullable:'true',key:'',extra:'',hasDefault:'true',default:''},{name:'html',type:'TEXT',nullable:'true',key:'',extra:'',hasDefault:'false'}]),primaryKeys:['id'],objectCapabilities:{insert:true,update:true,delete:true,import:true,transactional:true}}
         if(op.action==='mysql.browse'&&!op.countOnly&&(window as any).__dbexChoiceFixture){
           const values=[{id:'1',name:'Ada',status:'Active',roles:'Reader',html:'<h2 style="color:red">Preview</h2><script>window.__unsafe=1</script><img src="https://example.test/evil.png" onerror="window.__unsafe=2"><a href="https://example.test">Link</a>'}]
@@ -3558,4 +3567,59 @@ test('Navicat BSON clipboard append maps types and blocks retries after a partia
  await expect(dialog.getByRole('button',{name:'确认新增',exact:true})).toBeDisabled()
  await dialog.getByRole('button',{name:'取消',exact:true}).click()
  await expect(dialog).toHaveCount(0)
+})
+
+test('Navicat foreign key picker previews read-only rows and stages a composite tuple for edit and insert',async({page})=>{
+ await page.evaluate(()=>{(window as any).__dbexForeignFixture=true})
+ await connect(page,'MySQL Local');await openUsers(page)
+ const work=page.locator('.workbench:visible'),cell=work.locator('tr[data-row-index="0"] [data-grid-field="owner_id"]')
+ const dialog=page.getByRole('dialog',{name:'选择外键关联值',exact:true})
+ await cell.dblclick()
+ await expect(dialog.locator('[data-fk-row="0"]')).toContainText('Parent A')
+ await dialog.locator('[data-fk-row="0"]').click()
+ await expect(dialog.getByRole('button',{name:'选择关联记录',exact:true})).toBeDisabled()
+ await dialog.getByRole('button',{name:'取消',exact:true}).click()
+ await work.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await cell.dblclick()
+ await expect(dialog.locator('[data-fk-row="0"]')).toContainText('Parent A')
+ await dialog.getByLabel('筛选字段',{exact:true}).selectOption('label')
+ await dialog.getByLabel('搜索关联记录',{exact:true}).fill('Parent')
+ await dialog.getByRole('button',{name:'查询',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.filter((x:any)=>x.action==='mysql.browse'&&x.entity==='owners').at(-1)?.filter.groups[0]?.rules[0]?.value)).toBe('Parent')
+ await dialog.locator('[data-fk-row="0"]').dblclick()
+ await expect(dialog).toHaveCount(0)
+ await expect(cell.locator('.grid-value')).toHaveText('9007199254740993')
+ await expect(work.locator('tr[data-row-index="0"] [data-grid-field="tenant_id"] .grid-value')).toHaveText('42')
+ expect(await page.evaluate(()=> (window as any).__dbexCalls.some((x:any)=>x.action==='mysql.updateBatch'))).toBe(false)
+ await work.getByRole('button',{name:'保存全部修改',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.filter((x:any)=>x.action==='mysql.updateBatch').at(-1)?.edits[0]?.changes)).toEqual({tenant_id:'42',owner_id:'9007199254740993'})
+ await work.getByRole('button',{name:'新增',exact:true}).click()
+ await work.locator('.sql-insert-row').getByLabel('新增 name',{exact:true}).fill('New')
+ await work.locator('.sql-insert-row').getByRole('button',{name:'编辑 owner_id',exact:true}).click()
+ await dialog.locator('[data-fk-row="1"]').dblclick()
+ await expect(work.locator('.sql-insert-row').getByLabel('新增 owner_id',{exact:true})).toHaveValue('9007199254740994')
+ await expect(work.locator('.sql-insert-row').getByLabel('新增 tenant_id',{exact:true})).toHaveValue('43')
+ await work.getByRole('button',{name:'保存表格修改',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.filter((x:any)=>x.action==='mysql.insert').at(-1)?.values)).toMatchObject({name:'New',tenant_id:'43',owner_id:'9007199254740994'})
+})
+test('Navicat profiling distinguishes missing BSON values and editor history displays actual SQL templates',async({page})=>{
+ await page.evaluate(()=>{(window as any).__dbexForeignFixture=true})
+ await connect(page,'MySQL Local');await openUsers(page)
+ const work=page.locator('.workbench:visible')
+ await work.getByRole('button',{name:'数据编辑历史',exact:true}).click()
+ const history=page.getByRole('dialog',{name:'数据编辑历史',exact:true})
+ await expect(history.locator('.history-list')).toContainText('mysql.browse')
+ await history.locator('.history-list tbody tr').filter({hasText:'mysql.browse'}).first().click()
+ await expect(history.locator('.history-detail pre')).toContainText('SELECT * FROM users LIMIT ?')
+ await history.getByRole('button',{name:'清空历史',exact:true}).click()
+ await expect(history.locator('.history-list tbody tr')).toHaveCount(0)
+ await history.locator('.dialog-footer').getByRole('button',{name:'关闭',exact:true}).click()
+ await connect(page,'Mongo Local');await openUsers(page)
+ await work.getByRole('button',{name:'数据分析',exact:true}).click()
+ const profile=page.getByRole('dialog',{name:'数据分析',exact:true})
+ await profile.getByLabel('分析字段',{exact:true}).selectOption('nullable')
+ await expect(profile.locator('.profile-stats > div').filter({hasText:'缺失字段'})).toContainText('1')
+ await expect(profile.locator('.profile-stats > div').filter({has:page.locator('small').getByText('NULL',{exact:true})})).toContainText('1')
+ await expect(profile.locator('.profile-frequency tbody')).toContainText('String')
+ await expect(profile).toContainText('仅分析当前已加载记录')
 })

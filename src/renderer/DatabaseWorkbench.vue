@@ -21,6 +21,12 @@ import CodeEditor from './components/CodeEditor.vue'
 import MariaObjectDialog from './components/MariaObjectDialog.vue'
 import ResultGrid from './components/ResultGrid.vue'
 import FieldValueDialog from './components/FieldValueDialog.vue'
+import ForeignKeyPicker from './components/ForeignKeyPicker.vue'
+import DataProfileDialog from './components/DataProfileDialog.vue'
+import GridHistoryDialog from './components/GridHistoryDialog.vue'
+import {foreignKeyTuple,type ForeignKeyReference} from '../shared/foreign-key'
+import {appendGridHistory,gridHistoryActions,type GridHistoryEntry} from '../shared/grid-history'
+import {sqlCellValue} from '../shared/grid-edit'
 import ClipboardAppendDialog from './components/ClipboardAppendDialog.vue'
 import type {prepareClipboardBatch} from '../shared/clipboard-append'
 import {sqlChoiceSpec,sqlEditorType} from '../shared/sql-choice'
@@ -240,6 +246,57 @@ function setMongoInsertType(name:string,type:MongoGridType){
 }
 const bsonCellDialog=ref<{row:number;field:string;type:MongoGridType;text:string;error:string}>()
 const fieldDialog=ref<{row:number;field:string;type:string;value:string;editable:boolean;exact:boolean;bsonType?:string;preferredMode?:'tree'|'array'}>()
+const fkPicker=ref<{row:number;field:string;references:ForeignKeyReference[];version:number}>()
+const dataProfile=ref<{field?:string;offset:number;result:OperationResult}>()
+const gridHistory=ref<GridHistoryEntry[]>([])
+const gridHistoryOpen=ref(false)
+const fkReferences=computed(()=>['mysql','mariadb'].includes(props.session.kind)?structure.value?.foreignKeys||[]:[])
+const foreignFields=computed(()=>[...new Set(fkReferences.value.flatMap(r=>r.columns))])
+function foreignRefs(field:string){return fkReferences.value.filter(r=>r.columns.includes(field))}
+function canSelectForeign(row:number,reference:ForeignKeyReference){
+ if(row===-1)return !!sqlInsertFields.value&&canInsertRecord.value&&!gridUncertain.value&&reference.columns.every(name=>sqlInsertFields.value!.some(f=>f.name===name&&!f.generated&&!/^(?:BLOB|BINARY|VARBINARY|GEOMETRY|BIT|JSON)/i.test(f.type)))
+ return gridCanWrite.value&&!columnDraft.value&&reference.columns.every(field=>!!contextSpec(row,field))
+}
+function fkSelectable(reference:ForeignKeyReference){return !!fkPicker.value&&canSelectForeign(fkPicker.value.row,reference)}
+function openForeignKey(row:number,field:string){
+ if(busy.value||!result.value||!finishInline()||columnDraft.value||clipboardAppend.value||fkPicker.value)return
+ const references=foreignRefs(field)
+ if(!references.length)return
+ // A composite key must be staged in its entirety. When some columns are
+ // immutable, the same picker remains available for reference browsing.
+ fkPicker.value={row,field,references,version:generation}
+}
+async function runForeignLookup(operation:DatabaseOperation){
+ const picker=fkPicker.value
+ if(!picker||picker.version!==generation||!['mysql.structure','mysql.browse'].includes(operation.action))return null
+ // Allow only reference targets from the current trusted metadata.
+ if(!('database' in operation)||!('entity' in operation)||!picker.references.some(r=>r.database===operation.database&&r.entity===operation.entity))return null
+ return execute(operation,false)
+}
+function chooseForeignKey(reference:ForeignKeyReference,parent:SqlRow){
+ const picker=fkPicker.value
+ if(!picker||picker.version!==generation||!result.value||!picker.references.some(r=>JSON.stringify(r)===JSON.stringify(reference))||!canSelectForeign(picker.row,reference))return
+ try{
+  const tuple=foreignKeyTuple(reference,parent)
+  if(picker.row===-1){
+   const fields=sqlInsertFields.value!
+   // Validate all values first, then modify the draft together.
+   const next=Object.entries(tuple).map(([name,value])=>{const field=fields.find(f=>f.name===name)!;return {field,text:String(sqlCellValue(props.session.kind,field.type,String(value),''))}})
+   for(const {field,text} of next){field.mode='value';field.text=text}
+  }else{
+   const drafts:CellDraft[]=Object.entries(tuple).map(([field,value])=>({row:picker.row,field,text:String(value),format:'extended'}))
+   prepareGridEdits(result.value,structure.value,props.session.kind,primaryKeys.value,drafts)
+   const incoming=new Set(drafts.map(d=>cellDraftKey(d.row,d.field)))
+   gridDrafts.value=[...gridDrafts.value.filter(d=>!incoming.has(cellDraftKey(d.row,d.field))),...drafts]
+   selectedRow.value=picker.row;gridScope.value={kind:'row',row:picker.row}
+  }
+  fkPicker.value=undefined;error.value=''
+ }catch(e){setError(e)}
+}
+function openDataProfile(field?:string){
+ if(!result.value||busy.value||!guardGridDraft()||!result.value.columns.length)return
+ dataProfile.value={field,result:result.value,offset:offset.value}
+}
 const columnDetails=computed(()=>Object.fromEntries((structure.value?.rows||[]).filter(r=>r.name||r.Field).map(r=>[r.name||r.Field,{type:r.type||r.Type,comment:r.comment||r.Comment}])))
 const gridLayout=ref<GridLayout>()
 let lastGridLayout:GridLayout|undefined
@@ -257,9 +314,9 @@ function specialCell(row:number,field:string){
  const snapshot=result.value;if(!snapshot||tab.value!=='data'||busy.value)return false
  if(isMongo.value){const type=typeName(childType(snapshot.bsonTypes?.[row],field));return ['Document','Array','Binary'].includes(type)&&field!=='_id'}
  const type=String(structure.value?.rows.find(r=>(r.name??r.Field)===field)?.type||'')
- return !!sqlChoiceSpec(type)||!!sqlTemporalKind(type)||/^JSON\b/i.test(type)||typeof snapshot.binaryCells?.[row]?.[field]==='string'
+ return foreignFields.value.includes(field)||!!sqlChoiceSpec(type)||!!sqlTemporalKind(type)||/^JSON\b/i.test(type)||typeof snapshot.binaryCells?.[row]?.[field]==='string'
 }
-function openSpecialCell(row:number,field:string){openField(row,field,true)}
+function openSpecialCell(row:number,field:string){if(foreignFields.value.includes(field))openForeignKey(row,field);else openField(row,field,true)}
 function openField(row:number,field:string,special=false){
  if(!result.value||busy.value||!finishInline()||columnDraft.value||sqlInsertFields.value)return
  const candidate=contextSpec(row,field)
@@ -276,6 +333,7 @@ function openField(row:number,field:string,special=false){
  fieldDialog.value={row,field,type,value,editable:!!candidate&&gridCanWrite.value,exact:raw!==undefined||!!candidate,bsonType,preferredMode}
 }
 function openInsertField(name:string){
+ if(foreignFields.value.includes(name)){openForeignKey(-1,name);return}
  const f=sqlInsertFields.value?.find(x=>x.name===name&&!x.generated)
  if(!f||!canWrite.value||busy.value||gridUncertain.value)return
  try{
@@ -350,7 +408,7 @@ function contextSpec(row:number,field?:string){
 }
 function canGridMenu(action:GridMenuAction,row:number,field?:string):boolean{
  const snapshot=result.value,insert=row===-1&&!!sqlInsertFields.value
- if(tab.value!=='data'||!snapshot||busy.value||!hasEntity.value||edit.value||bsonCellDialog.value)return false
+ if(tab.value!=='data'||!snapshot||busy.value||!hasEntity.value||edit.value||bsonCellDialog.value||fkPicker.value||dataProfile.value||clipboardAppend.value)return false
  const f=insert?sqlInsertFields.value?.find(x=>x.name===field):undefined
  if(insert){
   if(!f||f.generated||!canWrite.value||gridUncertain.value)return false
@@ -358,6 +416,7 @@ function canGridMenu(action:GridMenuAction,row:number,field?:string):boolean{
   if(action==='empty')return isMongo.value||sqlTextField(f.type)
   if(action==='unset')return isMongo.value
   if(action==='type')return isMongo.value
+  if(action==='foreign-key')return !!field&&foreignFields.value.includes(field)
   if(action==='field-editor')return !!f.bsonType||!!sqlChoiceSpec(f.type)||!!sqlTemporalKind(f.type)||/^JSON\b/i.test(f.type)
   if(action==='uuid'||action==='uuid-compact')return !isMongo.value&&sqlTextField(f.type)
   return action==='paste'||action==='copy-name'||action==='copy-value'
@@ -379,6 +438,8 @@ function canGridMenu(action:GridMenuAction,row:number,field?:string):boolean{
   case 'unset':return canChange&&isMongo.value&&hasField
   case 'uuid':case 'uuid-compact':return canChange&&!isMongo.value&&sqlTextField(contextSpec(row,field)!.type)
   case 'field-editor':return !!field&&!!snapshot.rows[row]
+  case 'foreign-key':return !!field&&foreignFields.value.includes(field)&&!!snapshot.rows[row]
+  case 'profile':return !!field&&!gridDirty.value&&!gridUncertain.value&&snapshot.columns.includes(field)
   case 'paste':return canChange
   case 'copy-name':return !!field
   case 'copy-value':case 'save-data':return hasField&&exactCell(row,field!)!==undefined&&(action!=='save-data'||!gridDirty.value)
@@ -455,6 +516,7 @@ async function gridContextAction(request:GridMenuRequest){
  const snapshot=result.value!,version=generation
  try{
   if(row===-1&&field){
+   if(action==='foreign-key'){openForeignKey(-1,field);return}
    if(action==='field-editor'){openInsertField(field);return}
    if(action==='null')setInsertMode(field,'null')
    else if(action==='empty'){if(isMongo.value)setMongoInsertType(field,'String');setInsertValue(field,'')}
@@ -506,6 +568,8 @@ async function gridContextAction(request:GridMenuRequest){
   if(action==='clear-filter'){await resetBrowseFilter();return}
   if(action==='refresh'){await loadData(offset.value);return}
   if(!field)return
+  if(action==='foreign-key'){openForeignKey(row,field);return}
+  if(action==='profile'){openDataProfile(field);return}
   if(action==='field-editor'){openField(row,field);return}
   if(['filter','filter-ne','filter-lt','filter-lte','filter-gt','filter-gte','filter-null','filter-not-null','filter-exists','filter-missing'].includes(action)){await contextFilter(row,field,action);return}
   if(action==='filter-custom'){await handleColumnAction('filter',field);return}
@@ -660,16 +724,19 @@ async function execute(operation: DatabaseOperation, showResult = true): Promise
   if (busy.value || disposed) return null
   const version = generation
   const id = props.session.id
+  const started=Date.now(),trackHistory=tab.value==='data'&&gridHistoryActions.has(operation.action)
+  const historyTarget='database' in operation?String(operation.database||'')+('entity' in operation?'.'+String(operation.entity):''):entityTitle()
   busy.value = true; error.value = ''; notice.value = ''
   try {
     const next = await window.dbex.execute(id, operation)
     if (disposed || version !== generation) return null
+    if(trackHistory)gridHistory.value=appendGridHistory(gridHistory.value,operation.action,historyTarget,started,next)
     if (showResult) { committedGridRows.value=[];result.value = next; selectedRow.value = -1; checked.value = [] }
     if (next.transaction !== undefined) emit('updateSession', { ...props.session, transaction: next.transaction })
     notice.value = next.message || (next.affectedRows !== undefined ? `已影响 ${next.affectedRows} 条记录` : '')
     if (next.disconnected) emit('disconnect')
     return next
-  } catch (reason) { if (!disposed && version === generation) setError(reason); return null }
+  } catch (reason) { if (!disposed && version === generation){setError(reason);if(trackHistory&&error.value)gridHistory.value=appendGridHistory(gridHistory.value,operation.action,historyTarget,started,undefined,error.value)} return null }
   finally {
     if (!disposed) {
       busy.value = false
@@ -1324,7 +1391,7 @@ watch(()=>props.node?.id,()=>{
   visualFilter.value=newBrowseFilter();sqlWhere.value='';sqlWhereParameters.value='[]';appliedMysql.value=newBrowseFilter();appliedMongo.value={filter:'{}',projection:'{}',sort:'{}'}
   filter.value=remembered?.filter??'{}';projection.value=remembered?.projection??'{}';sort.value=remembered?.sort??'{}';filterMode.value=remembered&&(remembered.filter!=='{}'||remembered.projection!=='{}'||remembered.sort!=='{}')?'text':'builder';filterError.value=''
   totalRows.value=undefined;countLimited.value=false;pageInput.value=1;sqlQuerySummary.value='';sqlQueryParameters.value=[]
-  gridDrafts.value=[];committedGridRows.value=[];clipboardAppend.value=undefined;sqlInsertFields.value=undefined;bsonCellDialog.value=undefined;inlineCell.value=undefined;columnDraft.value=undefined;fieldDialog.value=undefined;gridLayout.value=undefined;lastGridLayout=undefined;gridUncertain.value=false;gridNeedsRefresh.value=false;gridScope.value={kind:'row',row:-1};
+  gridDrafts.value=[];committedGridRows.value=[];fkPicker.value=undefined;dataProfile.value=undefined;gridHistory.value=[];gridHistoryOpen.value=false;clipboardAppend.value=undefined;sqlInsertFields.value=undefined;bsonCellDialog.value=undefined;inlineCell.value=undefined;columnDraft.value=undefined;fieldDialog.value=undefined;gridLayout.value=undefined;lastGridLayout=undefined;gridUncertain.value=false;gridNeedsRefresh.value=false;gridScope.value={kind:'row',row:-1};
   edit.value=null;documentView.value=undefined;mongoQuery.value='';result.value=null;structure.value=null;primaryKeys.value=[];selectedRow.value=-1;checked.value=[];offset.value=0;editableRows.value=false
   if(busy.value){pendingSelection=true;return}
   void refreshSelection(generation)
@@ -1426,7 +1493,7 @@ onBeforeUnmount(() => { disposed = true; generation++; if (inspectionTimer) clea
       </div>
     </template>
     <template v-else>
-      <div class="editor-toolbar browser-top-toolbar"><template v-if="tab === 'data' && !isRedis"><button class="btn secondary small" :disabled="busy||!hasEntity||gridDirty||!locatorKeys.length" @click="locatorOpen=true">{{t('定位记录')}}</button><button v-if="locatorReturn" class="btn secondary small" :disabled="busy||gridDirty" @click="restoreLocator">{{t('返回原筛选')}}</button><button class="btn secondary small" :class="{selected:continuous}" :disabled="busy||!result||gridDirty" @click="toggleContinuous">{{t(continuous?'退出连续浏览':'连续浏览')}}</button><button v-if="fileTransferSupported(session.kind)" class="btn secondary small" :disabled="busy||!hasEntity||gridDirty||continuous||node?.readOnly" @click="fileWizard='import'">{{t('流式导入向导')}}</button><button v-if="fileTransferSupported(session.kind)" class="btn secondary small" :disabled="busy||!hasEntity||gridDirty" @click="fileWizard='export'">{{t('流式导出向导')}}</button><button v-if="session.connectionId" class="btn secondary small" :disabled="busy||!hasEntity||gridDirty" @click="openBrowseProfiles">{{t('浏览配置')}}</button><button class="btn secondary small" :aria-label="t('编辑')" :disabled="busy || !canEditRow || !canWrite" @click="openEdit"><span aria-hidden="true">✎</span> {{ t('编辑') }}</button><button class="btn secondary small" :aria-label="t('查询条件')" :aria-expanded="showMongoFilters" :class="{ 'active-filter': filtersActive || showMongoFilters }" @click="showMongoFilters = !showMongoFilters"><span aria-hidden="true">⌕</span> {{ t('查询条件') }} <span v-if="filtersActive" aria-hidden="true">•</span></button><button class="btn secondary small" :disabled="busy || !hasEntity || !canImportRecords" @click="importData">{{ t('导入') }} {{ isMysql ? 'CSV / JSON' : 'EJSON' }}</button><button v-if="inlineSqlInsert||isMongo" class="btn secondary small" :disabled="busy||gridDirty||!canInsertRecord||!canImportRecords" @click="openClipboardAppend">{{t('粘贴新增记录')}}</button></template><button v-if="isMongo && tab !== 'data'" class="btn secondary small" :disabled="selectedRow < 0 || !result?.documents?.[selectedRow]" @click="viewMongoDocument()">{{ t('查看文档') }}</button><span class="toolbar-spacer"></span><button class="btn secondary small" :disabled="!result?.rows.length" @click="exportData('json')">{{ t('导出当前页 JSON') }}</button><button class="btn secondary small" :disabled="!result?.rows.length" @click="exportData('csv')">CSV</button></div>
+      <div class="editor-toolbar browser-top-toolbar"><template v-if="tab === 'data' && !isRedis"><button class="btn secondary small" :disabled="busy||!hasEntity||gridDirty||!locatorKeys.length" @click="locatorOpen=true">{{t('定位记录')}}</button><button v-if="locatorReturn" class="btn secondary small" :disabled="busy||gridDirty" @click="restoreLocator">{{t('返回原筛选')}}</button><button class="btn secondary small" :class="{selected:continuous}" :disabled="busy||!result||gridDirty" @click="toggleContinuous">{{t(continuous?'退出连续浏览':'连续浏览')}}</button><button v-if="fileTransferSupported(session.kind)" class="btn secondary small" :disabled="busy||!hasEntity||gridDirty||continuous||node?.readOnly" @click="fileWizard='import'">{{t('流式导入向导')}}</button><button v-if="fileTransferSupported(session.kind)" class="btn secondary small" :disabled="busy||!hasEntity||gridDirty" @click="fileWizard='export'">{{t('流式导出向导')}}</button><button v-if="session.connectionId" class="btn secondary small" :disabled="busy||!hasEntity||gridDirty" @click="openBrowseProfiles">{{t('浏览配置')}}</button><button class="btn secondary small" :aria-label="t('编辑')" :disabled="busy || !canEditRow || !canWrite" @click="openEdit"><span aria-hidden="true">✎</span> {{ t('编辑') }}</button><button class="btn secondary small" :aria-label="t('查询条件')" :aria-expanded="showMongoFilters" :class="{ 'active-filter': filtersActive || showMongoFilters }" @click="showMongoFilters = !showMongoFilters"><span aria-hidden="true">⌕</span> {{ t('查询条件') }} <span v-if="filtersActive" aria-hidden="true">•</span></button><button class="btn secondary small" :disabled="busy || !hasEntity || !canImportRecords" @click="importData">{{ t('导入') }} {{ isMysql ? 'CSV / JSON' : 'EJSON' }}</button><button v-if="inlineSqlInsert||isMongo" class="btn secondary small" :disabled="busy||gridDirty||!canInsertRecord||!canImportRecords" @click="openClipboardAppend">{{t('粘贴新增记录')}}</button><button class="btn secondary small" :disabled="busy||gridDirty||!result?.columns.length" @click="openDataProfile()">{{t('数据分析')}}</button><button v-if="isMongo||inlineSqlInsert" class="btn secondary small" :disabled="busy" @click="gridHistoryOpen=true">{{t('数据编辑历史')}}</button></template><button v-if="isMongo && tab !== 'data'" class="btn secondary small" :disabled="selectedRow < 0 || !result?.documents?.[selectedRow]" @click="viewMongoDocument()">{{ t('查看文档') }}</button><span class="toolbar-spacer"></span><button class="btn secondary small" :disabled="!result?.rows.length" @click="exportData('json')">{{ t('导出当前页 JSON') }}</button><button class="btn secondary small" :disabled="!result?.rows.length" @click="exportData('csv')">CSV</button></div>
       <section v-if="tab === 'data' && !isRedis && showMongoFilters" class="browse-filter-panel">
         <header class="filter-panel-header"><span>{{ t('查询条件') }}</span><div v-if="isMongo||isMysql" class="filter-mode-switch"><button type="button" :class="{ active: filterMode === 'builder' }" @click="filterMode = 'builder'">{{ t('创建工具') }}</button><button type="button" :class="{ active: filterMode === 'text' }" @click="filterMode = 'text'">{{ t(isMysql?'SQL 条件':'文本') }}</button></div></header>
         <div v-if="filterError" class="inline-message error" role="alert">{{ localize(filterError) }}</div><p v-if="mongoFindRecovery.error.value" class="compact-help">{{ t(mongoFindRecovery.error.value) }}</p><div v-if="mongoFindRecovery.available.value" class="recovery-banner"><span>{{ t('发现未恢复的查询草稿') }}</span><button class="btn secondary small" @click="mongoFindRecovery.restore">{{ t('恢复草稿') }}</button><button class="btn secondary small" @click="mongoFindRecovery.dismiss">{{ t('放弃草稿') }}</button></div>
@@ -1439,7 +1506,7 @@ onBeforeUnmount(() => { disposed = true; generation++; if (inspectionTimer) clea
       </section>
       <div v-if="columnDraft" class="editor-toolbar grid-batch-editor"><strong>{{ columnDraft.field }}</strong><span class="muted-text">{{ t('当前页') }} · {{ result?.rows.length||0 }} {{ t('条记录') }}</span><input :value="columnDraft.text" :aria-label="t('整列修改值')" spellcheck="false" @input="columnDraft.text=($event.target as HTMLInputElement).value;columnDraft.changed=true" @keydown.enter.prevent="stageColumn" @keydown.esc.prevent="columnDraft=undefined" /><button class="btn secondary small" @click="stageColumn">{{ t('暂存修改') }}</button></div>
       <BrowseRecordView v-if="result && tab === 'data' && !isRedis && browseView !== 'grid'" :result="result" :selected="selectedRow" :mongo="isMongo" :mode="browseView" :offset="offset" @select="selectedRow = $event" @open="viewMongoDocument" @field="openField" @edit-tree="editMongoTree" />
-      <template v-else-if="result"><div v-if="sqlInsertFields&&isMongo" class="editor-toolbar"><input v-model="mongoInsertName" :aria-label="t('字段名称')" :placeholder="t('字段名称')" :disabled="busy||!canWrite||gridUncertain" @keydown.enter.prevent="addMongoInsertField"/><button class="btn secondary small" :disabled="busy||!canWrite||gridUncertain||!mongoInsertName.trim()" @click="addMongoInsertField">{{t('新增字段')}}</button><span class="muted-text">{{t('未设置的字段不会写入文档')}}</span></div><ResultGrid :insert-fields="sqlInsertFields" :mongo-insert="isMongo&&!!sqlInsertFields" @insert-type="setMongoInsertType" :cell-menu="tab==='data'&&(inlineSqlInsert||isMongo)" :cell-menu-can="canGridMenu" @cell-menu-action="gridContextAction" :insert-busy="busy||!canWrite||gridUncertain" @insert-value="setInsertValue" @insert-mode="setInsertMode" @insert-save="saveSqlInsert" @insert-cancel="discardSqlInsert" :workspace-tools="tab==='data'&&!isRedis" :layout-scope="tab==='data'?gridLayoutScope:undefined" :layout-value="gridLayout" :column-details="columnDetails" :export-selection="tab==='data'&&!gridDirty" @export-rows="exportRows" :exact-cell="exactCell" :editable-cell-text="gridEditingEnabled?(row,field)=>spec(row,field)?.text:undefined" @layout-change="rememberGridLayout" @stage-cells="stageCells" @cell-view="openField" :columns="insertColumns" :rows="result.rows" :column-types="isMysql ? result.columnTypes : undefined" :relational-kind="session.kind==='mariadb'?'mariadb':'mysql'" :sqlite-types="result.sqliteTypes" :null-cells="result.nullCells" :redis-row-types="isRedis ? result.redisRowTypes : undefined" :selected="selectedRow" :offset="offset" :bson-types="isMongo ? result.bsonTypes : undefined"  :documents="isMongo ? result.documents : undefined" :document-menu="isMongo && !!result.documents?.length && !busy" :can-edit-document="isMongo && tab === 'data' && editableRows && canWrite && !busy" :can-add-document="isMongo && tab === 'data' && hasEntity && canWrite && !busy" :can-filter-document="isMongo && tab === 'data' && hasEntity && !busy" :active="active!==false" :action-columns="columnActionFields" :column-sort="tab==='data'?activeSortRules:[]" @column-action="handleColumnAction" :inline-cell="inlineCell" :inline-drafts="previewDraftMap"  :special-cell="specialCell" @special-cell-view="openSpecialCell" @insert-editor="openInsertField" :can-inline-edit="canInlineEdit" :can-edit-column="canEditColumn" @inline-begin="beginInline" @inline-input="text=>{if(inlineCell)inlineCell.text=text}" @inline-finish="finishInline" @column-selected="selectGridColumn" @column-edit="beginColumn" @document-action="mongoContextAction" @document-edit="editMongoRow" @document-view="viewMongoDocument" @select="selectGridRow" @open="openResultRow" /></template>
+      <template v-else-if="result"><div v-if="sqlInsertFields&&isMongo" class="editor-toolbar"><input v-model="mongoInsertName" :aria-label="t('字段名称')" :placeholder="t('字段名称')" :disabled="busy||!canWrite||gridUncertain" @keydown.enter.prevent="addMongoInsertField"/><button class="btn secondary small" :disabled="busy||!canWrite||gridUncertain||!mongoInsertName.trim()" @click="addMongoInsertField">{{t('新增字段')}}</button><span class="muted-text">{{t('未设置的字段不会写入文档')}}</span></div><ResultGrid :insert-fields="sqlInsertFields" :mongo-insert="isMongo&&!!sqlInsertFields" @insert-type="setMongoInsertType" :cell-menu="tab==='data'&&(inlineSqlInsert||isMongo)" :cell-menu-can="canGridMenu" @cell-menu-action="gridContextAction" :insert-busy="busy||!canWrite||gridUncertain" @insert-value="setInsertValue" @insert-mode="setInsertMode" @insert-save="saveSqlInsert" @insert-cancel="discardSqlInsert" :workspace-tools="tab==='data'&&!isRedis" :layout-scope="tab==='data'?gridLayoutScope:undefined" :layout-value="gridLayout" :column-details="columnDetails" :export-selection="tab==='data'&&!gridDirty" @export-rows="exportRows" :exact-cell="exactCell" :editable-cell-text="gridEditingEnabled?(row,field)=>spec(row,field)?.text:undefined" @layout-change="rememberGridLayout" @stage-cells="stageCells" @cell-view="openField" :columns="insertColumns" :rows="result.rows" :column-types="isMysql ? result.columnTypes : undefined" :relational-kind="session.kind==='mariadb'?'mariadb':'mysql'" :sqlite-types="result.sqliteTypes" :null-cells="result.nullCells" :redis-row-types="isRedis ? result.redisRowTypes : undefined" :selected="selectedRow" :offset="offset" :bson-types="isMongo ? result.bsonTypes : undefined"  :documents="isMongo ? result.documents : undefined" :document-menu="isMongo && !!result.documents?.length && !busy" :can-edit-document="isMongo && tab === 'data' && editableRows && canWrite && !busy" :can-add-document="isMongo && tab === 'data' && hasEntity && canWrite && !busy" :can-filter-document="isMongo && tab === 'data' && hasEntity && !busy" :active="active!==false" :action-columns="columnActionFields" :column-sort="tab==='data'?activeSortRules:[]" @column-action="handleColumnAction" :inline-cell="inlineCell" :inline-drafts="previewDraftMap"   :foreign-fields="foreignFields" :special-cell="specialCell" @special-cell-view="openSpecialCell" @insert-editor="openInsertField" :can-inline-edit="canInlineEdit" :can-edit-column="canEditColumn" @inline-begin="beginInline" @inline-input="text=>{if(inlineCell)inlineCell.text=text}" @inline-finish="finishInline" @column-selected="selectGridColumn" @column-edit="beginColumn" @document-action="mongoContextAction" @document-edit="editMongoRow" @document-view="viewMongoDocument" @select="selectGridRow" @open="openResultRow" /></template>
       <div v-else class="empty-state"><span class="empty-icon">▤</span><strong>{{ hasEntity ? t('运行查询查看结果') : t('选择数据库中的表或集合') }}</strong><span>{{ isMysql ? t('可直接切换到 SQL 编辑器执行查询。') : t('使用左侧资源树选择目标。') }}</span></div>
       <div v-if="continuous" class="continuous-bar"><span>{{t('连续浏览为只读；已加载记录')}}, {{result?.rows.length||0}}</span><button class="btn secondary small" :disabled="busy||result?.nextOffset===undefined||result.nextOffset>1000000" @click="appendPage">{{t('加载更多')}}</button><span v-if="appendError" class="inline-message error">{{localize(appendError)}}</span></div>
       <footer v-if="tab === 'data' && !isRedis" class="result-footer browse-footer">
@@ -1478,6 +1545,9 @@ onBeforeUnmount(() => { disposed = true; generation++; if (inspectionTimer) clea
     <RedisKeyDesignerDialog v-if="redisDesigner&&active!==false" :session="session" :initial-key="redisDesigner.key" @close="redisDesigner=undefined" @session="emit('updateSession',$event)" @created="async key=>{redisDesigner=undefined;await scanRedis();await openRedis(key)}"/>
     <DataFileWizard v-if="fileWizard&&active!==false" :session="session" :database="entity.database" :entity="isRedis?'keyspace':entity.entity" :direction="fileWizard" :fields="isRedis?undefined:result?.columns" :filter="isMysql?appliedMysql:undefined" :mongo-filter="isMongo?appliedMongo.filter:undefined" :redis-pattern="isRedis?appliedRedisScan.pattern:undefined" :redis-keys="isRedis?checked.map(i=>result?.rows[i]?.key).filter((key):key is string=>typeof key==='string'):undefined" @close="fileWizard=undefined" @session="emit('updateSession',$event)" @completed="fileWizard==='import'&&(isRedis?scanRedis():loadData(0))"/>
     <BrowseProfilesDialog v-if="profileDialog&&active!==false" :session-id="session.id" :database="entity.database" :entity="entity.entity" :draft="currentProfile()" @apply="applyBrowseProfile" @close="profileDialog=false"/>
+    <ForeignKeyPicker v-if="fkPicker&&active!==false" :references="fkPicker.references" :field="fkPicker.field" :run="runForeignLookup" :busy="busy" :can-select-reference="fkSelectable" @choose="chooseForeignKey" @close="fkPicker=undefined"/>
+    <DataProfileDialog v-if="dataProfile&&active!==false" :result="dataProfile.result" :mongo="isMongo" :types="columnDetails" :initial-field="dataProfile.field" :offset="dataProfile.offset" @close="dataProfile=undefined"/>
+    <GridHistoryDialog v-if="gridHistoryOpen&&active!==false" :entries="gridHistory" @clear="gridHistory=[]" @close="gridHistoryOpen=false"/>
     <ClipboardAppendDialog v-if="clipboardAppend&&active!==false" :initial-text="clipboardAppend.initialText" :fields="clipboardAppend.fields" :visible-fields="clipboardAppend.visibleFields" :mongo="isMongo" :busy="busy" :uncertain="clipboardAppend.uncertain" :error="clipboardAppend.error" @save="saveClipboardAppend" @close="closeClipboardAppend"/>
     <FieldValueDialog v-if="fieldDialog&&active!==false" v-bind="fieldDialog" :mongo="isMongo" @stage="stageField" @close="fieldDialog=undefined"/>
     <div v-if="documentView" class="modal-backdrop" @keydown.esc.stop="documentView = undefined">

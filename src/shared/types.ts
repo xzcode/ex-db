@@ -151,6 +151,9 @@ export interface OperationResult extends DataPreview {
   transaction?: boolean
   disconnected?: boolean
   primaryKeys?: string[]
+  foreignKeys?:import('./foreign-key').ForeignKeyReference[]
+  sqlTrace?:import('./grid-history').SqlTraceEntry[]
+  sqlTraceTruncated?:boolean
   objectCapabilities?: import('./relational-capabilities').RelationalObjectCapabilities
 }
 interface Confirmed { confirmed?: boolean }

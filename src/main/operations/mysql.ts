@@ -13,6 +13,8 @@ import { validateDatabaseName, protectedDatabase, databaseEncodingClause, normal
 import { compileMysqlFilter } from '../../shared/browse-filter'
 import { metric, metrics, mysqlFieldType, type ObjectInspection } from '../../shared/object-inspection'
 import { inspectSql, quoteIdentifier } from './sql-policy'
+import {foreignKeyReferences} from '../../shared/foreign-key'
+import {sqlTraceActions,type SqlTraceEntry} from '../../shared/grid-history'
 
 interface QueryData {
   columns: string[]
@@ -31,6 +33,7 @@ export class MysqlOperations {
   private controller?: AbortController
   private transaction = false
   private closed = false
+  private trace?:{entries:SqlTraceEntry[];size:number;truncated:boolean}
 
   constructor(private readonly client: Connection, private readonly kind:'mysql'|'mariadb'='mysql') {
     // mysql2's promise wrapper exposes its underlying streaming connection.
@@ -71,17 +74,19 @@ export class MysqlOperations {
     const onAbort = () => controller.abort(new Error('CANCELLED: 操作已取消；请重新连接 MySQL'))
     context.signal?.addEventListener('abort', onAbort, { once: true })
     this.controller = controller
+    this.trace=sqlTraceActions.has(operation.action)?{entries:[],size:0,truncated:false}:undefined
     const timer = setTimeout(() => controller.abort(new Error('TIMEOUT: 操作超过 30 秒；MySQL 会话已断开，请重新连接')), TIMEOUT_MS)
     try {
       checkAborted(context.signal)
       const result = await this.run(operation, context, controller.signal)
-      return { ...result, durationMs: Date.now() - started, transaction: this.transaction, disconnected: this.closed }
+      return { ...result, durationMs: Date.now() - started, transaction: this.transaction, disconnected: this.closed,...(this.trace?{sqlTrace:this.trace.entries,sqlTraceTruncated:this.trace.truncated}:{}) }
     } catch (error) {
       throw databaseError(error)
     } finally {
       clearTimeout(timer)
       context.signal?.removeEventListener('abort', onAbort)
       this.controller = undefined
+      this.trace=undefined
     }
   }
 
@@ -212,7 +217,14 @@ export class MysqlOperations {
           extra: column.extra, comment:column.comment, default:column.defaultValue??'', hasDefault:String(column.defaultValue!==undefined), engine: structure.engine,
           indexes: structure.indexes.filter(index => index.Column_name === column.name).map(index => `${index.Key_name}${Number(index.Non_unique) === 0 ? ' (unique)' : ''}`).join(', '),
         }))
-        return { columns: ['name', 'type', 'nullable', 'key', 'extra','comment', 'default','hasDefault','engine', 'indexes'], rows, primaryKeys: structure.primaryKeys, objectCapabilities:mysqlObjectCapabilities(structure.tableType,structure.engine,structure.primaryKeys.length>0) }
+        let foreignKeys:ReturnType<typeof foreignKeyReferences>=[]
+        if(structure.tableType==='BASE TABLE'||structure.tableType==='SYSTEM VERSIONED'){
+          try{
+            const data=await this.query('SELECT CONSTRAINT_NAME,COLUMN_NAME,REFERENCED_TABLE_SCHEMA,REFERENCED_TABLE_NAME,REFERENCED_COLUMN_NAME,ORDINAL_POSITION FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND REFERENCED_TABLE_NAME IS NOT NULL ORDER BY CONSTRAINT_NAME,ORDINAL_POSITION',[operation.database,operation.entity],signal,500)
+            if(!data.truncated)foreignKeys=foreignKeyReferences(this.records(data))
+          }catch(error){checkAborted(signal);if(this.closed)throw error}
+        }
+        return { columns: ['name', 'type', 'nullable', 'key', 'extra','comment', 'default','hasDefault','engine', 'indexes'], rows, primaryKeys: structure.primaryKeys, foreignKeys, objectCapabilities:mysqlObjectCapabilities(structure.tableType,structure.engine,structure.primaryKeys.length>0) }
       }
       case 'mysql.begin': {
         requireWrite(context)
@@ -588,6 +600,7 @@ export class MysqlOperations {
   private query(sql: string, parameters: SqlValue[], signal: AbortSignal, maxRows: number, prepared = true, drainBoundedPage=false): Promise<QueryData> {
     checkAborted(signal)
     if (this.closed) return Promise.reject(new Error('SESSION_CLOSED: 请重新连接 MySQL'))
+    const started=Date.now(),trace=this.trace
     return new Promise((resolve, reject) => {
       const data: QueryData = { columns: [], values: [], truncated: false }
       let bytes = 0
@@ -596,6 +609,11 @@ export class MysqlOperations {
         if (settled) return
         settled = true
         signal.removeEventListener('abort', abort)
+        if(trace){
+          const template=sql.slice(0,4000)
+          if(trace.entries.length<200&&trace.size+template.length<=64000){trace.entries.push({sql:template,parameterCount:parameters.length,status:error?'failed':'success',durationMs:Date.now()-started});trace.size+=template.length;if(template.length<sql.length)trace.truncated=true}
+          else trace.truncated=true
+        }
         if (error) reject(error); else resolve(data)
       }
       const abort = () => {
