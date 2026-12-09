@@ -209,10 +209,47 @@ and [MongoDB aggregation facets](https://www.mongodb.com/docs/manual/reference/o
   Native aggregation limits and the 30-second operation timeout still apply;
   no server-side JavaScript or write stages are introduced.
 
-Still pending: reusable generation/masking profiles, multi-table generation
-with foreign-key data sources, masking transfer to another database,
-wider complex-value profiling, and ordinary mixed-field batch editing of
-binary-bearing SQL rows.
+## Reusable generation/masking profiles and destination append
+
+References: [Navicat 18 data editor profiles](https://www.navicat.com/manual/online_manual/en/navicat_18/win_manual/data_rdbms.html),
+[Navicat masking transfer guide](https://help.navicat.com/hc/en-us/articles/64247211774873-How-do-I-mask-data-while-transferring-it-to-another-database),
+and [Navicat masking workflow](https://www.navicat.com/en/company/aboutus/blog/4008-data-masking-in-navicat-18-safer-dev-and-test-environments).
+
+- Generation and masking dialogs can save named profiles, load, update, or
+  delete them. The existing encrypted local profile storage isolates recipes
+  by saved connection, database engine, database, object, and tool. Profiles
+  contain only explicitly configured rules, field types, generation counts
+  and selected foreign-key constraint names/modes. They exclude previews,
+  retrieved parent records, original rows, hash secrets and transfer targets.
+  On load, current SQL schema metadata takes precedence; incompatible
+  fields/rules or missing foreign-key constraints are rejected. New fields
+  in masking profiles remain omitted until the user explicitly selects them.
+- MySQL/MariaDB generation supports foreign-key rules derived from current
+  reference metadata. Read up to 500 available parent rows per reference,
+  deduplicate exact non-null scalar tuples and preserve every column of a
+  composite key together. Choose random, no-repeat or ordered-cycle
+  assignment. Reject overlapping rules, insufficient unique records and
+  incomplete or incompatible values. Parent records are fetched at preview
+  time, not persisted. Actual referential constraints are checked by the
+  database when the reviewed child batch is appended.
+- Masking now additionally supports an explicit reviewed append to a
+  different existing database on the same connection. The destination must
+  be an existing InnoDB table (MySQL/MariaDB) or ordinary writable MongoDB
+  collection. Reject source/system databases, incompatible SQL fields,
+  non-scalar SQL payloads and active SQL transactions. Destination schema
+  is read again by the backend before insertion. The native confirmation
+  shows the target and source database; the application submits only the
+  reviewed output, not the original records. No implicit database/table
+  creation, update, delete, or truncation is performed. SQL uses the atomic
+  import path; MongoDB ordered inserts may partially succeed. A transfer
+  attempt cannot be repeated from the same dialog; check the destination
+  before starting another job. Database constraints, triggers and external
+  concurrent schema changes remain server responsibilities.
+
+Still pending: one multi-table generation job with dependency ordering and
+transaction orchestration; cross-connection and cross-engine masking
+transfer, larger streaming generation/masking, wider complex-value profiling,
+and ordinary mixed-field batch editing of binary-bearing SQL rows.
 No server raw-expression execution or automatic save on row changes has been
 enabled. New UI strings have English and Traditional Chinese translations;
 other locales retain the existing English fallback for new strings.

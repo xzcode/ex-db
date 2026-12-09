@@ -13,6 +13,7 @@ import { validateDatabaseName, protectedDatabase, databaseEncodingClause, normal
 import { compileMysqlFilter } from '../../shared/browse-filter'
 import { metric, metrics, mysqlFieldType, type ObjectInspection } from '../../shared/object-inspection'
 import { inspectSql, quoteIdentifier } from './sql-policy'
+import {validateMaskTarget,prepareMaskedSqlRows} from '../../shared/masked-append'
 import {sqlBinarySpec,validateSqlBinary} from '../../shared/sql-binary'
 import {serverProfileSql,readServerProfile} from '../../shared/server-profile'
 import {foreignKeyReferences} from '../../shared/foreign-key'
@@ -255,6 +256,14 @@ export class MysqlOperations {
       case 'mysql.update': return this.change(operation, context, signal)
       case 'mysql.updateBatch': return this.updateBatch(operation,context,signal)
       case 'mysql.delete': return this.change(operation, context, signal)
+      case 'mysql.maskedAppend':{
+        requireWrite(context)
+        if(this.transaction)throw Error('TRANSACTION_ACTIVE: 当前已有未完成事务')
+        const target=validateMaskTarget(this.kind,operation.sourceDatabase,operation.database,operation.entity)
+        const structure=await this.structure(target.database,target.entity,signal)
+        const rows=prepareMaskedSqlRows(operation.rows,{columns:[],rows:structure.columns.map(c=>({name:c.name,type:c.type,nullable:String(c.nullable),extra:c.extra,hasDefault:String(c.defaultValue!==undefined),default:c.defaultValue??''})),objectCapabilities:mysqlObjectCapabilities(structure.tableType,structure.engine,structure.primaryKeys.length>0)})
+        return this.importRows({action:'mysql.import',...target,rows,confirmed:true},context,signal,structure)
+      }
       case 'mysql.import': return this.importRows(operation, context, signal)
       default: throw new Error('INVALID_OPERATION: 不支持的 MySQL 操作')
     }
@@ -612,12 +621,12 @@ export class MysqlOperations {
     }
   }
 
-  private async importRows(operation: Extract<MysqlOperation, { action: 'mysql.import' }>, context: OperationContext, signal: AbortSignal): Promise<OperationResult> {
+  private async importRows(operation: Extract<MysqlOperation, { action: 'mysql.import' }>, context: OperationContext, signal: AbortSignal,knownStructure?:Structure): Promise<OperationResult> {
     requireWrite(context)
     if (!Array.isArray(operation.rows) || operation.rows.length < 1 || operation.rows.length > MAX_ROWS) throw new Error('LIMIT_EXCEEDED: 每批导入 1 至 500 行')
     const rows = operation.rows.map(row => sqlRow(row, '导入行'))
     if (Buffer.byteLength(JSON.stringify(rows)) > MAX_BYTES) throw new Error('LIMIT_EXCEEDED: 单批导入最大 2 MiB')
-    const structure = await this.structure(operation.database, operation.entity, signal)
+    const structure = knownStructure??await this.structure(operation.database, operation.entity, signal)
     this.assertRecordWrite(structure,'import')
     if (structure.engine.toUpperCase() !== 'INNODB') throw new Error('TRANSACTION_REQUIRED: 批量导入仅支持 InnoDB 表，确保失败可以回滚')
     for (const row of rows) this.validateColumns(row, structure, true)

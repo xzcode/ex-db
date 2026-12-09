@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto'
+import {validateMaskTarget} from '../../shared/masked-append'
 import {mongoProfilePipeline,readMongoServerProfile} from '../../shared/mongo-profile'
 import {collectionChanges,normalizeCollectionSettings,collectionDesignError,type CollectionDesignSnapshot,type CollectionSettings} from '../../shared/collection-design'
 import { BSON, MongoBulkWriteError, type AbstractCursor, type CreateIndexesOptions, type Document, type FindOptions, type UpdateFilter, type IndexDirection, type MongoClient, type Sort } from 'mongodb'
@@ -376,6 +377,13 @@ export class MongoOperations {
         const doc=method==='findOneAndDelete'?await collection.findOneAndDelete(filter,findOpts):method==='findOneAndUpdate'?await collection.findOneAndUpdate(filter,value as UpdateFilter<Document>,findOpts):await collection.findOneAndReplace(filter,value!,findOpts)
         if(!doc)return emptyResult('操作已完成')
         return this.singleDocument(doc)
+      }
+      case 'mongo.maskedAppend':{
+        requireWrite(context)
+        validateMaskTarget('mongodb',operation.sourceDatabase,database,entity)
+        const target=await this.collectionDesign(database,entity,signal)
+        if(!target.writable)throw Error('INVALID_INPUT: 脱敏传输目标或数据无效')
+        return this.run({action:'mongo.insert',database,entity,documents:operation.documents,confirmed:true},context,signal)
       }
       case 'mongo.insert': {
         requireWrite(context)

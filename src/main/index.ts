@@ -38,6 +38,8 @@ import {planScriptBatch} from './operations/query-batch'
 import { validateId } from './connections/validation'
 import { SnippetStore } from './storage/snippets'
 import {BrowseProfileStore} from './storage/browse-profiles'
+import {DataToolProfileStore} from './storage/data-tool-profiles'
+import type {DataTool,DataToolProfile} from '../shared/data-tool-profile'
 import type {BrowseProfile} from '../shared/browse-profile'
 import { SavedQueryStore } from './storage/saved-queries'
 import { decrypt,encrypt,readJson,writeJson,SerialWrites } from './storage/secure-json'
@@ -106,6 +108,11 @@ const browseProfiles=new BrowseProfileStore({
  async read(){const f=await readJson<{version:number;encrypted:string}>('browse-profiles.secure.json');if(!f)return [];if(f.version!==1||typeof f.encrypted!=='string')throw new Error('INVALID_PROFILE: 浏览配置文件无效');return decrypt<BrowseProfile[]>(f.encrypted)},
  write:values=>writeJson('browse-profiles.secure.json',{version:1,encrypted:encrypt(values)})
 })
+const dataToolProfiles=new DataToolProfileStore({
+ async read(){const f=await readJson<{version:number;encrypted:string}>('data-tool-profiles.secure.json');if(!f)return [];if(f.version!==1||typeof f.encrypted!=='string')throw Error('INVALID_PROFILE: 数据工具配置无效');return decrypt<DataToolProfile[]>(f.encrypted)},
+ write:values=>writeJson('data-tool-profiles.secure.json',{version:1,encrypted:encrypt(values)})
+})
+function dataToolScope(id:string,database:string,entity:string,tool:DataTool){const scope=browseScope(id,database,entity);if(!['generation','masking'].includes(tool)||!['mysql','mariadb','mongodb'].includes(scope.kind))throw Error('INVALID_PROFILE: 数据工具配置无效');return {...scope,tool}}
 const filePresets=new FilePresetStore({
  async read(){const f=await readJson<{version:number;encrypted:string}>('file-presets.secure.json');if(!f)return [];if(f.version!==1||typeof f.encrypted!=='string')throw new Error('FILE_TRANSFER: 配置文件无效');return decrypt<FileTransferPreset[]>(f.encrypted)},
  write:values=>writeJson('file-presets.secure.json',{version:1,encrypted:encrypt(values)})
@@ -180,9 +187,10 @@ function writes(op: DatabaseOperation, writable: boolean, kind:import('../shared
 function operationDetail(id: string, op: DatabaseOperation): string {
   const info = sessions.info(id)
   const target = op.action==='mysql.renameTable'||op.action==='mongo.renameCollection' ? `${op.database}.${op.entity} → ${op.database}.${op.newName}` : op.action==='mysql.createTable'||op.action==='clickhouse.createTable'?op.database+'.'+op.definition.name : 'entity' in op ? `${op.database}.${op.entity}` : 'initialCollection' in op ? `${op.database}.${op.initialCollection}` : 'database' in op ? op.database || '' : 'key' in op ? op.key : 'keys' in op ? tr('{0} 个已选择的Key', [op.keys.length]) : ''
+  const source=op.action==='mysql.maskedAppend'||op.action==='mongo.maskedAppend'?'\n'+tr('源数据库')+': '+op.sourceDatabase:''
   const count = 'edits' in op ? '\n' + tr('修改 {0} 条选中记录', [op.edits.length]) : 'rows' in op ? '\n' + tr('导入 {0} 行', [op.rows.length]) : 'documents' in op ? '\n' + tr('写入 {0} 个文档', [op.documents.length]) : ''
   const sql = op.action==='mysql.renameTable'?'\n\n'+mysqlTableRenameSql(info.kind as 'mysql'|'mariadb',op.database,op.entity,op.newName):op.action==='program.save'?'\n\n'+programPlan(info.kind as ProgramEngine,op.database,op.draft,op.baseline).statements.join(';\n\n'):op.action==='program.drop'?'\n\n'+programDropSql(info.kind as ProgramEngine,op.database,op.kind,op.entity)+(op.baseline.dependentTriggers?.length?'\n\n'+tr('关联触发器')+': '+op.baseline.dependentTriggers.map(item=>item.name).join(', '):''):op.action==='redis.setBinary'?'\n\n'+JSON.stringify(redisStringChange(op.key,op.value,op.expected),null,2):op.action==='mongo.createIndex'?'\n\n'+op.keys+'\n'+(op.options||'{}'):op.action==='mongo.dropIndex'?'\n\n'+op.name:op.action==='redis.editMember'?'\n\n'+JSON.stringify(redisMemberDefinition(op.edit),null,2):op.action==='redis.createKey'?'\n\n'+JSON.stringify(redisKeyDefinition(op.definition),null,2):op.action==='redis.designKey'?'\n\n'+JSON.stringify(redisRenameDefinition(op.key,op.next,op.type,op.ttl),null,2): op.action==='mongo.alterCollection'?'\n\n'+collectionAlterCommand(op.database,op.entity,op.baseline.settings,op.settings):op.action==='mongo.createCollection'&&op.settings?'\n\n'+collectionCommand(op.database,op.entity,op.settings,true): (op.action==='mysql.alterTable'||op.action==='clickhouse.alterTable')?'\n\n'+compileDesignChanges(op.baseline,op.changes).join(';\n'): (op.action==='mysql.createTable'||op.action==='clickhouse.createTable')&&supportsTableDesigner(info.kind)?'\n\n'+createDesignStatements(info.kind,op.database,op.definition).join(';\n'):op.action==='mysql.createDatabase'&&op.encoding?'\n\n'+JSON.stringify(op.encoding): (op.action === 'mysql.query'||op.action==='clickhouse.query') ? `\n\n${op.sql}` : op.action==='mongo.scriptWrite' ? '\n\n'+op.method+'\nFilter: '+op.filter+'\nUpdate / replacement: '+(op.value||'')+'\nOptions: '+(op.options||'{}') : op.action==='mariadb.sequenceRestart' ? '\nRESTART WITH '+op.value : op.action==='clickhouse.change' ? '\n\n'+JSON.stringify(op.change,null,2).slice(0,8192) : op.action === 'redis.command' ? '\n' + tr('命令：') + ' ' + op.args[0] : ''
-  return `${tr('连接：')} ${info.name}\n${tr('地址：')} ${info.displayHost}\n${tr('操作：')} ${op.action}${target ? '\n' + tr('目标：') + ' ' + target : ''}${count}\n${tr(info.transaction ? '当前有未提交事务。' : '本操作可能立即持久化。')}${sql}`
+  return `${tr('连接：')} ${info.name}\n${tr('地址：')} ${info.displayHost}\n${tr('操作：')} ${op.action}${target ? '\n' + tr('目标：') + ' ' + target : ''}${source}${count}\n${tr(info.transaction ? '当前有未提交事务。' : '本操作可能立即持久化。')}${sql}`
 }
 async function openText(win: BrowserWindow, title: string, limit = 4 * 1024 * 1024): Promise<FileImport | null> {
   const selected = await dialog.showOpenDialog(win, { title: tr(title), properties: ['openFile'], filters: [{ name: tr('数据文件'), extensions: ['csv', 'json', 'jsonl', 'sql', 'txt', 'conf'] }, { name: tr('所有文件'), extensions: ['*'] }] })
@@ -524,6 +532,9 @@ function registerIpc(): void {
     return sessions.clickhouseTransfer(id,input,path)
   }))
   ipcMain.handle('sessions:cancel', sessionHandler((_win, id: string) => disconnectOwned(id)))
+  ipcMain.handle('data-tool-profiles:list',sessionHandler((_win,id,database:string,entity:string,tool:DataTool)=>dataToolProfiles.list(dataToolScope(id,database,entity,tool))))
+  ipcMain.handle('data-tool-profiles:save',sessionHandler((_win,id,database:string,entity:string,tool:DataTool,draft:unknown,profileId?:string)=>dataToolProfiles.save(dataToolScope(id,database,entity,tool),draft,profileId)))
+  ipcMain.handle('data-tool-profiles:delete',sessionHandler((_win,id,database:string,entity:string,tool:DataTool,profileId:string)=>dataToolProfiles.remove(dataToolScope(id,database,entity,tool),profileId)))
   ipcMain.handle('browse-profiles:list',sessionHandler((_win,id,database:string,entity:string)=>browseProfiles.list(browseScope(id,database,entity))))
   ipcMain.handle('browse-profiles:save',sessionHandler((_win,id,database:string,entity:string,draft:unknown,profileId?:string)=>browseProfiles.save(browseScope(id,database,entity),draft,profileId)))
   ipcMain.handle('browse-profiles:delete',sessionHandler((_win,id,database:string,entity:string,profileId:string)=>browseProfiles.remove(browseScope(id,database,entity),profileId)))

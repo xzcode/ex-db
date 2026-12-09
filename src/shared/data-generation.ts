@@ -123,13 +123,15 @@ function generatedText(rule:GenerationRule,field:InsertField,index:number,mongo:
  }
 }
 /** Build and validate the entire batch; the exact preview is the write payload. */
-export function generateData(fields:InsertField[],rules:Record<string,GenerationRule>,count:number,mongo:boolean):GeneratedBatch{
+export function generateData(fields:InsertField[],rules:Record<string,GenerationRule>,count:number,mongo:boolean,foreign?:Record<string,string>[]):GeneratedBatch{
  if(!Number.isInteger(count)||count<1||count>500||!fields.length||fields.length>500||new Set(fields.map(f=>f.name)).size!==fields.length)throw fail()
+ if(foreign&&(mongo||foreign.length!==count))throw fail()
  const sqlRows:SqlRow[]=[],mongoDocuments:string[]=[]
  let bytes=2
  for(let i=0;i<count;i++){
   const draft=fields.map(f=>{
-   const rule=Object.hasOwn(rules,f.name)?rules[f.name]!:newGenerationRule()
+   const overrides=foreign?.[i]
+   const rule=overrides&&Object.hasOwn(overrides,f.name)?{mode:'constant' as const,a:overrides[f.name]!,b:''}:Object.hasOwn(rules,f.name)?rules[f.name]!:newGenerationRule()
    if(!generationModesFor(f,mongo).includes(rule.mode)||typeof rule.a!=='string'||typeof rule.b!=='string'||rule.a.length>16384||rule.b.length>16384)throw fail()
    if(f.generated&&rule.mode!=='default'||rule.mode==='null'&&!f.nullable)throw fail()
    if(mongo&&!isMongoGridType(f.bsonType))throw fail()

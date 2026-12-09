@@ -196,6 +196,7 @@ async function installBridge(page: Page) {
          return {columns:[],rows:[],affectedRows:1,message:'操作已完成'}
         }
         if(op.action==='mysql.profile'&&(window as any).__dbexSqlBinaryFixture)return {columns:[],rows:[],serverProfile:{field:op.field,type:'BIGINT',rows:'1000000',nonNull:'999999',nulls:'1',distinct:'2',unique:'1',min:'1',max:'9007199254740993',average:'4503599627370497.0',stddev:'12.5',frequencies:[{label:'1',count:'999998'},{label:'9007199254740993',count:'1'}],other:'0'}}
+        if(op.action==='mongo.maskedAppend'||op.action==='mysql.maskedAppend')return {columns:[],rows:[],affectedRows:op.rows?.length||op.documents?.length||0,message:'操作已完成'}
         if(op.action==='mysql.structure'&&(window as any).__dbexForeignFixture){
          const parent=op.entity==='owners',fields=parent?[{name:'tenant',type:'BIGINT',key:'PRI'},{name:'code',type:'BIGINT',key:'PRI'},{name:'label',type:'VARCHAR(100)',key:''}]:[{name:'id',type:'BIGINT',key:'PRI',extra:'auto_increment',nullable:'false'},{name:'name',type:'VARCHAR(100)',key:'',nullable:'false'},{name:'tenant_id',type:'BIGINT',key:'',nullable:'false'},{name:'owner_id',type:'BIGINT',key:'',nullable:'false'}]
          return {...grid(fields),primaryKeys:parent?['tenant','code']:['id'],foreignKeys:parent?[]:[{name:'fk_owner',database:'app',entity:'owners',columns:['tenant_id','owner_id'],parentColumns:['tenant','code']}],objectCapabilities:{insert:true,update:true,delete:true,import:true,transactional:true}}
@@ -290,6 +291,9 @@ async function installBridge(page: Page) {
       async exportFileTransferReport(id:string){calls.push({action:'exportFileTransferReport',id});return true},
       async executeQuery(id:string,op:any){calls.push({action:'isolatedQuery',id});return (window as any).dbex.execute(id,op)},
       async cancelQuery(id:string){calls.push({action:'cancelQuery',id});return true},
+      async listDataToolProfiles(id:string,database:string,entity:string,tool:string){return JSON.parse(localStorage.getItem('mock.data-tool-profiles')||'[]').filter((p:any)=>p.connectionId===id&&p.database===database&&p.entity===entity&&p.tool===tool)},
+      async saveDataToolProfile(id:string,database:string,entity:string,tool:string,draft:any,profileId?:string){const all=JSON.parse(localStorage.getItem('mock.data-tool-profiles')||'[]');const item={...draft,id:profileId||crypto.randomUUID(),connectionId:id,database,entity,tool,kind:sessions[id].kind,updatedAt:new Date().toISOString()};localStorage.setItem('mock.data-tool-profiles',JSON.stringify([item,...all.filter((p:any)=>p.id!==item.id)]));return item},
+      async deleteDataToolProfile(id:string,database:string,entity:string,tool:string,profileId:string){const all=JSON.parse(localStorage.getItem('mock.data-tool-profiles')||'[]');localStorage.setItem('mock.data-tool-profiles',JSON.stringify(all.filter((p:any)=>p.id!==profileId||p.connectionId!==id||p.database!==database||p.entity!==entity||p.tool!==tool)))},
       async listBrowseProfiles(id:string,database:string,entity:string){return JSON.parse(localStorage.getItem('mock.browse-profiles')||'[]').filter((p:any)=>p.connectionId===id&&p.database===database&&p.entity===entity)},
       async saveBrowseProfile(id:string,database:string,entity:string,draft:any,profileId?:string){const all=JSON.parse(localStorage.getItem('mock.browse-profiles')||'[]');const item={...draft,id:profileId||crypto.randomUUID(),connectionId:id,database,entity,kind:sessions[id].kind,updatedAt:new Date().toISOString()};localStorage.setItem('mock.browse-profiles',JSON.stringify([item,...all.filter((x:any)=>x.id!==item.id)]));return item},
       async deleteBrowseProfile(id:string,database:string,entity:string,profileId:string){const all=JSON.parse(localStorage.getItem('mock.browse-profiles')||'[]');localStorage.setItem('mock.browse-profiles',JSON.stringify(all.filter((p:any)=>p.id!==profileId||p.connectionId!==id||p.database!==database||p.entity!==entity)))},
@@ -3802,4 +3806,69 @@ test('Navicat MongoDB generator preserves typed fields and server profiling sepa
  await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mongo.profile').at(-1)?.filter)).toBe('{}')
  await profile.getByRole('button',{name:'关闭',exact:true}).last().click()
  await expect(work.locator('tr[data-row-index="0"]')).toContainText('Ada')
+})
+
+test('Navicat generator profiles restore field rules and complete foreign-key tuples',async({page})=>{
+ await page.evaluate(()=>{(window as any).__dbexForeignFixture=true})
+ await connect(page,'MySQL Local');await openUsers(page)
+ const w=page.locator('.workbench:visible'),dialog=page.getByRole('dialog',{name:'数据生成',exact:true})
+ await w.getByRole('button',{name:'数据生成',exact:true}).click()
+ await dialog.getByLabel('生成记录数',{exact:true}).fill('3')
+ await dialog.getByLabel('生成规则 id',{exact:true}).selectOption('sequence')
+ await dialog.getByLabel('id 起始值',{exact:true}).fill('100')
+ await dialog.getByLabel('生成规则 name',{exact:true}).selectOption('name')
+ await dialog.getByLabel('外键生成方式 fk_owner',{exact:true}).selectOption('cycle')
+ await expect(dialog.getByLabel('生成规则 tenant_id',{exact:true})).toBeDisabled()
+ await dialog.getByLabel('配置名称',{exact:true}).fill('Foreign seed')
+ await dialog.getByRole('button',{name:'另存配置',exact:true}).click()
+ await expect(dialog.getByLabel('规则配置',{exact:true}).locator('option')).toContainText(['选择配置','Foreign seed'])
+ await dialog.getByRole('button',{name:'取消',exact:true}).click()
+ await w.getByRole('button',{name:'数据生成',exact:true}).click()
+ await dialog.getByLabel('规则配置',{exact:true}).selectOption({label:'Foreign seed'})
+ await dialog.getByRole('button',{name:'加载配置',exact:true}).click()
+ await expect(dialog.getByLabel('生成记录数',{exact:true})).toHaveValue('3')
+ await expect(dialog.getByLabel('外键生成方式 fk_owner',{exact:true})).toHaveValue('cycle')
+ await dialog.getByRole('button',{name:'生成预览',exact:true}).click()
+ await expect(dialog.locator('.generation-preview tbody tr')).toHaveCount(3)
+ await dialog.getByRole('button',{name:'导出 JSON',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=>JSON.parse((window as any).__dbexCalls.filter((c:any)=>c.action==='export'&&c.name==='generated-data.json').at(-1)?.content||'[]').map((r:any)=>[r.tenant_id,r.owner_id]))).toEqual([['42','9007199254740993'],['43','9007199254740994'],['42','9007199254740993']])
+ await dialog.getByLabel('外键生成方式 fk_owner',{exact:true}).selectOption('unique')
+ await dialog.getByRole('button',{name:'生成预览',exact:true}).click()
+ await expect(dialog.getByRole('alert')).toContainText('关联记录数量不足')
+ await expect(dialog.getByRole('button',{name:'导出 JSON',exact:true})).toBeDisabled()
+ await dialog.getByRole('button',{name:'删除配置',exact:true}).click()
+ await expect(dialog.getByLabel('规则配置',{exact:true}).locator('option')).toHaveCount(1)
+})
+test('Navicat masking profile loads opt-in fields and transfers only reviewed output to a different database',async({page})=>{
+ await connect(page,'Mongo Local');await openUsers(page)
+ const w=page.locator('.workbench:visible'),dialog=page.getByRole('dialog',{name:'数据脱敏',exact:true})
+ await w.getByRole('button',{name:'数据脱敏',exact:true}).click()
+ await dialog.getByLabel('脱敏方式 name',{exact:true}).selectOption('substitute')
+ await dialog.getByLabel('规则参数 name',{exact:true}).fill('person-')
+ await dialog.getByLabel('配置名称',{exact:true}).fill('Safe sample')
+ await dialog.getByRole('button',{name:'另存配置',exact:true}).click()
+ await expect(dialog.getByLabel('规则配置',{exact:true}).locator('option')).toHaveCount(2)
+ await dialog.getByRole('button',{name:'取消',exact:true}).click()
+ await w.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await w.getByRole('button',{name:'数据脱敏',exact:true}).click()
+ await dialog.getByLabel('规则配置',{exact:true}).selectOption({label:'Safe sample'})
+ await dialog.getByRole('button',{name:'加载配置',exact:true}).click()
+ await expect(dialog.getByLabel('脱敏方式 name',{exact:true})).toHaveValue('substitute')
+ await expect(dialog.getByLabel('脱敏方式 score',{exact:true})).toHaveValue('omit')
+ await dialog.getByRole('button',{name:'生成脱敏预览',exact:true}).click()
+ await expect(dialog.locator('.mask-preview tbody tr')).toHaveCount(3)
+ await dialog.getByLabel('已检查脱敏输出，确认允许导出',{exact:true}).check()
+ await dialog.getByLabel('目标数据库',{exact:true}).fill('app')
+ await dialog.getByLabel('目标表或集合',{exact:true}).fill('masked')
+ await expect(dialog.getByLabel('确认目标并允许追加',{exact:true})).toBeDisabled()
+ await dialog.getByLabel('目标数据库',{exact:true}).fill('test_db')
+ await dialog.getByLabel('确认目标并允许追加',{exact:true}).check()
+ await dialog.getByRole('button',{name:'传输脱敏数据',exact:true}).click()
+ await expect(dialog).toContainText('已向目标追加 3 条脱敏记录')
+ const op=await page.evaluate(()=> (window as any).__dbexCalls.find((c:any)=>c.action==='mongo.maskedAppend'))
+ expect(op.sourceDatabase).toBe('app');expect(op.database).toBe('test_db');expect(op.entity).toBe('masked')
+ expect(op.documents.map((s:string)=>JSON.parse(s))).toEqual([{name:'person-1'},{name:'person-2'},{name:'person-3'}])
+ await expect(dialog.getByRole('button',{name:'传输脱敏数据',exact:true})).toBeDisabled()
+ await dialog.getByRole('button',{name:'取消',exact:true}).click()
+ await expect(w.locator('tr[data-row-index="0"]')).toContainText('Ada')
 })

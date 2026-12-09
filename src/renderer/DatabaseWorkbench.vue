@@ -31,6 +31,7 @@ import ClipboardAppendDialog from './components/ClipboardAppendDialog.vue'
 import DataGenerationDialog from './components/DataGenerationDialog.vue'
 import DataMaskingDialog from './components/DataMaskingDialog.vue'
 import type {GeneratedBatch} from '../shared/data-generation'
+import {validateMaskTarget,maskedSqlPayload,maskedMongoPayload} from '../shared/masked-append'
 import type {prepareClipboardBatch} from '../shared/clipboard-append'
 import {sqlBinarySpec,sqlBinaryOriginal,prepareSqlBinaryEdit,parseSqlBinaryDraft,sqlBinaryDraftText,prepareSqlBinaryInsert} from '../shared/sql-binary'
 import {newBrowseFilter as emptyProfileFilter} from '../shared/browse-filter'
@@ -260,6 +261,7 @@ const dataProfile=ref<{field?:string;offset:number;result:OperationResult}>()
 const gridHistory=ref<GridHistoryEntry[]>([])
 const gridHistoryOpen=ref(false)
 const fkReferences=computed(()=>['mysql','mariadb'].includes(props.session.kind)?structure.value?.foreignKeys||[]:[])
+const dataToolProfileScope=computed(()=>props.session.connectionId?{sessionId:props.session.id,...entity.value}:undefined)
 const foreignFields=computed(()=>[...new Set(fkReferences.value.flatMap(r=>r.columns))])
 function foreignRefs(field:string){return fkReferences.value.filter(r=>r.columns.includes(field))}
 function canSelectForeign(row:number,reference:ForeignKeyReference){
@@ -1053,6 +1055,15 @@ function openGeneration(){
  if(busy.value||!guardGridDraft()||!hasEntity.value||!result.value||edit.value||!inlineSqlInsert.value&&!isMongo.value)return
  try{generator.value={fields:newInsertFields(),uncertain:false,error:''}}catch(e){setError(e)}
 }
+async function loadGenerationForeign(reference:string):Promise<OperationResult>{
+ const draft=generator.value,ref=fkReferences.value.find(r=>r.name===reference)
+ if(!draft||draft.uncertain||busy.value||!ref||!inlineSqlInsert.value)throw Error('INVALID_INPUT: 外键生成规则或关联记录无效')
+ const version=generation
+ const filter=newBrowseFilter();filter.sort=ref.parentColumns.map(field=>({field,direction:1}))
+ const next=await execute({action:'mysql.browse',database:ref.database,entity:ref.entity,filter,offset:0,limit:500},false)
+ if(disposed||version!==generation||generator.value!==draft||!next)throw Error(error.value||'INVALID_INPUT: 外键生成规则或关联记录无效')
+ return next
+}
 async function closeGeneration(){
  const draft=generator.value;if(!draft||busy.value)return
  generator.value=undefined
@@ -1071,6 +1082,16 @@ async function saveGeneration(batch:GeneratedBatch){
   draft.error=error.value
   if(error.value&&(/PARTIAL_WRITE|BATCH_UNCERTAIN|TIMEOUT|SESSION_CLOSED|CANCELLED|PROTOCOL_CONNECTION_LOST|ECONNRESET|EPIPE|ETIMEDOUT/i.test(error.value)||isMongo.value&&/DATABASE_ERROR/.test(error.value)))draft.uncertain=true
  }catch(e){draft.error=messageOf(e)}
+}
+async function transferMasked(rows:Record<string,unknown>[],database:string,entityName:string){
+ const source=masking.value
+ if(!source||!result.value||source!==result.value||busy.value||!canWrite.value||props.session.transaction||!inlineSqlInsert.value&&!isMongo.value)throw Error('READ_ONLY: 请先启用当前会话的写入权限')
+ const kind=props.session.kind as 'mysql'|'mariadb'|'mongodb',sourceDatabase=entity.value.database
+ const target=validateMaskTarget(kind,sourceDatabase,database,entityName)
+ const operation:DatabaseOperation=isMongo.value?{action:'mongo.maskedAppend',...target,sourceDatabase,documents:maskedMongoPayload(rows),confirmed:true}:{action:'mysql.maskedAppend',...target,sourceDatabase,rows:maskedSqlPayload(rows),confirmed:true}
+ const next=await execute(operation,false)
+ if(!next)throw Error(error.value||'INVALID_INPUT: 脱敏传输目标或数据无效')
+ return next.affectedRows??rows.length
 }
 function openMasking(){
  if(busy.value||!guardGridDraft()||!result.value?.rows.length||result.value.rows.length>500)return
@@ -1643,8 +1664,8 @@ onBeforeUnmount(() => { disposed = true; generation++; if (inspectionTimer) clea
     <ForeignKeyPicker v-if="fkPicker&&active!==false" :references="fkPicker.references" :field="fkPicker.field" :run="runForeignLookup" :busy="busy" :can-select-reference="fkSelectable" @choose="chooseForeignKey" @close="fkPicker=undefined"/>
     <DataProfileDialog v-if="dataProfile&&active!==false" :result="dataProfile.result" :mongo="isMongo" :types="columnDetails" :initial-field="dataProfile.field" :offset="dataProfile.offset" :server-run="inlineSqlInsert||isMongo?runServerProfile:undefined" :busy="busy" @close="dataProfile=undefined"/>
     <GridHistoryDialog v-if="gridHistoryOpen&&active!==false" :entries="gridHistory" @clear="gridHistory=[]" @close="gridHistoryOpen=false"/>
-    <DataGenerationDialog v-if="generator&&active!==false" :fields="generator.fields" :mongo="isMongo" :target="entityTitle()" :busy="busy" :writable="canInsertRecord&&canImportRecords&&(isMongo||!!structure?.objectCapabilities?.import)" :uncertain="generator.uncertain" :error="generator.error" @save="saveGeneration" @close="closeGeneration"/>
-    <DataMaskingDialog v-if="masking&&active!==false" :result="masking" :mongo="isMongo" :types="columnDetails" :target="entityTitle()" @close="masking=undefined"/>
+    <DataGenerationDialog v-if="generator&&active!==false" :fields="generator.fields" :mongo="isMongo" :target="entityTitle()" :profile-scope="dataToolProfileScope" :references="fkReferences" :load-foreign="loadGenerationForeign" :busy="busy" :writable="canInsertRecord&&canImportRecords&&(isMongo||!!structure?.objectCapabilities?.import)" :uncertain="generator.uncertain" :error="generator.error" @save="saveGeneration" @close="closeGeneration"/>
+    <DataMaskingDialog v-if="masking&&active!==false" :result="masking" :mongo="isMongo" :types="columnDetails" :target="entityTitle()" :profile-scope="dataToolProfileScope" :source-database="entity.database" :transfer="transferMasked" :writable="canWrite&&!session.transaction" @close="masking=undefined"/>
     <ClipboardAppendDialog v-if="clipboardAppend&&active!==false" :initial-text="clipboardAppend.initialText" :fields="clipboardAppend.fields" :visible-fields="clipboardAppend.visibleFields" :mongo="isMongo" :busy="busy" :uncertain="clipboardAppend.uncertain" :error="clipboardAppend.error" @save="saveClipboardAppend" @close="closeClipboardAppend"/>
     <FieldValueDialog v-if="fieldDialog&&active!==false" v-bind="fieldDialog" :mongo="isMongo" @stage="stageField" @close="fieldDialog=undefined"/>
     <div v-if="documentView" class="modal-backdrop" @keydown.esc.stop="documentView = undefined">

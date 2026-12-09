@@ -185,6 +185,7 @@ export type MysqlOperation =
   | ({action:'mysql.updateBatch';edits:SqlGridEdit[];queryResult?:true} & Entity & Confirmed)
   | ({ action: 'mysql.delete'; key: SqlRow; original: SqlRow } & Entity & Confirmed)
   | ({ action: 'mysql.import'; rows: SqlRow[] } & Entity & Confirmed)
+  | ({action:'mysql.maskedAppend';sourceDatabase:string;rows:SqlRow[]} & Entity & Confirmed)
   | ({ action: 'mysql.begin' | 'mysql.commit' | 'mysql.rollback' } & Confirmed)
 export interface MongoFindSettings {hint?:string;collation?:string;batchSize?:number;maxTimeMS?:number}
 export type MongoScriptWriteMethod='updateOne'|'updateMany'|'replaceOne'|'deleteOne'|'deleteMany'|'findOneAndUpdate'|'findOneAndReplace'|'findOneAndDelete'
@@ -203,6 +204,7 @@ export type MongoOperation =
   | ({ action: 'mongo.aggregate'; pipeline: string; limit?: number } & Entity)
   | ({action:'mongo.profile';field:string;filter?:string} & Entity)
   | ({ action: 'mongo.insert'; documents: string[] } & Entity & Confirmed)
+  | ({action:'mongo.maskedAppend';sourceDatabase:string;documents:string[]} & Entity & Confirmed)
   | ({ action: 'mongo.replace'; original: string; document: string } & Entity & Confirmed)
   | ({action:'mongo.replaceBatch';edits:MongoGridEdit[]} & Entity & Confirmed)
   | ({ action: 'mongo.delete'; original: string } & Entity & Confirmed)
@@ -358,6 +360,9 @@ export interface DbExAPI {
   readClipboardText(): Promise<string>
   cancel(sessionId: string): Promise<void>
   setWriteAccess(sessionId: string, enabled: boolean): Promise<SessionInfo>
+  listDataToolProfiles(id:string,database:string,entity:string,tool:import('./data-tool-profile').DataTool):Promise<import('./data-tool-profile').DataToolProfile[]>
+  saveDataToolProfile(id:string,database:string,entity:string,tool:import('./data-tool-profile').DataTool,draft:import('./data-tool-profile').DataToolDraft,profileId?:string):Promise<import('./data-tool-profile').DataToolProfile>
+  deleteDataToolProfile(id:string,database:string,entity:string,tool:import('./data-tool-profile').DataTool,profileId:string):Promise<void>
   listBrowseProfiles(id:string,database:string,entity:string):Promise<import('./browse-profile').BrowseProfile[]>
   saveBrowseProfile(id:string,database:string,entity:string,draft:import('./browse-profile').BrowseProfileDraft,profileId?:string):Promise<import('./browse-profile').BrowseProfile>
   deleteBrowseProfile(id:string,database:string,entity:string,profileId:string):Promise<void>

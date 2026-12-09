@@ -71,6 +71,13 @@
 - MongoDB server profiling covers the current filter or whole collection,
   including missing/null counts, BSON type distribution, scalar frequencies
   and numeric statistics with explicit exclusions.
+- Reusable generation/masking profiles use encrypted, per-object local
+  storage and revalidate current metadata. Foreign-key generators preserve
+  complete composite tuples with random, unique or cyclic assignment.
+- Masking can append reviewed output to an existing different database on
+  the same connection, with destination validation and native confirmation.
+  Source records, unselected fields, previews and hash keys are not saved
+  in rule profiles. No in-place masking or destructive replacement is added.
 - See [grid editing reference and scope](GRID_EDITING.md).
   SQLite and ClickHouse insertion interfaces are unchanged.
 - The macOS native output must pass CI and visual inspection before

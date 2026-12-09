@@ -165,3 +165,18 @@ test('structure returns trusted foreign-key metadata and driver trace excludes b
  assert(written.sqlTrace?.some(x=>x.sql.startsWith('INSERT INTO')&&x.parameterCount===2))
  assert(!JSON.stringify(written.sqlTrace).includes('private fixture value'))
 })
+
+test('masked append validates destination and writes only masked values using the atomic import path',async()=>{
+ const {operations,calls}=fixture()
+ const op={action:'mysql.maskedAppend' as const,sourceDatabase:'production',database:'test',entity:'users',rows:[{id:'1',name:'masked-1'}],confirmed:true as const}
+ await assert.rejects(operations.execute(op,read),/READ_ONLY/)
+ await assert.rejects(operations.execute({...op,database:'production'},write),/不同/)
+ assert.equal(calls.length,0)
+ const result=await operations.execute(op,write)
+ assert.equal(result.affectedRows,1)
+ const insert=calls.find(c=>c.sql.startsWith('INSERT'))!
+ assert.match(insert.sql,/INSERT INTO \x60test\x60\.\x60users\x60/)
+ assert.deepEqual(insert.values,['1','masked-1'])
+ assert.equal(calls.at(-1)?.sql,'COMMIT')
+ assert(!calls.some(c=>c.sql.includes('production')))
+})
