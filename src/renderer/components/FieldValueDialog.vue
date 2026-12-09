@@ -10,18 +10,20 @@ import SafeHtmlPreview from './SafeHtmlPreview.vue'
 import {sqlTemporalKind,validateSqlTemporal} from '../../shared/sql-temporal'
 import {sqlChoiceSpec,validateSqlChoice} from '../../shared/sql-choice'
 import {checkedBinary,binaryFromHex,binaryFromBytes,binaryHex,binaryImageUrl,type CellBinary} from '../../shared/cell-binary'
+import {parseSqlBinaryDraft} from '../../shared/sql-binary'
 import {leafType,parseTreeValue} from '../../shared/bson-tree-edit'
 type Mode='text'|'json'|'hex'|'temporal'|'tree'|'array'|'image'|'web'|'choice'
-const props=defineProps<{field:string;type:string;value:string;editable:boolean;exact:boolean;mongo:boolean;bsonType?:string;preferredMode?:Mode}>()
+const props=defineProps<{field:string;type:string;value:string;editable:boolean;exact:boolean;mongo:boolean;bsonType?:string;preferredMode?:Mode;sqlBinary?:boolean;nullable?:boolean}>()
 const emit=defineEmits<{stage:[value:string,format:'ejson'|'extended'];close:[]}>()
 const temporal=!props.mongo&&!!sqlTemporalKind(props.type)
 const choice=props.mongo?undefined:sqlChoiceSpec(props.type)
 const value=ref(props.value),error=ref(''),fileInput=ref<HTMLInputElement>(),loadingFile=ref(false)
 const isEjson=computed(()=>props.mongo&&props.type==='EJSON')
 const parsed=computed(()=>{try{return JSON.parse(value.value)}catch{return undefined}})
+const binaryNull=computed(()=>props.sqlBinary&&parsed.value===null)
 const nestedType=computed(()=>isEjson.value&&parsed.value!==undefined?(!props.editable&&props.bsonType?props.bsonType:leafType(parsed.value)):'')
 const binary=computed<CellBinary|undefined>(()=>{try{
- const b=props.mongo&&nestedType.value==='Binary'&&(props.editable||props.bsonType==='Binary')?parsed.value?.$binary:!props.mongo?{base64:parsed.value?.$dbexBinary,subType:'00'}:undefined
+ const b=props.mongo&&nestedType.value==='Binary'&&(props.editable||props.bsonType==='Binary')?parsed.value?.$binary:!props.mongo?{base64:binaryNull.value?'':parsed.value?.$dbexBinary,subType:'00'}:undefined
  return b&&typeof b.base64==='string'?checkedBinary(b.base64,b.subType):undefined
 }catch{return undefined}})
 const imageUrl=computed(()=>binary.value?binaryImageUrl(binary.value):'')
@@ -35,16 +37,16 @@ const enumSelected=computed(()=>choice?.kind==='enum'&&choice.options.includes(v
 const mode=ref<Mode>(choice?'choice':temporal?'temporal':binary.value?'hex':props.preferredMode==='tree'&&nestedType.value==='Document'?'tree':props.preferredMode==='array'&&nestedType.value==='Array'?'array':isEjson.value||/^JSON\b/i.test(props.type)?'json':'text')
 function setChoice(index:string){const i=Number(index);if(choice&&Number.isInteger(i)&&i>=0&&i<choice.options.length)value.value=choice.options[i]!}
 function toggleChoice(item:string,checked:boolean){if(!choice||!props.editable)return;const next=new Set(selection.value);if(checked)next.add(item);else next.delete(item);value.value=choice.options.filter(v=>next.has(v)).join(',')}
-function updateBinary(next:CellBinary){value.value=JSON.stringify({$binary:next},null,2);hexDraft.value=binaryHex(next);hexInitial.value=hexDraft.value}
+function updateBinary(next:CellBinary){value.value=JSON.stringify(props.mongo?{$binary:next}:{$dbexBinary:next.base64},null,2);hexDraft.value=binaryHex(next);hexInitial.value=hexDraft.value}
 function flushHex(){
- if(mode.value==='hex'&&props.mongo&&props.editable&&binary.value&&hexDraft.value!==hexInitial.value)updateBinary(binaryFromHex(hexDraft.value,binary.value.subType))
+ if(mode.value==='hex'&&(props.mongo||props.sqlBinary)&&props.editable&&binary.value&&hexDraft.value!==hexInitial.value)updateBinary(binaryFromHex(hexDraft.value,binary.value.subType))
 }
 function changeMode(next:Mode){try{flushHex();if(next==='hex'&&binary.value){hexDraft.value=binaryHex(binary.value);hexInitial.value=hexDraft.value}mode.value=next;error.value=''}catch(e){error.value=displayOperationError(e)}}
 async function copy(){try{await window.dbex.copyText(mode.value==='hex'?hexDraft.value:mode.value==='text'?textContent.value:value.value)}catch(e){error.value=displayOperationError(e)}}
 function format(){try{value.value=JSON.stringify(parseTreeValue(value.value),null,2);error.value=''}catch{error.value='格式无效，请检查 JSON / BSON / SQL 输入'}}
 async function importBinary(event:Event){
  const input=event.target as HTMLInputElement,file=input.files?.[0];input.value=''
- if(!file||!props.editable||!props.mongo||!binary.value||loadingFile.value)return
+ if(!file||!props.editable||(!props.mongo&&!props.sqlBinary)||!binary.value||loadingFile.value)return
  const subType=binary.value.subType
  loadingFile.value=true;error.value=''
  try{if(file.size>512*1024)throw Error('LIMIT_EXCEEDED: 二进制字段文件最多 512 KiB')
@@ -53,12 +55,14 @@ async function importBinary(event:Event){
   updateBinary(binaryFromBytes(new Uint8Array(data),subType));mode.value=imageUrl.value?'image':'hex'
  }catch(e){error.value=displayOperationError(e)}finally{loadingFile.value=false}
 }
-async function exportBinary(){try{flushHex();if(binary.value)await window.dbex.exportBinaryFile('field-value.bin',binary.value.base64)}catch(e){error.value=displayOperationError(e)}}
-function clearBinary(){try{if(props.editable&&props.mongo&&binary.value)updateBinary(checkedBinary('',binary.value.subType))}catch(e){error.value=displayOperationError(e)}}
+async function exportBinary(){try{flushHex();if(binary.value&&!binaryNull.value)await window.dbex.exportBinaryFile('field-value.bin',binary.value.base64)}catch(e){error.value=displayOperationError(e)}}
+function clearBinary(){try{if(props.editable&&(props.mongo||props.sqlBinary)&&binary.value)updateBinary(checkedBinary('',binary.value.subType))}catch(e){error.value=displayOperationError(e)}}
+function setBinaryNull(){if(props.sqlBinary&&props.nullable&&props.editable){value.value='null';hexDraft.value='';hexInitial.value='';error.value=''}}
 function stage(){
  try{
   if(!props.editable||loadingFile.value)return
   flushHex();let text=value.value
+  if(props.sqlBinary){const checked=parseSqlBinaryDraft(text,props.type);if(checked===null&&!props.nullable)throw Error('INVALID_INPUT: 无法安全修改二进制字段')}
   if(choice)text=validateSqlChoice(props.type,text)
   if(temporal)validateSqlTemporal(props.type,text)
   if(isEjson.value)text=JSON.stringify(parseTreeValue(text))
@@ -71,8 +75,8 @@ function stage(){
  <Teleport to="body"><div class="modal-backdrop" @keydown.esc.stop="emit('close')"><section class="dialog field-value-dialog" role="dialog" :aria-label="t('字段编辑器')">
  <header class="dialog-header"><div><h2>{{field}}</h2><span class="muted-text">{{bsonType||type}}</span></div><button class="icon-button" :aria-label="t('关闭')" @click="emit('close')">×</button></header>
  <div class="editor-toolbar field-modes">
-  <button class="btn secondary small" :class="{selected:mode==='text'}" @click="changeMode('text')">{{t('文本')}}</button>
-  <button class="btn secondary small" :class="{selected:mode==='json'}" @click="changeMode('json')">JSON / EJSON</button>
+  <button v-if="!sqlBinary" class="btn secondary small" :class="{selected:mode==='text'}" @click="changeMode('text')">{{t('文本')}}</button>
+  <button v-if="!sqlBinary" class="btn secondary small" :class="{selected:mode==='json'}" @click="changeMode('json')">JSON / EJSON</button>
   <button v-if="choice" class="btn secondary small" :class="{selected:mode==='choice'}" @click="changeMode('choice')">{{choice.kind.toUpperCase()}}</button>
   <button v-if="temporal" class="btn secondary small" :class="{selected:mode==='temporal'}" @click="changeMode('temporal')">{{t('日期时间')}}</button>
   <button v-if="nestedType==='Document'||nestedType==='Array'" class="btn secondary small" :class="{selected:mode==='tree'}" @click="changeMode('tree')">{{t('文档树')}}</button>
@@ -81,7 +85,7 @@ function stage(){
   <button v-if="binary" class="btn secondary small" :class="{selected:mode==='image'}" @click="changeMode('image')">{{t('图片预览')}}</button>
   <button v-if="isText" class="btn secondary small" :class="{selected:mode==='web'}" @click="changeMode('web')">{{t('网页预览')}}</button>
   <button v-if="mode==='json'&&editable" class="btn secondary small" @click="format">{{t('美化语句')}}</button><span class="toolbar-spacer"/>
-  <template v-if="binary"><input ref="fileInput" class="binary-file-input" type="file" :aria-label="t('导入二进制文件')" @change="importBinary"/><button v-if="mongo&&editable" class="btn secondary small" :disabled="loadingFile" @click="fileInput?.click()">{{t('导入二进制文件')}}</button><button class="btn secondary small" :disabled="loadingFile" @click="exportBinary">{{t('保存数据为')}}…</button><button v-if="mongo&&editable&&!['03','04','05'].includes(binary.subType)" class="btn secondary small" @click="clearBinary">{{t('清空二进制数据')}}</button></template>
+  <template v-if="binary"><input ref="fileInput" class="binary-file-input" type="file" :aria-label="t('导入二进制文件')" @change="importBinary"/><button v-if="(mongo||sqlBinary)&&editable" class="btn secondary small" :disabled="loadingFile" @click="fileInput?.click()">{{t('导入二进制文件')}}</button><button class="btn secondary small" :disabled="loadingFile||binaryNull" @click="exportBinary">{{t('保存数据为')}}…</button><button v-if="(mongo||sqlBinary)&&editable&&!['03','04','05'].includes(binary.subType)" class="btn secondary small" @click="clearBinary">{{t('清空二进制数据')}}</button><button v-if="sqlBinary&&nullable&&editable" class="btn secondary small" @click="setBinaryNull">{{t('设为 NULL')}}</button><span v-if="binaryNull" class="muted-text">NULL</span></template>
   <button class="btn secondary small" @click="copy">{{t('复制')}}</button>
  </div>
  <p v-if="!exact" class="inline-message error">{{t('当前仅有预览值；不能据此覆盖完整字段。')}}</p>
@@ -96,7 +100,7 @@ function stage(){
   <BsonArrayEditor v-else-if="mode==='array'" v-model="value" :readonly="!editable"/>
   <SafeHtmlPreview v-else-if="mode==='web'" :html="textContent"/>
   <div v-else-if="mode==='image'" class="image-cell-view"><img v-if="imageUrl" :src="imageUrl" :alt="t('图片预览')"/><span v-else class="muted-text">{{t('当前二进制内容不是支持的图片格式')}}</span></div>
-  <div v-else class="field-value-code"><SqlTemporalEditor v-if="mode==='temporal'" v-model="value" :type="type" :readonly="!editable"/><CodeEditor v-else-if="mode==='text'" v-model="textContent" language="plaintext" :readonly="!editable"/><CodeEditor v-else-if="mode==='json'" v-model="value" language="json" :readonly="!editable"/><textarea v-else v-model="hexDraft" :aria-label="t('十六进制')" spellcheck="false" :readonly="!editable||!mongo"/></div>
+  <div v-else class="field-value-code"><SqlTemporalEditor v-if="mode==='temporal'" v-model="value" :type="type" :readonly="!editable"/><CodeEditor v-else-if="mode==='text'" v-model="textContent" language="plaintext" :readonly="!editable"/><CodeEditor v-else-if="mode==='json'" v-model="value" language="json" :readonly="!editable"/><textarea v-else v-model="hexDraft" :aria-label="t('十六进制')" spellcheck="false" :readonly="!editable||(!mongo&&!sqlBinary)"/></div>
   <img v-if="imageUrl&&mode==='hex'" :src="imageUrl" class="field-image-preview" :alt="t('图片预览')"/>
  </div>
  <footer class="dialog-footer"><button class="btn secondary" @click="emit('close')">{{t('关闭')}}</button><button v-if="editable" class="btn primary" :disabled="loadingFile" @click="stage">{{t('暂存修改')}}</button></footer>

@@ -136,6 +136,8 @@ export interface OperationResult extends DataPreview {
   rawRows?: SqlRow[]
   /** Complete bounded binary cell previews; never editable SQL originals. */
   binaryCells?:Record<string,string>[]
+  /** Complete nonbinary originals for table browse; binary bytes remain in binaryCells. */
+  binaryRowOriginals?:(SqlRow|null)[]
   documents?: string[]
   /** Per-document metadata aligned with rows and canonical Extended JSON. */
   bsonTypes?: BsonTypeBranch[]
@@ -154,6 +156,7 @@ export interface OperationResult extends DataPreview {
   foreignKeys?:import('./foreign-key').ForeignKeyReference[]
   sqlTrace?:import('./grid-history').SqlTraceEntry[]
   sqlTraceTruncated?:boolean
+  serverProfile?:import('./server-profile').ServerColumnProfile
   objectCapabilities?: import('./relational-capabilities').RelationalObjectCapabilities
 }
 interface Confirmed { confirmed?: boolean }
@@ -175,6 +178,9 @@ export type MysqlOperation =
   | ({ action: 'mysql.dropDatabase'; database: string } & Confirmed)
   | ({ action: 'mysql.browse'; filter: BrowseFilter; countOnly?: boolean; limit?: number; offset?: number } & Entity)
   | ({ action: 'mysql.insert'; values: SqlRow } & Entity & Confirmed)
+  | ({action:'mysql.binaryInsert';values:SqlRow;binaryValues:import('./sql-binary').SqlBinaryValues} & Entity & Confirmed)
+  | ({action:'mysql.binaryUpdate';edit:import('./sql-binary').SqlBinaryEdit} & Entity & Confirmed)
+  | ({action:'mysql.profile';field:string;filter:BrowseFilter} & Entity)
   | ({ action: 'mysql.update'; key: SqlRow; original: SqlRow; changes: SqlRow } & Entity & Confirmed)
   | ({action:'mysql.updateBatch';edits:SqlGridEdit[];queryResult?:true} & Entity & Confirmed)
   | ({ action: 'mysql.delete'; key: SqlRow; original: SqlRow } & Entity & Confirmed)

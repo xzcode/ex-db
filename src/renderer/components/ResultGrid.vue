@@ -4,6 +4,8 @@ import Papa from 'papaparse'
 import GridColumnSettings from './GridColumnSettings.vue'
 import {normalizeGridLayout,visibleGridColumns,gridRange,tsvCell,moveGridColumn,type GridLayout,type GridPoint} from '../../shared/grid-layout'
 import type {GridMenuAction,GridMenuCan,GridMenuRequest} from '../../shared/cell-menu'
+import {sqlBinarySpec} from '../../shared/sql-binary'
+import {checkedBinary,binaryImageUrl} from '../../shared/cell-binary'
 import {sqlChoiceSpec} from '../../shared/sql-choice'
 import {sqlTemporalKind} from '../../shared/sql-temporal'
 import {mongoGridTypes,type MongoGridType} from '../../shared/mongo-grid-draft'
@@ -57,6 +59,8 @@ const props = withDefaults(defineProps<{
   canInlineEdit?:(row:number,field:string)=>boolean
   specialCell?:(row:number,field:string)=>boolean
   foreignFields?:string[]
+  binaryCells?:Record<string,string>[]
+  binaryDraft?:{row:number;field:string;value:string|null}
   canEditColumn?:(field:string)=>boolean
   insertFields?:InsertField[]
   insertBusy?:boolean
@@ -66,7 +70,7 @@ const props = withDefaults(defineProps<{
 }>(), { selected: -1, selectable: false, checked: () => [], offset: 0, showColors:true })
 const emit = defineEmits<{ specialCellView:[row:number,field:string];insertEditor:[field:string];cellMenuAction:[request:GridMenuRequest];insertValue:[field:string,text:string];insertMode:[field:string,mode:InsertMode];insertType:[field:string,type:MongoGridType];insertSave:[];insertCancel:[];cellView:[row:number,field:string];stageCells:[drafts:CellDraft[]];exportRows:[indices:number[]];layoutChange:[layout:GridLayout];inlineBegin:[row:number,field:string];inlineInput:[text:string];inlineFinish:[cancel:boolean];columnSelected:[field:string];columnEdit:[field:string]; columnAction:[action:ColumnAction,field:string]; select: [index: number]; open: [index: number]; check: [index: number]; checkAll: []; documentEdit: [index: number]; documentView: [index: number]; documentAction: [action: 'add' | 'copy-value' | 'copy-document' | 'duplicate' | 'delete' | 'null' | 'empty' | 'filter', index: number, field?: string] }>()
 const mongo = computed(() => props.bsonTypes !== undefined)
-const rowHeight = computed(() => Math.max(layout.value.rowHeight??gridRowHeight(preferences.value,mongo.value),preferences.value.records.fontSize+10))
+const rowHeight = computed(() => Math.max(layout.value.rowHeight??gridRowHeight(preferences.value,mongo.value),preferences.value.records.fontSize+10,layout.value.showImages?76:0))
 const headerHeight = computed(() => Math.max(mongo.value?28:34,preferences.value.records.fontSize+12)+(layout.value.showTypes?16:0)+(layout.value.showComments?16:0))
 const gridStyle=computed(()=>({'--record-height':rowHeight.value+'px','--record-header-height':headerHeight.value+'px','--record-font-size':preferences.value.records.fontSize+'px','--record-font':preferences.value.records.fontFamily==='default'?(mongo.value?'inherit':'"SFMono-Regular", Consolas, monospace'):'"'+preferences.value.records.fontFamily+'", sans-serif',...((mongo.value||props.resizeAll||props.workspaceTools)?{width:tableWidth.value+'px'}:{})}))
 const OVERSCAN = 6
@@ -247,13 +251,27 @@ watch(() => props.rows,()=>{closeRowMenu();closeColumnMenu();anchor.value=undefi
 watch(() => props.documentMenu, closeRowMenu)
 watch(()=>props.cellMenu,closeRowMenu)
 const parsed = computed(() => props.documents?.map(parseBsonDocument) || [])
+function cellImage(row:number,field:string):string{
+ if(!layout.value.showImages)return ''
+ try{
+  const edited=props.binaryDraft?.row===row&&props.binaryDraft.field===field?props.binaryDraft:undefined
+  if(edited)return edited.value===null?'':binaryImageUrl(checkedBinary(edited.value,'00'))
+  const binary=props.binaryCells?.[row]?.[field]
+  if(typeof binary==='string')return binaryImageUrl(checkedBinary(binary,'00'))
+  if(mongo.value&&gridBsonType(props.rows[row]||{},props.bsonTypes?.[row],field)==='Binary'){
+   const value=(parsed.value[row] as any)?.[field]?.$binary
+   if(value)return binaryImageUrl(checkedBinary(value.base64,value.subType))
+  }
+ }catch{}
+ return ''
+}
 const layoutKey=computed(()=>props.layoutScope?'dbex.grid-layout.v1:'+props.layoutScope:'')
 function readLayout(){try{return normalizeGridLayout(layoutKey.value?JSON.parse(localStorage.getItem(layoutKey.value)||'null'):null,props.columns)}catch{return normalizeGridLayout(null,props.columns)}}
 const layout=ref<GridLayout>(readLayout()),settingsOpen=ref(false)
 const widths=computed(()=>layout.value.widths)
 const insertFieldMap=computed(()=>new Map(props.insertFields?.map(f=>[f.name,f])))
 function insertField(name:string){return insertFieldMap.value.get(name)}
-function hasInsertEditor(name:string){const f=insertField(name);return !!f&&!f.generated&&(props.foreignFields?.includes(name)||!!sqlChoiceSpec(f.type)||!!sqlTemporalKind(f.type)||/^JSON\b/i.test(f.type)||['Array','Document','Binary','EJSON'].includes(f.bsonType||''))}
+function hasInsertEditor(name:string){const f=insertField(name);return !!f&&!f.generated&&(!!sqlBinarySpec(f.type)||props.foreignFields?.includes(name)||!!sqlChoiceSpec(f.type)||!!sqlTemporalKind(f.type)||/^JSON\b/i.test(f.type)||['Array','Document','Binary','EJSON'].includes(f.bsonType||''))}
 function insertKey(event:KeyboardEvent,field:string){
  if(event.key==='Escape'){event.preventDefault();event.stopPropagation();emit('insertCancel');return}
  if(event.key==='Enter'){event.preventDefault();event.stopPropagation();emit('insertSave');return}
@@ -302,7 +320,7 @@ function focusCell(row:number,column:number,extend=false,move=false){
  }
 }
 function selectCell(e:MouseEvent,row:number,column:number){if(!props.workspaceTools)return;e.stopPropagation();focusCell(row,column,e.shiftKey);if(!(e.target instanceof HTMLInputElement))scrollHost.value?.focus({preventScroll:true})}
-function fullText(row:number,field:string){return draftText(row,field)??props.exactCell?.(row,field)??cellText(props.rows[row]!,row,field)}
+function fullText(row:number,field:string){return (props.binaryDraft?.row===row&&props.binaryDraft.field===field?props.exactCell?.(row,field):draftText(row,field))??props.exactCell?.(row,field)??cellText(props.rows[row]!,row,field)}
 function clipboardText(){
  const r=range.value;if(!r)return ''
  const lines:string[]=[]
@@ -546,6 +564,7 @@ function display(value: unknown): string {
 <template>
   <div v-if="workspaceTools" class="grid-tools">
     <button class="btn secondary small" :disabled="!focus" @click="focus&&emit('cellView',focus.row,displayedColumns[focus.column]!)">{{t('字段编辑器')}}</button><button class="btn secondary small" @click="settingsOpen=true">{{t('列管理')}}</button><button class="btn secondary small" @click="showFind?showFind=false:openFind()">{{t('查找替换')}}</button><button class="btn secondary small" :disabled="!rangeCount" @click="copyRange()">{{t('复制选区')}}</button><button v-if="exportSelection" class="btn secondary small" :disabled="!selectionRows.length" @click="emit('exportRows',selectionRows)">{{t('导出所选记录')}}</button><button v-if="editableCellText" class="btn secondary small" :disabled="rangeCount<2||!!insertFields" @click="openFill()">{{t('填充选区')}}</button><span class="muted-text">{{rangeCount?rangeCount+' '+t('个单元格'):''}}</span>
+    <button v-if="binaryCells||mongo" class="btn secondary small" :class="{selected:layout.showImages}" @click="saveLayout({...layout,showImages:!layout.showImages})">{{t('图片缩略图')}}</button>
     <div class="grid-record-nav" v-if="rows.length&&!insertFields">
       <button class="btn secondary small" :aria-label="t('首条记录')" :disabled="selected===0" @click="goRecord(0)">|‹</button>
       <button class="btn secondary small" :aria-label="t('上一条记录')" :disabled="selected<=0" @click="goRecord(selected-1)">‹</button>
@@ -582,7 +601,7 @@ function display(value: unknown): string {
             :style="{...pinStyle(column),...(gridColor(item.row, item.index, column, columns.indexOf(column)) ? { '--bson-color': gridColor(item.row, item.index, column, columns.indexOf(column)) } : {})}"
             :title="(gridLabel(item.row, item.index, column, columns.indexOf(column)) ? gridLabel(item.row, item.index, column, columns.indexOf(column)) + ': ' : '') + cellText(item.row, item.index, column)">
             <input v-if="isInline(item.index,column)" class="inline-grid-input" :value="inlineCell?.text" :aria-label="t('编辑')+' '+column" spellcheck="false" @input="emit('inlineInput',($event.target as HTMLInputElement).value)" @click.stop @dblclick.stop @keydown.tab="finishAndAdvance($event,item.index,column)" @keydown.enter.prevent.stop="emit('inlineFinish',false)" @keydown.esc.prevent.stop="emit('inlineFinish',true)" @blur="emit('inlineFinish',false)" />
-            <template v-else><span v-if="showTypeLabels && gridType(item.row, item.index, column, columns.indexOf(column))" class="bson-type-label">{{ gridLabel(item.row, item.index, column, columns.indexOf(column)) }}</span><span class="grid-value">{{ draftText(item.index,column) ?? cellText(item.row, item.index, column) }}</span></template>
+            <template v-else><span v-if="showTypeLabels && gridType(item.row, item.index, column, columns.indexOf(column))" class="bson-type-label">{{ gridLabel(item.row, item.index, column, columns.indexOf(column)) }}</span><img v-if="cellImage(item.index,column)" :src="cellImage(item.index,column)" class="grid-image-thumb" :alt="t('图片预览')" loading="lazy"/><span v-else class="grid-value">{{ draftText(item.index,column) ?? cellText(item.row, item.index, column) }}</span></template>
           </td>
         </tr>
         <tr v-if="bottomSpace" class="virtual-spacer" aria-hidden="true"><td :colspan="columnCount" :style="{ height: bottomSpace + 'px' }"></td></tr>
@@ -590,7 +609,7 @@ function display(value: unknown): string {
           <td v-if="selectable" class="number-cell"></td><td class="number-cell" :title="t('待保存修改')">*</td>
           <td v-for="column in displayedColumns" :key="column" :data-grid-field="column" :style="pinStyle(column)">
             <div v-if="insertField(column)" class="sql-insert-cell">
-              <input class="sql-insert-input" :data-insert-field="column" :data-required="insertField(column)!.required" :data-auto="insertField(column)!.automatic" :aria-label="t('新增')+' '+column" :title="column+' · '+insertField(column)!.type" :disabled="insertBusy||insertField(column)!.generated" :value="insertField(column)!.mode==='value'?insertField(column)!.text:''" :placeholder="insertField(column)!.generated?'GENERATED':insertField(column)!.mode==='null'?'NULL':insertField(column)!.automatic?'AUTO':insertField(column)!.required?'':insertField(column)!.defaultValue??(mongoInsert?'MISSING':'DEFAULT')" :class="{'insert-required':insertField(column)!.required&&insertField(column)!.mode==='default'}" spellcheck="false" @input="emit('insertValue',column,($event.target as HTMLInputElement).value)" @keydown="insertKey($event,column)"/>
+              <input class="sql-insert-input" :data-insert-field="column" :data-required="insertField(column)!.required" :data-auto="insertField(column)!.automatic" :aria-label="t('新增')+' '+column" :title="column+' · '+insertField(column)!.type" :disabled="insertBusy||insertField(column)!.generated" :readonly="!!sqlBinarySpec(insertField(column)!.type)" :value="insertField(column)!.mode==='value'?(sqlBinarySpec(insertField(column)!.type)?t('二进制数据'):insertField(column)!.text):''" :placeholder="insertField(column)!.generated?'GENERATED':insertField(column)!.mode==='null'?'NULL':insertField(column)!.automatic?'AUTO':insertField(column)!.required?'':insertField(column)!.defaultValue??(mongoInsert?'MISSING':'DEFAULT')" :class="{'insert-required':insertField(column)!.required&&insertField(column)!.mode==='default'}" spellcheck="false" @input="emit('insertValue',column,($event.target as HTMLInputElement).value)" @keydown="insertKey($event,column)"/>
               <button v-if="hasInsertEditor(column)" class="insert-special-button" type="button" :aria-label="t('编辑')+' '+column" :title="t('字段编辑器')" :disabled="insertBusy" @click="emit('insertEditor',column)">…</button><select v-if="mongoInsert" class="mongo-insert-type" :aria-label="column+' · '+t('值类型')" :title="t('值类型')" :disabled="insertBusy" :value="insertField(column)!.bsonType" @change="emit('insertType',column,($event.target as HTMLSelectElement).value as MongoGridType)"><option v-for="type in mongoGridTypes" :key="type" :value="type">{{type}}</option></select><select v-if="!insertField(column)!.generated" class="sql-insert-mode" :aria-label="column+' · '+t('默认值')" :title="t('默认值')+' / NULL / '+t('字段值')" :disabled="insertBusy" :value="insertField(column)!.mode" @change="emit('insertMode',column,($event.target as HTMLSelectElement).value as InsertMode)" @keydown.esc.stop.prevent="emit('insertCancel')"><option value="default">{{mongoInsert?'MISSING':'DEFAULT'}}</option><option value="value">{{t('字段值')}}</option><option value="null" :disabled="!insertField(column)!.nullable">NULL</option></select>
             </div>
           </td>
@@ -717,7 +736,7 @@ function display(value: unknown): string {
 .grid-cell-menu{width:264px;z-index:85}.grid-cell-submenu{width:212px;z-index:86}.grid-cell-menu .submenu-trigger{display:flex;align-items:center;justify-content:space-between}.grid-cell-submenu .context-action{padding:5px 9px}.grid-cell-menu .context-action:disabled{opacity:.45}.sql-insert-row td{background:var(--selected)!important;padding:0 2px;overflow:visible}
 .sql-insert-row .number-cell{font-weight:700;color:var(--accent)}
 .sql-insert-cell{display:flex;align-items:center;min-width:0;gap:2px;height:var(--record-height)}
-.insert-special-button{width:24px;min-width:24px;padding:0;height:calc(var(--record-height) - 5px)}.sql-insert-input{width:0;flex:1;min-width:0;height:calc(var(--record-height) - 5px);padding:2px 4px;border:1px solid transparent;background:var(--panel);color:var(--text);font:inherit}
+.grid-image-thumb{display:block;max-width:100%;height:64px;object-fit:contain;margin:auto;pointer-events:none}.insert-special-button{width:24px;min-width:24px;padding:0;height:calc(var(--record-height) - 5px)}.sql-insert-input{width:0;flex:1;min-width:0;height:calc(var(--record-height) - 5px);padding:2px 4px;border:1px solid transparent;background:var(--panel);color:var(--text);font:inherit}
 .sql-insert-input:focus{outline:1px solid var(--accent);border-color:var(--accent)}
 .sql-insert-input.insert-required{border-bottom-color:var(--accent)}
 .mongo-insert-type{flex:0 0 80px;width:80px;min-width:0;height:calc(var(--record-height) - 5px);font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--border-soft)}

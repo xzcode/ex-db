@@ -178,6 +178,24 @@ async function installBridge(page: Page) {
 
         if(op.action==='mongo.createDatabase'||op.action==='mysql.createDatabase'){additionalDbs[id]=[...(additionalDbs[id]||[]),op.database];return {columns:[],rows:[],message:'数据库已创建'}}
         if(op.action==='mongo.dropDatabase'||op.action==='mysql.dropDatabase'){additionalDbs[id]=(additionalDbs[id]||[]).filter(name=>name!==op.database);return {columns:[],rows:[],message:'数据库已删除'}}
+        if(op.action==='mysql.structure'&&(window as any).__dbexSqlBinaryFixture)return {...grid([{name:'id',type:'BIGINT',nullable:'false',key:'PRI',extra:'auto_increment',hasDefault:'false'},{name:'name',type:'VARCHAR(100)',nullable:'false',key:'',extra:'',hasDefault:'false'},{name:'payload',type:'BLOB',nullable:'true',key:'',extra:'',hasDefault:'false'}]),primaryKeys:['id'],objectCapabilities:{insert:true,update:true,delete:true,import:true,transactional:true}}
+        if(op.action==='mysql.browse'&&!op.countOnly&&(window as any).__dbexSqlBinaryFixture){
+         const stored=(window as any).__dbexSqlBinaryRows||((window as any).__dbexSqlBinaryRows=[{id:'1',name:'Ada',payload:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6ioAAAAASUVORK5CYII='},{id:'2',name:'Null',payload:null}])
+         return {columns:['id','name','payload'],rows:stored.map((r:any)=>({id:r.id,name:r.name,payload:r.payload===null?'NULL':'base64:'+r.payload})),columnTypes:['BIGINT','VARCHAR','BLOB'],binaryCells:stored.map((r:any)=>r.payload===null?{}:{payload:r.payload}),binaryRowOriginals:stored.map((r:any)=>r.payload===null?{id:r.id,name:r.name,payload:null}:{id:r.id,name:r.name}),nullCells:stored.map((r:any)=>r.payload===null?[2]:[])}
+        }
+        if(op.action==='mysql.binaryUpdate'&&(window as any).__dbexSqlBinaryFixture){
+         if((window as any).__dbexSqlBinaryConflict)throw Error('EDIT_CONFLICT: fixture conflict')
+         const stored=(window as any).__dbexSqlBinaryRows
+         const row=stored.find((r:any)=>r.id===op.edit.key.id)
+         if(row)row.payload=op.edit.value
+         return {columns:[],rows:[],affectedRows:1,message:'操作已完成'}
+        }
+        if(op.action==='mysql.binaryInsert'&&(window as any).__dbexSqlBinaryFixture){
+         const stored=(window as any).__dbexSqlBinaryRows
+         stored.push({id:String(stored.length+1),...op.values,...op.binaryValues})
+         return {columns:[],rows:[],affectedRows:1,message:'操作已完成'}
+        }
+        if(op.action==='mysql.profile'&&(window as any).__dbexSqlBinaryFixture)return {columns:[],rows:[],serverProfile:{field:op.field,type:'BIGINT',rows:'1000000',nonNull:'999999',nulls:'1',distinct:'2',unique:'1',min:'1',max:'9007199254740993',average:'4503599627370497.0',stddev:'12.5',frequencies:[{label:'1',count:'999998'},{label:'9007199254740993',count:'1'}],other:'0'}}
         if(op.action==='mysql.structure'&&(window as any).__dbexForeignFixture){
          const parent=op.entity==='owners',fields=parent?[{name:'tenant',type:'BIGINT',key:'PRI'},{name:'code',type:'BIGINT',key:'PRI'},{name:'label',type:'VARCHAR(100)',key:''}]:[{name:'id',type:'BIGINT',key:'PRI',extra:'auto_increment',nullable:'false'},{name:'name',type:'VARCHAR(100)',key:'',nullable:'false'},{name:'tenant_id',type:'BIGINT',key:'',nullable:'false'},{name:'owner_id',type:'BIGINT',key:'',nullable:'false'}]
          return {...grid(fields),primaryKeys:parent?['tenant','code']:['id'],foreignKeys:parent?[]:[{name:'fk_owner',database:'app',entity:'owners',columns:['tenant_id','owner_id'],parentColumns:['tenant','code']}],objectCapabilities:{insert:true,update:true,delete:true,import:true,transactional:true}}
@@ -3622,4 +3640,75 @@ test('Navicat profiling distinguishes missing BSON values and editor history dis
  await expect(profile.locator('.profile-stats > div').filter({has:page.locator('small').getByText('NULL',{exact:true})})).toContainText('1')
  await expect(profile.locator('.profile-frequency tbody')).toContainText('String')
  await expect(profile).toContainText('仅分析当前已加载记录')
+})
+
+test('Navicat SQL binary cell uses exact original bytes, stages upload and keeps NULL distinct',async({page})=>{
+ await page.evaluate(()=>{(window as any).__dbexSqlBinaryFixture=true})
+ await connect(page,'MySQL Local');await openUsers(page)
+ const w=page.locator('.workbench:visible'),cell=(row:number)=>w.locator('tr[data-row-index="'+row+'"] [data-grid-field="payload"]')
+ const field=page.getByRole('dialog',{name:'字段编辑器',exact:true})
+ await expect(cell(0)).toContainText('base64:')
+ await w.getByRole('button',{name:'图片缩略图',exact:true}).click()
+ await expect(cell(0).locator('img.grid-image-thumb')).toHaveAttribute('src',/^data:image\/png;base64,/)
+ await expect(cell(1).locator('img')).toHaveCount(0)
+ await cell(0).dblclick()
+ await expect(field.getByRole('button',{name:'暂存修改',exact:true})).toHaveCount(0)
+ await field.locator('.dialog-footer').getByRole('button',{name:'关闭',exact:true}).click()
+ await w.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await cell(0).dblclick()
+ await field.locator('input[type=file]').setInputFiles({name:'raw.bin',mimeType:'application/octet-stream',buffer:Buffer.from([0,128,255])})
+ await expect(field.getByRole('textbox',{name:'十六进制',exact:true})).toHaveValue('00 80 ff')
+ await field.locator('.dialog-footer').getByRole('button',{name:'暂存修改',exact:true}).click()
+ await expect(field).toHaveCount(0)
+ expect(await page.evaluate(()=> (window as any).__dbexCalls.some((c:any)=>c.action==='mysql.binaryUpdate'))).toBe(false)
+ await expect(cell(0)).toContainText('AID/')
+ await w.getByRole('button',{name:'保存表格修改',exact:true}).click()
+ const first=await page.evaluate(()=> (window as any).__dbexCalls.find((c:any)=>c.action==='mysql.binaryUpdate'))
+ expect(first.edit.key).toEqual({id:'1'})
+ expect(first.edit.original.scalar).toEqual({id:'1',name:'Ada'})
+ expect(first.edit.original.binary.payload).toMatch(/^iVBORw0KGgo/)
+ expect(first.edit.value).toBe('AID/')
+ await expect(w.getByRole('button',{name:'保存表格修改',exact:true})).toBeDisabled()
+ await cell(0).dblclick()
+ await field.getByRole('button',{name:'设为 NULL',exact:true}).click()
+ await field.locator('.dialog-footer').getByRole('button',{name:'暂存修改',exact:true}).click()
+ await w.getByRole('button',{name:'保存表格修改',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mysql.binaryUpdate').at(-1)?.edit.value)).toBe(null)
+ await expect(cell(0)).toContainText('NULL')
+ await cell(1).dblclick()
+ await field.getByRole('button',{name:'清空二进制数据',exact:true}).click()
+ await field.locator('.dialog-footer').getByRole('button',{name:'暂存修改',exact:true}).click()
+ await w.getByRole('button',{name:'保存表格修改',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mysql.binaryUpdate').at(-1)?.edit.value)).toBe('')
+ await expect(w.getByRole('button',{name:'保存表格修改',exact:true})).toBeDisabled()
+ await w.getByRole('button',{name:'新增',exact:true}).click()
+ await w.locator('.sql-insert-row').getByLabel('新增 name',{exact:true}).fill('New')
+ await w.locator('.sql-insert-row').getByRole('button',{name:'编辑 payload',exact:true}).click()
+ await field.locator('input[type=file]').setInputFiles({name:'raw.bin',mimeType:'application/octet-stream',buffer:Buffer.from([0,255,1])})
+ await expect(field.getByRole('textbox',{name:'十六进制',exact:true})).toHaveValue('00 ff 01')
+ await field.locator('.dialog-footer').getByRole('button',{name:'暂存修改',exact:true}).click()
+ await w.getByRole('button',{name:'保存表格修改',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.find((c:any)=>c.action==='mysql.binaryInsert'))).toMatchObject({values:{name:'New'},binaryValues:{payload:'AP8B'}})
+})
+test('Navicat server profiling explicitly switches between loaded, filtered and entire table without replacing grid',async({page})=>{
+ await page.evaluate(()=>{(window as any).__dbexSqlBinaryFixture=true})
+ await connect(page,'MySQL Local');await openUsers(page)
+ const w=page.locator('.workbench:visible')
+ await w.getByRole('button',{name:'数据分析',exact:true}).click()
+ const profile=page.getByRole('dialog',{name:'数据分析',exact:true})
+ await profile.getByLabel('分析字段',{exact:true}).selectOption('id')
+ await expect(profile.locator('.profile-stats')).toContainText('记录数')
+ await profile.getByLabel('分析范围',{exact:true}).selectOption('all')
+ expect(await page.evaluate(()=> (window as any).__dbexCalls.some((c:any)=>c.action==='mysql.profile'))).toBe(false)
+ await profile.getByRole('button',{name:'开始分析',exact:true}).click()
+ await expect(profile.locator('.profile-stats')).toContainText('1000000')
+ await expect(profile.locator('.profile-stats')).toContainText('9007199254740993')
+ await expect(profile.locator('.profile-stats')).toContainText('4503599627370497.0')
+ await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.find((c:any)=>c.action==='mysql.profile')?.filter)).toEqual({join:'and',groups:[],sort:[]})
+ await profile.getByLabel('分析字段',{exact:true}).selectOption('payload')
+ await expect(profile.getByRole('button',{name:'开始分析',exact:true})).toBeDisabled()
+ await profile.getByLabel('分析范围',{exact:true}).selectOption('page')
+ await expect(profile.locator('.profile-stats')).toBeVisible()
+ await profile.locator('.dialog-footer').getByRole('button',{name:'关闭',exact:true}).click()
+ await expect(w.locator('tr[data-row-index]')).toHaveCount(2)
 })

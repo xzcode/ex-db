@@ -94,8 +94,8 @@ and [RDBMS Data Editor: specialized cell editors](https://www.navicat.com/en/pro
 - MongoDB binary fields support hex editing, local file selection, raw-byte
   export and raster image preview; uploads are limited to 512 KiB and the
   binary subtype is preserved. UUID/MD5 lengths are checked. SQL binary
-  fields remain exact read-only previews/export until SQL binary originals
-  can participate in optimistic concurrency checks.
+  query results remain exact read-only previews/export. Table browsing now
+  uses a separate binary editing path described below.
 - HTML preview renders a static, allowlisted fragment. Scripts, active
   elements, navigation and external resources are blocked; existing CSP
   is unchanged. This is not a general web browser or a remote HTML loader.
@@ -132,8 +132,42 @@ References: [Navicat 18 RDBMS Data Editor](https://www.navicat.com/manual/online
   their status/error. History is in memory only and can be searched,
   filtered, copied or cleared; it is not a durable audit log.
 
-Still pending: full-table server-side profiling, full SQL BLOB writes,
-embedded image thumbnails in the main grid, data generation and masking.
+## SQL binary cell editing, image thumbnails and server profiling
+
+References rechecked: [Navicat 18 RDBMS Data Editor](https://www.navicat.com/manual/online_manual/en/navicat_18/win_manual/data_rdbms.html),
+[Data Profiling](https://help.navicat.com/hc/en-us/articles/46711325532697-How-to-use-the-Data-Profiling-feature-to-analyze-data)
+and [MySQL binary casting rules](https://dev.mysql.com/doc/refman/8.4/en/cast-functions.html).
+
+- MySQL/MariaDB BLOB-family, BINARY and VARBINARY columns support dedicated
+  hex editing, local binary/image import, original-byte export and explicit
+  NULL versus zero-length values. New-row drafts also support binary fields.
+  The backend binds actual Buffer parameters, checks column capacity and
+  exact fixed-length values, and compares the complete original row,
+  including every original binary byte, before updating. A primary key,
+  complete bounded original, writable base table and explicit write
+  confirmation are required. Existing query results remain read-only for
+  binary edits. Existing preview and payload limits remain; one binary cell
+  is staged at a time, and ordinary edits of binary-bearing rows are not
+  enabled by this feature.
+- Optional image thumbnails for exact SQL binary and BSON binary cells.
+  The per-object grid layout stores the preference; raster data URLs are
+  used without fetching remote images or rendering SVG/HTML.
+- MySQL/MariaDB profiling adds explicit current-filter and whole-table
+  modes. The server executes bound, read-only aggregation queries rather
+  than transferring all rows. Counts, distinct/unique values, empty
+  strings, extrema, mean, population standard deviation and top 30
+  frequencies are available for supported scalar field types. Text groups
+  use server collation; displayed labels can be shortened. Numeric counts
+  are transported as exact strings. Average/standard deviation follow
+  server numeric semantics. Large scans remain subject to the existing
+  operation timeout; nontransactional tables and weaker transaction
+  isolation may change between queries. The current-page mode remains
+  available, including MongoDB's type-sensitive and missing-value counts.
+  Full-table MongoDB profiling and non-scalar SQL profiling are not yet
+  implemented.
+
+Still pending: data generation and masking, wider server profiling coverage
+and ordinary mixed-field batch editing of binary-bearing SQL rows.
 No server raw-expression execution or automatic save on row changes has been
 enabled. New UI strings have English and Traditional Chinese translations;
 other locales retain the existing English fallback for new strings.

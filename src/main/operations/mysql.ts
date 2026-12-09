@@ -7,12 +7,14 @@ import {parseMysqlShape,recognizedMysqlColumn} from '../migration/mysql-schema'
 import type { Connection } from 'mysql2/promise'
 import type { Connection as CoreConnection, FieldPacket, ResultSetHeader } from 'mysql2'
 import type { MysqlOperation, OperationResult, SqlRow, SqlValue } from '../../shared/types'
-import { checkAborted, databaseError, displayCell, emptyResult, MAX_BYTES, MAX_ROWS, MAX_VALUE_BYTES, page, requireWrite, resourceName, sqlRow, TIMEOUT_MS, type OperationContext } from './common'
+import { checkAborted, databaseError, displayCell, emptyResult, MAX_BYTES, MAX_ROWS, MAX_VALUE_BYTES, page, plainObject, requireWrite, resourceName, sqlRow, TIMEOUT_MS, type OperationContext } from './common'
 import { mysqlObjectCapabilities } from '../../shared/relational-capabilities'
 import { validateDatabaseName, protectedDatabase, databaseEncodingClause, normalizeDatabaseEncoding, type DatabaseCreationOptions } from '../../shared/database-admin'
 import { compileMysqlFilter } from '../../shared/browse-filter'
 import { metric, metrics, mysqlFieldType, type ObjectInspection } from '../../shared/object-inspection'
 import { inspectSql, quoteIdentifier } from './sql-policy'
+import {sqlBinarySpec,validateSqlBinary} from '../../shared/sql-binary'
+import {serverProfileSql,readServerProfile} from '../../shared/server-profile'
 import {foreignKeyReferences} from '../../shared/foreign-key'
 import {sqlTraceActions,type SqlTraceEntry} from '../../shared/grid-history'
 
@@ -209,6 +211,9 @@ export class MysqlOperations {
       case 'mariadb.object': case 'mariadb.sequenceRestart': return this.mariaObject(operation,context,signal)
       case 'mysql.query': return this.executeSql(operation, context, signal)
       case 'mysql.browse': return this.browse(operation, signal)
+      case 'mysql.profile':return this.profile(operation,signal)
+      case 'mysql.binaryInsert':return this.binaryInsert(operation,context,signal)
+      case 'mysql.binaryUpdate':return this.binaryUpdate(operation,context,signal)
       case 'mysql.inspect': return this.inspectObject(operation.database, operation.entity, signal)
       case 'mysql.structure': {
         const structure = await this.structure(operation.database, operation.entity, signal)
@@ -317,7 +322,7 @@ export class MysqlOperations {
       const data = await this.query(compiled.sql + ' LIMIT ' + (limit + 1) + ' OFFSET ' + offset, compiled.parameters, signal, limit + 1,true,true)
       const more = data.values.length > limit
       if (more) data.values.pop()
-      const result = this.result(data)
+      const result = this.result(data,true)
       result.nextOffset = (more||data.truncated)&&data.truncationReason!=='document'&&result.rows.length ? offset + result.rows.length : undefined
       if(more&&!data.truncated)result.truncationReason='page'
       result.truncated = result.truncated || more
@@ -431,6 +436,67 @@ export class MysqlOperations {
     }
   }
 
+  private binaryValues(input:unknown,structure:Structure,changes:boolean):Record<string,Buffer>{
+    const raw=plainObject(input,'二进制字段'),out:Record<string,Buffer>=Object.create(null)
+    if(Object.keys(raw).length>500)throw Error('INVALID_INPUT: 无法安全修改二进制字段')
+    for(const [name,value] of Object.entries(raw)){
+      const c=structure.columns.find(c=>c.name===name)
+      if(!c||!sqlBinarySpec(c.type)||typeof value!=='string'||changes&&/\b(?:VIRTUAL|STORED|PERSISTENT) GENERATED\b|HIDDEN/i.test(c.extra))throw Error('INVALID_INPUT: 无法安全修改二进制字段')
+      out[name]=Buffer.from(validateSqlBinary(c.type,value),'base64')
+    }
+    return out
+  }
+  private assertBinaryTable(database:string,structure:Structure,operation:'insert'|'update'){
+    const cap=mysqlObjectCapabilities(structure.tableType,structure.engine,structure.primaryKeys.length>0)
+    if(protectedDatabase(this.kind,database)||!cap[operation]||this.transaction&&!cap.transactional)throw Error('READ_ONLY: 无法安全修改二进制字段')
+  }
+  private async binaryInsert(operation:Extract<MysqlOperation,{action:'mysql.binaryInsert'}>,context:OperationContext,signal:AbortSignal){
+    requireWrite(context)
+    if(Buffer.byteLength(JSON.stringify(operation))>MAX_BYTES)throw Error('LIMIT_EXCEEDED: 单行超过 2 MiB')
+    const structure=await this.structure(operation.database,operation.entity,signal)
+    this.assertBinaryTable(operation.database,structure,'insert')
+    const scalar=sqlRow(operation.values,'新增记录'),binary=this.binaryValues(operation.binaryValues,structure,true)
+    this.validateColumns(scalar,structure,true)
+    if(!Object.keys(binary).length||Object.keys(binary).some(k=>Object.hasOwn(scalar,k))||Object.keys(scalar).some(k=>sqlBinarySpec(structure.columns.find(c=>c.name===k)!.type)&&(scalar[k]!==null||!structure.columns.find(c=>c.name===k)!.nullable)))throw Error('INVALID_INPUT: 无法安全修改二进制字段')
+    const fields=[...Object.keys(scalar),...Object.keys(binary)]
+    const result=await this.query('INSERT INTO '+quoteIdentifier(operation.database)+'.'+quoteIdentifier(operation.entity)+' ('+fields.map(quoteIdentifier).join(', ')+') VALUES ('+fields.map(()=>'?').join(', ')+')',fields.map(f=>Object.hasOwn(binary,f)?binary[f]!:scalar[f]!),signal,1)
+    return emptyResult('操作已完成',result.header?.affectedRows??0)
+  }
+  private async binaryUpdate(operation:Extract<MysqlOperation,{action:'mysql.binaryUpdate'}>,context:OperationContext,signal:AbortSignal){
+    requireWrite(context)
+    if(Buffer.byteLength(JSON.stringify(operation))>MAX_BYTES)throw Error('LIMIT_EXCEEDED: 单行超过 2 MiB')
+    const structure=await this.structure(operation.database,operation.entity,signal)
+    this.assertBinaryTable(operation.database,structure,'update')
+    const edit=operation.edit,key=sqlRow(edit.key,'主键'),scalar=sqlRow(edit.original.scalar,'原始记录'),binary=this.binaryValues(edit.original.binary,structure,false)
+    const field=structure.columns.find(c=>c.name===edit.field)
+    if(!field||!sqlBinarySpec(field.type)||/\b(?:VIRTUAL|STORED|PERSISTENT) GENERATED\b|HIDDEN/i.test(field.extra)||structure.primaryKeys.includes(field.name)||!Object.hasOwn(binary,field.name)&&scalar[field.name]!==null)throw Error('INVALID_INPUT: 无法安全修改二进制字段')
+    this.validateColumns(scalar,structure,false)
+    if(!structure.primaryKeys.length||Object.keys(key).length!==structure.primaryKeys.length||structure.primaryKeys.some(k=>!Object.hasOwn(scalar,k)||key[k]===null||key[k]===undefined||key[k]!==scalar[k])||structure.columns.some(c=>Object.hasOwn(scalar,c.name)===Object.hasOwn(binary,c.name)||Object.hasOwn(scalar,c.name)&&!!sqlBinarySpec(c.type)&&scalar[c.name]!==null))throw Error('INCOMPLETE_ROW: 编辑前请获取包含全部字段的原始记录')
+    const value=edit.value===null?(field.nullable?null:undefined):typeof edit.value==='string'?Buffer.from(validateSqlBinary(field.type,edit.value),'base64'):undefined
+    if(value===undefined)throw Error('INVALID_INPUT: 无法安全修改二进制字段')
+    const original=Object.hasOwn(binary,field.name)?binary[field.name]!:null
+    if(value===null&&original===null||Buffer.isBuffer(value)&&Buffer.isBuffer(original)&&value.equals(original))return emptyResult('记录没有变化',0)
+    const where=structure.columns.map(c=>/^(?:char|varchar|tinytext|text|mediumtext|longtext|enum|set|json)\b/i.test(c.type)||sqlBinarySpec(c.type)?'CAST('+quoteIdentifier(c.name)+' AS BINARY) <=> CAST(? AS BINARY)':quoteIdentifier(c.name)+' <=> ?').join(' AND ')
+    const parameters=[value,...structure.columns.map(c=>Object.hasOwn(binary,c.name)?binary[c.name]!:scalar[c.name]!)]
+    const result=await this.query('UPDATE '+quoteIdentifier(operation.database)+'.'+quoteIdentifier(operation.entity)+' SET '+quoteIdentifier(field.name)+' = ? WHERE '+where+' LIMIT 1',parameters,signal,1)
+    if(result.header?.affectedRows!==1)throw Error('EDIT_CONFLICT: 记录已被修改或删除，请刷新后重试')
+    return emptyResult('操作已完成',1)
+  }
+  private async profile(operation:Extract<MysqlOperation,{action:'mysql.profile'}>,signal:AbortSignal):Promise<OperationResult>{
+    const structure=await this.structure(operation.database,operation.entity,signal)
+    const column=structure.columns.find(c=>c.name===operation.field)
+    if(!column)throw Error('INVALID_INPUT: 字段不存在')
+    const plan=serverProfileSql(operation.database,operation.entity,column.name,column.type,operation.filter)
+    const temporary=!this.transaction
+    if(temporary)await this.query('START TRANSACTION READ ONLY',[],signal,1,false)
+    try{
+      const stats=await this.query(plan.stats,plan.parameters,signal,1)
+      const frequencies=await this.query(plan.frequencies,plan.parameters,signal,30)
+      const numeric=plan.numeric?await this.query(plan.numeric,plan.parameters,signal,1):undefined
+      if(stats.truncated||frequencies.truncated||numeric?.truncated)throw Error('LIMIT_EXCEEDED: 数据分析结果不完整')
+      return {columns:[],rows:[],serverProfile:readServerProfile(column.name,column.type,this.records(stats)[0],this.records(frequencies),numeric?this.records(numeric)[0]:undefined)}
+    }finally{if(temporary&&!this.closed)await this.query('ROLLBACK',[],signal,1,false)}
+  }
   private async insert(database: string, entity: string, value: SqlRow, context: OperationContext, signal: AbortSignal): Promise<OperationResult> {
     requireWrite(context)
     const values = sqlRow(value, '新增记录')
@@ -578,7 +644,7 @@ export class MysqlOperations {
     return data.values.map(values => Object.fromEntries(data.columns.map((column, index) => [column, values[index]])))
   }
 
-  private result(data: QueryData): OperationResult {
+  private result(data: QueryData,tableBrowse=false): OperationResult {
     const records = this.records(data)
     const rows = records.map(row => Object.fromEntries(data.columns.map(column => [column, displayCell(row[column])])))
     const binaryCells=records.map(row=>Object.fromEntries(Object.entries(row).filter(([,value])=>Buffer.isBuffer(value)&&value.length<=MAX_VALUE_BYTES).map(([key,value])=>[key,(value as Buffer).toString('base64')])))
@@ -590,14 +656,21 @@ export class MysqlOperations {
       if (typeof value === 'object') return [key, JSON.stringify(value)]
       return [key, value]
     })) as SqlRow) : undefined
+    const binaryRowOriginals=tableBrowse&&!editable?records.map(row=>{
+      try{
+        const scalar=Object.fromEntries(Object.entries(row).filter(([,value])=>!Buffer.isBuffer(value)).map(([key,value])=>[key,typeof value==='bigint'?value.toString():value]))
+        if(Object.values(row).some(v=>Buffer.isBuffer(v)&&v.length>MAX_VALUE_BYTES))return null
+        return sqlRow(scalar,'原始记录')
+      }catch{return null}
+    }):undefined
     return {
-      columns: data.columns, rows, rawRows,...(binaryCells.some(row=>Object.keys(row).length)?{binaryCells}:{}), columnTypes: data.columnTypes, nullCells: data.values.map(values => values.flatMap((value, index) => value === null || value === undefined ? [index] : [])), truncated: data.truncated,truncationReason:data.truncationReason,
-      message: data.truncated ? '返回量达到上限；请缩小查询范围后重试' : editable ? undefined : '含二进制字段的结果仅供浏览，避免从编码预览误写数据',
+      columns: data.columns, rows, rawRows,...(binaryRowOriginals?{binaryRowOriginals}:{}),...(binaryCells.some(row=>Object.keys(row).length)?{binaryCells}:{}), columnTypes: data.columnTypes, nullCells: data.values.map(values => values.flatMap((value, index) => value === null || value === undefined ? [index] : [])), truncated: data.truncated,truncationReason:data.truncationReason,
+      message: data.truncated ? '返回量达到上限；请缩小查询范围后重试' : editable ? undefined : tableBrowse?'二进制字段可通过专用编辑器修改，普通行编辑仍受限':'含二进制字段的结果仅供浏览，避免从编码预览误写数据',
     }
   }
 
   /** Prepared statements, event-by-event rows, strict byte cap, never buffered .toArray(). */
-  private query(sql: string, parameters: SqlValue[], signal: AbortSignal, maxRows: number, prepared = true, drainBoundedPage=false): Promise<QueryData> {
+  private query(sql: string, parameters: (SqlValue|Buffer)[], signal: AbortSignal, maxRows: number, prepared = true, drainBoundedPage=false): Promise<QueryData> {
     checkAborted(signal)
     if (this.closed) return Promise.reject(new Error('SESSION_CLOSED: 请重新连接 MySQL'))
     const started=Date.now(),trace=this.trace

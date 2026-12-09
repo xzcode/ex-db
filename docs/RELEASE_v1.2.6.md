@@ -45,7 +45,7 @@
 - Specialized cell editing adds BSON field-scoped document trees and paged
   nested array grids, exact ENUM/SET choices, direct temporal/JSON editors,
   BSON hex/image editing and file import/export, and script-free static
-  HTML preview. SQL binary fields remain read-only.
+  HTML preview. SQL binary query results remain read-only.
 - Paste as new records adds a reviewed clipboard import with explicit column
   and BSON type mapping, optional headers and NULL/default/missing markers.
   Existing atomic SQL import and confirmed MongoDB write gates remain.
@@ -56,6 +56,12 @@
 - Current-page data profiling displays null/missing/empty counts, exact
   typed frequencies and numeric extrema. Editor-session history records
   operation status and bounded actual SQL templates without bound values.
+- MySQL/MariaDB binary-cell editing and insertion use native bound bytes
+  and full-row optimistic checks. Optional raster image thumbnails display
+  in SQL and MongoDB grids; binary query results remain read-only.
+- MySQL/MariaDB server profiling covers supported scalar fields over the
+  current filter or whole table, with counts, distribution, extrema,
+  mean and population standard deviation. Existing page profiling remains.
 - See [grid editing reference and scope](GRID_EDITING.md).
   SQLite and ClickHouse insertion interfaces are unchanged.
 - The macOS native output must pass CI and visual inspection before

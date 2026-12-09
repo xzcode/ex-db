@@ -41,7 +41,7 @@ export function profileColumn(result:OperationResult,field:string,mongo:boolean,
    label=['Document','Array','Binary'].includes(type)?JSON.stringify(value):formatBsonValue(type as import('./bson-types').BsonType,value)
    if(numericBson.has(type))number=type==='Number'?String(value):String((value as Record<string,unknown>)?.[wrappers[type]!]??'')
   }else{
-   const raw=result.rawRows?.[i],binary=result.binaryCells?.[i]?.[field]
+   const raw=result.binaryRowOriginals?.[i]??result.rawRows?.[i],binary=result.binaryCells?.[i]?.[field]
    type=sqlType||result.columnTypes?.[col]||'SQL'
    if(typeof binary==='string'){value=binary;label='base64:'+binary.slice(0,80);type='Binary'}
    else if(raw&&Object.hasOwn(raw,field)){value=raw[field];label=String(value??'');if(value!==null&&numericSql.test(type))number=String(value)}
