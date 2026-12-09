@@ -1,7 +1,7 @@
 import {compileMysqlFilter,quoteBrowseIdentifier,type BrowseFilter} from './browse-filter'
 import type {SqlValue} from './types'
 export interface ServerColumnProfile {
- field:string;type:string;rows:string;nonNull:string;nulls:string;empty?:string;distinct:string;unique:string;min?:string;max?:string;average?:string;stddev?:string;frequencies:{label:string;count:string}[];other:string
+ field:string;type:string;rows:string;nonNull:string;nulls:string;empty?:string;distinct:string;unique:string;min?:string;max?:string;average?:string;stddev?:string;frequencies:{label:string;count:string;type?:string}[];other:string;missing?:string;excluded?:string;numericCount?:string;typeCounts?:{type:string;count:string}[]
 }
 const bad=()=>Error('INVALID_INPUT: 当前字段不支持全表分析')
 const numeric=/^(?:TINYINT|SMALLINT|MEDIUMINT|INT|INTEGER|BIGINT|YEAR|DECIMAL|NUMERIC|FIXED|FLOAT|DOUBLE|REAL)\b/i

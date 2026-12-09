@@ -166,8 +166,53 @@ and [MySQL binary casting rules](https://dev.mysql.com/doc/refman/8.4/en/cast-fu
   Full-table MongoDB profiling and non-scalar SQL profiling are not yet
   implemented.
 
-Still pending: data generation and masking, wider server profiling coverage
-and ordinary mixed-field batch editing of binary-bearing SQL rows.
+## Data generation, masking and MongoDB server profiling
+
+Official references: [Navicat 18 RDBMS Data Editor](https://www.navicat.com/manual/online_manual/en/navicat_18/win_manual/data_rdbms.html),
+[Navicat 18 masking techniques](https://help.navicat.com/hc/en-us/articles/64246541384857-Which-masking-techniques-are-available-in-Navicat),
+[Navicat data masking walkthrough](https://www.navicat.com/en/company/aboutus/blog/4008-data-masking-in-navicat-18-safer-dev-and-test-environments),
+and [MongoDB aggregation facets](https://www.mongodb.com/docs/manual/reference/operator/aggregation/facet/).
+
+- Data Generation opens from the current MySQL/MariaDB table or MongoDB
+  collection. Configure each field using compatible generators: constant,
+  sequence, random integer/decimal, a value list, text prefix with sequence,
+  UUID, synthetic name/email, random date, Boolean or ObjectId, as applicable.
+  SQL field lengths, integer bounds, decimal precision, ENUM/SET declarations,
+  defaults and generated columns are checked; MongoDB keeps explicit BSON
+  types, null and omitted fields, and supports adding a field to the draft.
+  Preview generates the entire bounded batch and freezes it for JSON/EJSON
+  export or confirmed append. It never clears or replaces existing rows.
+  SQL append uses the existing transactional import path; MongoDB uses
+  ordered insertion and disables blind retries after uncertain/partial writes.
+  Read-only sessions can preview and export but cannot append.
+- Data Masking processes up to 500 currently loaded records. Omit is the
+  default for every field. Explicit rules support substitution, numeric/date
+  variance, keyed HMAC-SHA256, NULL/empty, random shuffling, and explicitly
+  keeping the original. Hashes and replacements are consistent within one
+  preview; the HMAC key is newly generated for each preview and never exported.
+  Unknown/truncated values cannot silently become source data. The output
+  is reviewed and exported as JSON/EJSON only: no source writes, no automatic
+  copying of unselected fields. Some rules deliberately change a field's type;
+  this output is not guaranteed to match the original schema. Variance
+  currently supports plain exact decimal strings and date/day offsets; it
+  rejects unsupported/out-of-range values. Shuffling and perturbation are not
+  anonymization, and keeping original fields can disclose sensitive data.
+- MongoDB profiling now has current-filter and entire-collection scopes.
+  It operates on an original top-level field (ignoring browse projection),
+  uses a single read-only aggregation with bounded facets, and distinguishes
+  missing, null, empty, and present values. It includes a BSON type
+  distribution and numeric-only extrema, mean and population standard
+  deviation; frequencies and distinct/unique counts are type-sensitive for
+  supported scalar values. Complex types and strings longer than 4096 UTF-8
+  bytes are counted in quality/type statistics but excluded from frequency
+  and distinct calculations, with the exclusion count displayed explicitly.
+  Native aggregation limits and the 30-second operation timeout still apply;
+  no server-side JavaScript or write stages are introduced.
+
+Still pending: reusable generation/masking profiles, multi-table generation
+with foreign-key data sources, masking transfer to another database,
+wider complex-value profiling, and ordinary mixed-field batch editing of
+binary-bearing SQL rows.
 No server raw-expression execution or automatic save on row changes has been
 enabled. New UI strings have English and Traditional Chinese translations;
 other locales retain the existing English fallback for new strings.

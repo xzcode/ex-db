@@ -62,6 +62,15 @@
 - MySQL/MariaDB server profiling covers supported scalar fields over the
   current filter or whole table, with counts, distribution, extrema,
   mean and population standard deviation. Existing page profiling remains.
+- Data generation for MySQL/MariaDB/MongoDB offers type-aware field rules,
+  exact numeric sequences and ranges, UUID/ObjectId, synthetic text and date
+  values, and reviewed JSON/EJSON export or confirmed append.
+- Data masking offers opt-in field substitution, variance, keyed hashes,
+  null/empty, and shuffle for loaded records, with review and export only.
+  It never writes to the source database.
+- MongoDB server profiling covers the current filter or whole collection,
+  including missing/null counts, BSON type distribution, scalar frequencies
+  and numeric statistics with explicit exclusions.
 - See [grid editing reference and scope](GRID_EDITING.md).
   SQLite and ClickHouse insertion interfaces are unchanged.
 - The macOS native output must pass CI and visual inspection before

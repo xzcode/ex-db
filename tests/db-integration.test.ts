@@ -184,6 +184,23 @@ test('MongoDB real database: BSON exactness, filter, aggregation, indexes and op
     const aggregate = await operations.execute({ action: 'mongo.aggregate', ...target, pipeline: '[{"$group":{"_id":null,"total":{"$sum":"$score"}}}]' }, read)
     assert.equal(BSON.EJSON.parse(aggregate.documents![0], { relaxed: true }).total, 7)
     await assert.rejects(operations.execute({ action: 'mongo.aggregate', ...target, pipeline: '[{"$out":"forbidden"}]' }, read), /MONGO_POLICY/)
+    const profileTarget={database,entity:'profile_records'}
+    await operations.execute({action:'mongo.insert',...profileTarget,documents:[
+      '{"tenant":"one","v":{"$numberLong":"9007199254740993"}}',
+      '{"tenant":"one","v":{"$numberLong":"9007199254740993"}}',
+      '{"tenant":"one","v":"9007199254740993"}',
+      '{"tenant":"one","v":null}',
+      '{"tenant":"one"}',
+      '{"tenant":"one","v":{"nested":true}}',
+      '{"tenant":"two","v":""}'
+    ]},write)
+    const profile=(await operations.execute({action:'mongo.profile',...profileTarget,field:'v',filter:'{"tenant":"one"}'},read)).serverProfile!
+    assert.deepEqual([profile.rows,profile.nonNull,profile.nulls,profile.missing,profile.excluded,profile.distinct,profile.unique,profile.numericCount],['6','4','1','1','1','2','1','2'])
+    assert.equal(profile.max,'9007199254740993')
+    assert.equal(profile.frequencies[0]?.type,'long')
+    assert.equal(profile.frequencies[0]?.count,'2')
+    assert.equal((await operations.execute({action:'mongo.profile',...profileTarget,field:'v',filter:'{"tenant":"missing"}'},read)).serverProfile?.rows,'0')
+
     await operations.execute({ action: 'mongo.createIndex', ...target, keys: '{"score":1}', options: '{"name":"score_index","unique":true}' }, write)
     const indexes = await operations.execute({ action: 'mongo.indexes', ...target }, read)
     assert.equal(indexes.documents!.some(text => BSON.EJSON.parse(text).name === 'score_index'), true)

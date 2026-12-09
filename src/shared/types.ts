@@ -201,6 +201,7 @@ export type MongoOperation =
   | ({ action: 'mongo.estimateCount' } & Entity)
   | ({action:'mongo.scriptWrite';method:MongoScriptWriteMethod;filter:string;value?:string;options?:string} & Entity & Confirmed)
   | ({ action: 'mongo.aggregate'; pipeline: string; limit?: number } & Entity)
+  | ({action:'mongo.profile';field:string;filter?:string} & Entity)
   | ({ action: 'mongo.insert'; documents: string[] } & Entity & Confirmed)
   | ({ action: 'mongo.replace'; original: string; document: string } & Entity & Confirmed)
   | ({action:'mongo.replaceBatch';edits:MongoGridEdit[]} & Entity & Confirmed)

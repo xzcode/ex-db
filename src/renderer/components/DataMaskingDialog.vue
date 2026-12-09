@@ -1,0 +1,40 @@
+<script setup lang="ts">
+import {computed,ref,watch} from 'vue'
+import {t,localize} from '../i18n'
+import {displayOperationError} from '../../shared/confirmation-cancel'
+import {maskData,maskModes,newMaskRule,type MaskMode,type MaskRule} from '../../shared/data-masking'
+import type {OperationResult} from '../../shared/types'
+const props=defineProps<{result:OperationResult;mongo:boolean;types:Record<string,{type?:string}>;target:string}>()
+const emit=defineEmits<{close:[]}>()
+const rules=ref<Record<string,MaskRule>>(Object.fromEntries(props.result.columns.map(f=>[f,newMaskRule()])))
+const labels:Record<MaskMode,string>={omit:'不导出',keep:'保留原值（不脱敏）',substitute:'替换',variance:'扰动',hash:'哈希（HMAC-SHA256）',null:'置为 NULL',empty:'置为空字符串',shuffle:'随机重排'}
+const data=ref<Record<string,unknown>[]>(),busy=ref(false),error=ref(''),confirmed=ref(false)
+const selected=computed(()=>props.result.columns.filter(f=>rules.value[f]?.mode!=='omit'))
+const kept=computed(()=>selected.value.filter(f=>rules.value[f]?.mode==='keep'))
+watch(rules,()=>{data.value=undefined;confirmed.value=false;error.value=''},{deep:true,flush:'sync'})
+async function preview(){
+ if(busy.value)return
+ busy.value=true;data.value=undefined;confirmed.value=false;error.value=''
+ try{data.value=await maskData(props.result,props.mongo,rules.value,props.types)}catch(e){error.value=displayOperationError(e)}finally{busy.value=false}
+}
+async function save(){
+ if(!data.value||busy.value||!confirmed.value)return
+ busy.value=true
+ try{await window.dbex.exportFile('masked-data.json',JSON.stringify(data.value,null,2),'json')}catch(e){error.value=displayOperationError(e)}finally{busy.value=false}
+}
+function cell(row:Record<string,unknown>,field:string){if(!Object.hasOwn(row,field))return 'MISSING';const v=row[field];return v===null?'NULL':typeof v==='string'?v:JSON.stringify(v)}
+</script>
+<template>
+ <Teleport to="body"><div class="modal-backdrop" @keydown.esc.stop="!busy&&emit('close')"><section class="dialog data-masking-dialog" role="dialog" :aria-label="t('数据脱敏')">
+  <header class="dialog-header"><div><h2>{{t('数据脱敏')}}</h2><span class="muted-text">{{target}} · {{result.rows.length}} {{t('当前已加载记录')}}</span></div><button class="icon-button" :aria-label="t('关闭')" :disabled="busy" @click="emit('close')">×</button></header>
+  <p class="compact-help">{{t('默认不导出任何字段；仅处理明确选择的字段，不修改源数据库。')}}</p>
+  <p class="compact-help">{{t('脱敏不等于匿名化，重排及扰动仍可能泄露关联信息。哈希密钥仅在本批次内使用。')}}</p>
+  <div v-if="error" class="inline-message error" role="alert">{{localize(error)}}</div>
+  <div class="mask-body"><div class="mask-rules"><table class="data-table"><thead><tr><th>{{t('字段')}}</th><th>{{t('脱敏方式')}}</th><th>{{t('规则参数')}}</th></tr></thead><tbody><tr v-for="f in result.columns" :key="f"><td>{{f}}</td><td><select v-model="rules[f]!.mode" :aria-label="t('脱敏方式')+' '+f" :disabled="busy"><option v-for="mode in maskModes" :key="mode" :value="mode">{{t(labels[mode])}}</option></select></td><td><input v-if="rules[f]!.mode==='substitute'||rules[f]!.mode==='variance'" v-model="rules[f]!.option" :aria-label="t('规则参数')+' '+f" :disabled="busy" :placeholder="t(rules[f]!.mode==='variance'?'数值百分比 / 日期天数':'替换前缀')"/></td></tr></tbody></table></div>
+   <div class="mask-preview"><div class="editor-toolbar"><strong>{{t('脱敏预览')}}</strong><span class="muted-text">{{data?.length||0}} {{t('条记录')}} · {{t('仅预览前 20 条')}}</span><span class="toolbar-spacer"/><button class="btn primary small" :disabled="busy||!selected.length" @click="preview">{{t('生成脱敏预览')}}</button></div><table v-if="data" class="data-table"><thead><tr><th>#</th><th v-for="f in selected" :key="f">{{f}}</th></tr></thead><tbody><tr v-for="(row,i) in data.slice(0,20)" :key="i"><td>{{i+1}}</td><td v-for="f in selected" :key="f" :title="cell(row,f)">{{cell(row,f)}}</td></tr></tbody></table></div>
+  </div>
+  <p v-if="kept.length" class="inline-message error">{{t('以下字段将保留原值')}}：{{kept.join(', ')}}</p>
+  <footer class="dialog-footer"><label class="inline-field"><input v-model="confirmed" type="checkbox" :disabled="!data||busy"/>{{t('已检查脱敏输出，确认允许导出')}}</label><span class="toolbar-spacer"/><button class="btn secondary" :disabled="busy" @click="emit('close')">{{t('取消')}}</button><button class="btn primary" :disabled="!data||!confirmed||busy" @click="save">{{t('导出脱敏数据')}}</button></footer>
+ </section></div></Teleport>
+</template>
+<style scoped>.data-masking-dialog{width:min(1000px,94vw);height:min(740px,90vh);display:flex;flex-direction:column}.mask-body{display:grid;grid-template-rows:minmax(0,1.2fr) minmax(0,1fr);flex:1;min-height:0;overflow:hidden}.mask-rules,.mask-preview{overflow:auto;min-height:0}.mask-rules table,.mask-preview table{width:100%;table-layout:fixed}.mask-rules th:first-child{width:30%}.mask-rules th:nth-child(2){width:35%}.mask-rules input,.mask-rules select{width:100%}.mask-preview{border-top:1px solid var(--border)}.mask-preview td,.mask-rules td{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}</style>

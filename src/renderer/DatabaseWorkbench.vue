@@ -28,6 +28,9 @@ import {foreignKeyTuple,type ForeignKeyReference} from '../shared/foreign-key'
 import {appendGridHistory,gridHistoryActions,type GridHistoryEntry} from '../shared/grid-history'
 import {sqlCellValue} from '../shared/grid-edit'
 import ClipboardAppendDialog from './components/ClipboardAppendDialog.vue'
+import DataGenerationDialog from './components/DataGenerationDialog.vue'
+import DataMaskingDialog from './components/DataMaskingDialog.vue'
+import type {GeneratedBatch} from '../shared/data-generation'
 import type {prepareClipboardBatch} from '../shared/clipboard-append'
 import {sqlBinarySpec,sqlBinaryOriginal,prepareSqlBinaryEdit,parseSqlBinaryDraft,sqlBinaryDraftText,prepareSqlBinaryInsert} from '../shared/sql-binary'
 import {newBrowseFilter as emptyProfileFilter} from '../shared/browse-filter'
@@ -236,6 +239,8 @@ const canEditRow = computed(() => !props.node?.readOnly && supportsRecordMutatio
 const gridDrafts=ref<CellDraft[]>([])
 const sqlInsertFields=ref<InsertField[]>()
 const clipboardAppend=ref<{initialText:string;fields:InsertField[];visibleFields:string[];uncertain:boolean;error:string}>()
+const generator=ref<{fields:InsertField[];uncertain:boolean;error:string}>()
+const masking=ref<OperationResult>()
 const inlineSqlInsert=computed(()=>['mysql','mariadb'].includes(props.session.kind))
 const mongoInsertName=ref('')
 const insertColumns=computed(()=>sqlInsertFields.value&&isMongo.value?[...new Set([...(result.value?.columns||[]),...sqlInsertFields.value.map(f=>f.name)])]:result.value?.columns||[])
@@ -298,8 +303,8 @@ function chooseForeignKey(reference:ForeignKeyReference,parent:SqlRow){
  }catch(e){setError(e)}
 }
 async function runServerProfile(field:string,filtered:boolean):Promise<ServerColumnProfile>{
- if(!dataProfile.value||!inlineSqlInsert.value||!result.value||!guardGridDraft()||busy.value)throw Error('INVALID_INPUT: 当前字段不支持全表分析')
- const operation:DatabaseOperation={action:'mysql.profile',...entity.value,field,filter:filtered?appliedMysql.value:emptyProfileFilter()}
+ if(!dataProfile.value||!inlineSqlInsert.value&&!isMongo.value||!result.value||!guardGridDraft()||busy.value)throw Error('INVALID_INPUT: 当前字段不支持全表分析')
+ const operation:DatabaseOperation=isMongo.value?{action:'mongo.profile',...entity.value,field,filter:filtered?appliedMongo.value.filter:'{}'}:{action:'mysql.profile',...entity.value,field,filter:filtered?appliedMysql.value:emptyProfileFilter()}
  const next=await execute(operation,false)
  if(!next?.serverProfile)throw Error(error.value||'INVALID_INPUT: 数据分析结果不完整')
  return next.serverProfile
@@ -418,7 +423,7 @@ const columnDraft=ref<{field:string;text:string;changed:boolean}>()
 const gridUncertain=ref(false)
 const gridNeedsRefresh=ref(false)
 const committedGridRows=ref<number[]>([])
-const gridDirty=computed(()=>!!binaryDraft.value||!!clipboardAppend.value||!!sqlInsertFields.value||gridDrafts.value.length>0||!!inlineCell.value||!!columnDraft.value)
+const gridDirty=computed(()=>!!generator.value||!!binaryDraft.value||!!clipboardAppend.value||!!sqlInsertFields.value||gridDrafts.value.length>0||!!inlineCell.value||!!columnDraft.value)
 const inlineDraftMap=computed(()=>Object.fromEntries(gridDrafts.value.map(d=>[cellDraftKey(d.row,d.field),d.text])))
 const gridEditingEnabled=computed(()=>gridCanWrite.value&&browseView.value==='grid')
 function spec(row:number,field:string){return result.value&&!committedGridRows.value.includes(row)?gridCellSpec(result.value,structure.value,props.session.kind,primaryKeys.value,row,field):undefined}
@@ -1044,6 +1049,33 @@ function newInsertFields(){
  if(!structure.value||!result.value)throw Error('INVALID_INPUT: 无法读取目标字段')
  return newSqlInsertFields(structure.value,result.value.columns)
 }
+function openGeneration(){
+ if(busy.value||!guardGridDraft()||!hasEntity.value||!result.value||edit.value||!inlineSqlInsert.value&&!isMongo.value)return
+ try{generator.value={fields:newInsertFields(),uncertain:false,error:''}}catch(e){setError(e)}
+}
+async function closeGeneration(){
+ const draft=generator.value;if(!draft||busy.value)return
+ generator.value=undefined
+ if(draft.uncertain)await loadData(offset.value)
+}
+async function saveGeneration(batch:GeneratedBatch){
+ const draft=generator.value
+ if(!draft||draft.uncertain||busy.value||!canInsertRecord.value||!canImportRecords.value||!isMongo.value&&!structure.value?.objectCapabilities?.import)return
+ const version=generation
+ draft.error=''
+ try{
+  const operation:DatabaseOperation=isMongo.value?{action:'mongo.insert',...entity.value,documents:batch.mongoDocuments,confirmed:true}:{action:'mysql.import',...entity.value,rows:batch.sqlRows,confirmed:true}
+  const next=await execute(operation,false)
+  if(disposed||version!==generation||generator.value!==draft)return
+  if(next){generator.value=undefined;await loadData(offset.value);notice.value=next.message||t('操作已完成');return}
+  draft.error=error.value
+  if(error.value&&(/PARTIAL_WRITE|BATCH_UNCERTAIN|TIMEOUT|SESSION_CLOSED|CANCELLED|PROTOCOL_CONNECTION_LOST|ECONNRESET|EPIPE|ETIMEDOUT/i.test(error.value)||isMongo.value&&/DATABASE_ERROR/.test(error.value)))draft.uncertain=true
+ }catch(e){draft.error=messageOf(e)}
+}
+function openMasking(){
+ if(busy.value||!guardGridDraft()||!result.value?.rows.length||result.value.rows.length>500)return
+ masking.value=result.value
+}
 async function openClipboardAppend(){
  if(busy.value||!guardGridDraft()||!canInsertRecord.value||!canImportRecords.value||edit.value||!result.value)return
  const version=generation,snapshot=result.value
@@ -1454,7 +1486,7 @@ watch(()=>props.node?.id,()=>{
   visualFilter.value=newBrowseFilter();sqlWhere.value='';sqlWhereParameters.value='[]';appliedMysql.value=newBrowseFilter();appliedMongo.value={filter:'{}',projection:'{}',sort:'{}'}
   filter.value=remembered?.filter??'{}';projection.value=remembered?.projection??'{}';sort.value=remembered?.sort??'{}';filterMode.value=remembered&&(remembered.filter!=='{}'||remembered.projection!=='{}'||remembered.sort!=='{}')?'text':'builder';filterError.value=''
   totalRows.value=undefined;countLimited.value=false;pageInput.value=1;sqlQuerySummary.value='';sqlQueryParameters.value=[]
-  gridDrafts.value=[];binaryDraft.value=undefined;committedGridRows.value=[];fkPicker.value=undefined;dataProfile.value=undefined;gridHistory.value=[];gridHistoryOpen.value=false;clipboardAppend.value=undefined;sqlInsertFields.value=undefined;bsonCellDialog.value=undefined;inlineCell.value=undefined;columnDraft.value=undefined;fieldDialog.value=undefined;gridLayout.value=undefined;lastGridLayout=undefined;gridUncertain.value=false;gridNeedsRefresh.value=false;gridScope.value={kind:'row',row:-1};
+  gridDrafts.value=[];binaryDraft.value=undefined;generator.value=undefined;masking.value=undefined;committedGridRows.value=[];fkPicker.value=undefined;dataProfile.value=undefined;gridHistory.value=[];gridHistoryOpen.value=false;clipboardAppend.value=undefined;sqlInsertFields.value=undefined;bsonCellDialog.value=undefined;inlineCell.value=undefined;columnDraft.value=undefined;fieldDialog.value=undefined;gridLayout.value=undefined;lastGridLayout=undefined;gridUncertain.value=false;gridNeedsRefresh.value=false;gridScope.value={kind:'row',row:-1};
   edit.value=null;documentView.value=undefined;mongoQuery.value='';result.value=null;structure.value=null;primaryKeys.value=[];selectedRow.value=-1;checked.value=[];offset.value=0;editableRows.value=false
   if(busy.value){pendingSelection=true;return}
   void refreshSelection(generation)
@@ -1556,7 +1588,7 @@ onBeforeUnmount(() => { disposed = true; generation++; if (inspectionTimer) clea
       </div>
     </template>
     <template v-else>
-      <div class="editor-toolbar browser-top-toolbar"><template v-if="tab === 'data' && !isRedis"><button class="btn secondary small" :disabled="busy||!hasEntity||gridDirty||!locatorKeys.length" @click="locatorOpen=true">{{t('定位记录')}}</button><button v-if="locatorReturn" class="btn secondary small" :disabled="busy||gridDirty" @click="restoreLocator">{{t('返回原筛选')}}</button><button class="btn secondary small" :class="{selected:continuous}" :disabled="busy||!result||gridDirty" @click="toggleContinuous">{{t(continuous?'退出连续浏览':'连续浏览')}}</button><button v-if="fileTransferSupported(session.kind)" class="btn secondary small" :disabled="busy||!hasEntity||gridDirty||continuous||node?.readOnly" @click="fileWizard='import'">{{t('流式导入向导')}}</button><button v-if="fileTransferSupported(session.kind)" class="btn secondary small" :disabled="busy||!hasEntity||gridDirty" @click="fileWizard='export'">{{t('流式导出向导')}}</button><button v-if="session.connectionId" class="btn secondary small" :disabled="busy||!hasEntity||gridDirty" @click="openBrowseProfiles">{{t('浏览配置')}}</button><button class="btn secondary small" :aria-label="t('编辑')" :disabled="busy || !canEditRow || !canWrite" @click="openEdit"><span aria-hidden="true">✎</span> {{ t('编辑') }}</button><button class="btn secondary small" :aria-label="t('查询条件')" :aria-expanded="showMongoFilters" :class="{ 'active-filter': filtersActive || showMongoFilters }" @click="showMongoFilters = !showMongoFilters"><span aria-hidden="true">⌕</span> {{ t('查询条件') }} <span v-if="filtersActive" aria-hidden="true">•</span></button><button class="btn secondary small" :disabled="busy || !hasEntity || !canImportRecords" @click="importData">{{ t('导入') }} {{ isMysql ? 'CSV / JSON' : 'EJSON' }}</button><button v-if="inlineSqlInsert||isMongo" class="btn secondary small" :disabled="busy||gridDirty||!canInsertRecord||!canImportRecords" @click="openClipboardAppend">{{t('粘贴新增记录')}}</button><button class="btn secondary small" :disabled="busy||gridDirty||!result?.columns.length" @click="openDataProfile()">{{t('数据分析')}}</button><button v-if="isMongo||inlineSqlInsert" class="btn secondary small" :disabled="busy" @click="gridHistoryOpen=true">{{t('数据编辑历史')}}</button></template><button v-if="isMongo && tab !== 'data'" class="btn secondary small" :disabled="selectedRow < 0 || !result?.documents?.[selectedRow]" @click="viewMongoDocument()">{{ t('查看文档') }}</button><span class="toolbar-spacer"></span><button class="btn secondary small" :disabled="!result?.rows.length" @click="exportData('json')">{{ t('导出当前页 JSON') }}</button><button class="btn secondary small" :disabled="!result?.rows.length" @click="exportData('csv')">CSV</button></div>
+      <div class="editor-toolbar browser-top-toolbar"><template v-if="tab === 'data' && !isRedis"><button class="btn secondary small" :disabled="busy||!hasEntity||gridDirty||!locatorKeys.length" @click="locatorOpen=true">{{t('定位记录')}}</button><button v-if="locatorReturn" class="btn secondary small" :disabled="busy||gridDirty" @click="restoreLocator">{{t('返回原筛选')}}</button><button class="btn secondary small" :class="{selected:continuous}" :disabled="busy||!result||gridDirty" @click="toggleContinuous">{{t(continuous?'退出连续浏览':'连续浏览')}}</button><button v-if="fileTransferSupported(session.kind)" class="btn secondary small" :disabled="busy||!hasEntity||gridDirty||continuous||node?.readOnly" @click="fileWizard='import'">{{t('流式导入向导')}}</button><button v-if="fileTransferSupported(session.kind)" class="btn secondary small" :disabled="busy||!hasEntity||gridDirty" @click="fileWizard='export'">{{t('流式导出向导')}}</button><button v-if="session.connectionId" class="btn secondary small" :disabled="busy||!hasEntity||gridDirty" @click="openBrowseProfiles">{{t('浏览配置')}}</button><button class="btn secondary small" :aria-label="t('编辑')" :disabled="busy || !canEditRow || !canWrite" @click="openEdit"><span aria-hidden="true">✎</span> {{ t('编辑') }}</button><button class="btn secondary small" :aria-label="t('查询条件')" :aria-expanded="showMongoFilters" :class="{ 'active-filter': filtersActive || showMongoFilters }" @click="showMongoFilters = !showMongoFilters"><span aria-hidden="true">⌕</span> {{ t('查询条件') }} <span v-if="filtersActive" aria-hidden="true">•</span></button><button class="btn secondary small" :disabled="busy || !hasEntity || !canImportRecords" @click="importData">{{ t('导入') }} {{ isMysql ? 'CSV / JSON' : 'EJSON' }}</button><button v-if="inlineSqlInsert||isMongo" class="btn secondary small" :disabled="busy||gridDirty||!canInsertRecord||!canImportRecords" @click="openClipboardAppend">{{t('粘贴新增记录')}}</button><button class="btn secondary small" :disabled="busy||gridDirty||!result?.columns.length" @click="openDataProfile()">{{t('数据分析')}}</button><button v-if="inlineSqlInsert||isMongo" class="btn secondary small" :disabled="busy||gridDirty||!hasEntity||!result||(inlineSqlInsert&&!structure)" @click="openGeneration">{{t('数据生成')}}</button><button v-if="inlineSqlInsert||isMongo" class="btn secondary small" :disabled="busy||gridDirty||!result?.rows.length||result.rows.length>500" @click="openMasking">{{t('数据脱敏')}}</button><button v-if="isMongo||inlineSqlInsert" class="btn secondary small" :disabled="busy" @click="gridHistoryOpen=true">{{t('数据编辑历史')}}</button></template><button v-if="isMongo && tab !== 'data'" class="btn secondary small" :disabled="selectedRow < 0 || !result?.documents?.[selectedRow]" @click="viewMongoDocument()">{{ t('查看文档') }}</button><span class="toolbar-spacer"></span><button class="btn secondary small" :disabled="!result?.rows.length" @click="exportData('json')">{{ t('导出当前页 JSON') }}</button><button class="btn secondary small" :disabled="!result?.rows.length" @click="exportData('csv')">CSV</button></div>
       <section v-if="tab === 'data' && !isRedis && showMongoFilters" class="browse-filter-panel">
         <header class="filter-panel-header"><span>{{ t('查询条件') }}</span><div v-if="isMongo||isMysql" class="filter-mode-switch"><button type="button" :class="{ active: filterMode === 'builder' }" @click="filterMode = 'builder'">{{ t('创建工具') }}</button><button type="button" :class="{ active: filterMode === 'text' }" @click="filterMode = 'text'">{{ t(isMysql?'SQL 条件':'文本') }}</button></div></header>
         <div v-if="filterError" class="inline-message error" role="alert">{{ localize(filterError) }}</div><p v-if="mongoFindRecovery.error.value" class="compact-help">{{ t(mongoFindRecovery.error.value) }}</p><div v-if="mongoFindRecovery.available.value" class="recovery-banner"><span>{{ t('发现未恢复的查询草稿') }}</span><button class="btn secondary small" @click="mongoFindRecovery.restore">{{ t('恢复草稿') }}</button><button class="btn secondary small" @click="mongoFindRecovery.dismiss">{{ t('放弃草稿') }}</button></div>
@@ -1609,8 +1641,10 @@ onBeforeUnmount(() => { disposed = true; generation++; if (inspectionTimer) clea
     <DataFileWizard v-if="fileWizard&&active!==false" :session="session" :database="entity.database" :entity="isRedis?'keyspace':entity.entity" :direction="fileWizard" :fields="isRedis?undefined:result?.columns" :filter="isMysql?appliedMysql:undefined" :mongo-filter="isMongo?appliedMongo.filter:undefined" :redis-pattern="isRedis?appliedRedisScan.pattern:undefined" :redis-keys="isRedis?checked.map(i=>result?.rows[i]?.key).filter((key):key is string=>typeof key==='string'):undefined" @close="fileWizard=undefined" @session="emit('updateSession',$event)" @completed="fileWizard==='import'&&(isRedis?scanRedis():loadData(0))"/>
     <BrowseProfilesDialog v-if="profileDialog&&active!==false" :session-id="session.id" :database="entity.database" :entity="entity.entity" :draft="currentProfile()" @apply="applyBrowseProfile" @close="profileDialog=false"/>
     <ForeignKeyPicker v-if="fkPicker&&active!==false" :references="fkPicker.references" :field="fkPicker.field" :run="runForeignLookup" :busy="busy" :can-select-reference="fkSelectable" @choose="chooseForeignKey" @close="fkPicker=undefined"/>
-    <DataProfileDialog v-if="dataProfile&&active!==false" :result="dataProfile.result" :mongo="isMongo" :types="columnDetails" :initial-field="dataProfile.field" :offset="dataProfile.offset" :server-run="inlineSqlInsert?runServerProfile:undefined" :busy="busy" @close="dataProfile=undefined"/>
+    <DataProfileDialog v-if="dataProfile&&active!==false" :result="dataProfile.result" :mongo="isMongo" :types="columnDetails" :initial-field="dataProfile.field" :offset="dataProfile.offset" :server-run="inlineSqlInsert||isMongo?runServerProfile:undefined" :busy="busy" @close="dataProfile=undefined"/>
     <GridHistoryDialog v-if="gridHistoryOpen&&active!==false" :entries="gridHistory" @clear="gridHistory=[]" @close="gridHistoryOpen=false"/>
+    <DataGenerationDialog v-if="generator&&active!==false" :fields="generator.fields" :mongo="isMongo" :target="entityTitle()" :busy="busy" :writable="canInsertRecord&&canImportRecords&&(isMongo||!!structure?.objectCapabilities?.import)" :uncertain="generator.uncertain" :error="generator.error" @save="saveGeneration" @close="closeGeneration"/>
+    <DataMaskingDialog v-if="masking&&active!==false" :result="masking" :mongo="isMongo" :types="columnDetails" :target="entityTitle()" @close="masking=undefined"/>
     <ClipboardAppendDialog v-if="clipboardAppend&&active!==false" :initial-text="clipboardAppend.initialText" :fields="clipboardAppend.fields" :visible-fields="clipboardAppend.visibleFields" :mongo="isMongo" :busy="busy" :uncertain="clipboardAppend.uncertain" :error="clipboardAppend.error" @save="saveClipboardAppend" @close="closeClipboardAppend"/>
     <FieldValueDialog v-if="fieldDialog&&active!==false" v-bind="fieldDialog" :mongo="isMongo" @stage="stageField" @close="fieldDialog=undefined"/>
     <div v-if="documentView" class="modal-backdrop" @keydown.esc.stop="documentView = undefined">

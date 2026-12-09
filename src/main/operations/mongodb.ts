@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto'
+import {mongoProfilePipeline,readMongoServerProfile} from '../../shared/mongo-profile'
 import {collectionChanges,normalizeCollectionSettings,collectionDesignError,type CollectionDesignSnapshot,type CollectionSettings} from '../../shared/collection-design'
 import { BSON, MongoBulkWriteError, type AbstractCursor, type CreateIndexesOptions, type Document, type FindOptions, type UpdateFilter, type IndexDirection, type MongoClient, type Sort } from 'mongodb'
 import type { MongoOperation, OperationResult,MongoFindSettings } from '../../shared/types'
@@ -343,6 +344,14 @@ export class MongoOperations {
         const result = await this.readCursor(cursor, limit, signal)
         if (result.truncated && result.documents?.length && result.truncationReason!=='document') result.nextOffset = offset + result.documents.length
         return {...result,queryReadOnly:true}
+      }
+      case 'mongo.profile':{
+        const filter=objectEjson(operation.filter,'Filter')
+        const pipeline=mongoProfilePipeline(operation.field,filter)
+        const cursor=collection.aggregate(pipeline,{...options,batchSize:1,allowDiskUse:false,raw:true})
+        const data=await this.readCursor(cursor,1,signal)
+        if(data.truncated||!data.documents?.[0])throw Error('LIMIT_EXCEEDED: 数据分析结果不完整')
+        return {columns:[],rows:[],queryReadOnly:true,serverProfile:readMongoServerProfile(operation.field,data.documents[0])}
       }
       case 'mongo.aggregate': {
         const { limit } = page(operation)
