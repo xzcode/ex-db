@@ -60,7 +60,7 @@ const props = withDefaults(defineProps<{
   specialCell?:(row:number,field:string)=>boolean
   foreignFields?:string[]
   binaryCells?:Record<string,string>[]
-  binaryDraft?:{row:number;field:string;value:string|null}
+  binaryDrafts?:Record<string,string|null>
   canEditColumn?:(field:string)=>boolean
   insertFields?:InsertField[]
   insertBusy?:boolean
@@ -254,8 +254,8 @@ const parsed = computed(() => props.documents?.map(parseBsonDocument) || [])
 function cellImage(row:number,field:string):string{
  if(!layout.value.showImages)return ''
  try{
-  const edited=props.binaryDraft?.row===row&&props.binaryDraft.field===field?props.binaryDraft:undefined
-  if(edited)return edited.value===null?'':binaryImageUrl(checkedBinary(edited.value,'00'))
+  const key=cellDraftKey(row,field)
+  if(props.binaryDrafts&&Object.hasOwn(props.binaryDrafts,key)){const value=props.binaryDrafts[key];return value==null?'':binaryImageUrl(checkedBinary(value,'00'))}
   const binary=props.binaryCells?.[row]?.[field]
   if(typeof binary==='string')return binaryImageUrl(checkedBinary(binary,'00'))
   if(mongo.value&&gridBsonType(props.rows[row]||{},props.bsonTypes?.[row],field)==='Binary'){
@@ -320,7 +320,7 @@ function focusCell(row:number,column:number,extend=false,move=false){
  }
 }
 function selectCell(e:MouseEvent,row:number,column:number){if(!props.workspaceTools)return;e.stopPropagation();focusCell(row,column,e.shiftKey);if(!(e.target instanceof HTMLInputElement))scrollHost.value?.focus({preventScroll:true})}
-function fullText(row:number,field:string){return (props.binaryDraft?.row===row&&props.binaryDraft.field===field?props.exactCell?.(row,field):draftText(row,field))??props.exactCell?.(row,field)??cellText(props.rows[row]!,row,field)}
+function fullText(row:number,field:string){return (props.binaryDrafts&&Object.hasOwn(props.binaryDrafts,cellDraftKey(row,field))?props.exactCell?.(row,field):draftText(row,field))??props.exactCell?.(row,field)??cellText(props.rows[row]!,row,field)}
 function clipboardText(){
  const r=range.value;if(!r)return ''
  const lines:string[]=[]

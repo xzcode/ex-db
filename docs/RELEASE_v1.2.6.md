@@ -78,6 +78,12 @@
   the same connection, with destination validation and native confirmation.
   Source records, unselected fields, previews and hash keys are not saved
   in rule profiles. No in-place masking or destructive replacement is added.
+- Mixed scalar/binary grid changes share a single exact optimistic row
+  snapshot and batch save path, including native bytes and NULL/empty
+  distinctions. InnoDB edits roll back together on conflict.
+- Multi-table generation uses saved recipes and current foreign-key
+  metadata to preview parent-before-child batches, preserve generated
+  composite keys, and append all selected InnoDB tables transactionally.
 - See [grid editing reference and scope](GRID_EDITING.md).
   SQLite and ClickHouse insertion interfaces are unchanged.
 - The macOS native output must pass CI and visual inspection before

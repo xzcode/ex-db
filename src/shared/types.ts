@@ -154,6 +154,7 @@ export interface OperationResult extends DataPreview {
   disconnected?: boolean
   primaryKeys?: string[]
   foreignKeys?:import('./foreign-key').ForeignKeyReference[]
+  foreignKeysComplete?:boolean
   sqlTrace?:import('./grid-history').SqlTraceEntry[]
   sqlTraceTruncated?:boolean
   serverProfile?:import('./server-profile').ServerColumnProfile
@@ -180,12 +181,14 @@ export type MysqlOperation =
   | ({ action: 'mysql.insert'; values: SqlRow } & Entity & Confirmed)
   | ({action:'mysql.binaryInsert';values:SqlRow;binaryValues:import('./sql-binary').SqlBinaryValues} & Entity & Confirmed)
   | ({action:'mysql.binaryUpdate';edit:import('./sql-binary').SqlBinaryEdit} & Entity & Confirmed)
+  | ({action:'mysql.mixedUpdateBatch';edits:import('./sql-binary').SqlMixedEdit[]} & Entity & Confirmed)
   | ({action:'mysql.profile';field:string;filter:BrowseFilter} & Entity)
   | ({ action: 'mysql.update'; key: SqlRow; original: SqlRow; changes: SqlRow } & Entity & Confirmed)
   | ({action:'mysql.updateBatch';edits:SqlGridEdit[];queryResult?:true} & Entity & Confirmed)
   | ({ action: 'mysql.delete'; key: SqlRow; original: SqlRow } & Entity & Confirmed)
   | ({ action: 'mysql.import'; rows: SqlRow[] } & Entity & Confirmed)
   | ({action:'mysql.maskedAppend';sourceDatabase:string;rows:SqlRow[]} & Entity & Confirmed)
+  | ({action:'mysql.generateTables';database:string;tables:import('./multi-generation').GenerationTable[]} & Confirmed)
   | ({ action: 'mysql.begin' | 'mysql.commit' | 'mysql.rollback' } & Confirmed)
 export interface MongoFindSettings {hint?:string;collation?:string;batchSize?:number;maxTimeMS?:number}
 export type MongoScriptWriteMethod='updateOne'|'updateMany'|'replaceOne'|'deleteOne'|'deleteMany'|'findOneAndUpdate'|'findOneAndReplace'|'findOneAndDelete'

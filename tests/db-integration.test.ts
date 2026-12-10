@@ -142,6 +142,37 @@ test('MySQL real database: pagination, prepared CRUD, conflicts, transactions an
     assert.equal((await operations.execute({...batch,edits:plan('pending')},write)).transaction,true)
     await operations.execute({action:'mysql.rollback'},read)
     assert.deepEqual((await batchBrowse()).rawRows!.map(r=>r.name),['updated','external','three'])
+    // Mixed scalar/binary edits retain exact bytes and roll back earlier rows
+    // when a later row has changed on the server.
+    const mixedTarget={database,entity:'mixed_records'}
+    await client.query('CREATE TABLE '+database+'.mixed_records (id BIGINT PRIMARY KEY, name VARCHAR(50) NOT NULL, payload BLOB NULL) ENGINE=InnoDB')
+    await operations.execute({action:'mysql.binaryInsert',...mixedTarget,values:{id:'9007199254740993',name:'original'},binaryValues:{payload:'AP8B'}},write)
+    await operations.execute({action:'mysql.insert',...mixedTarget,values:{id:'9007199254740994',name:'second',payload:null}},write)
+    const mixedSchema=await operations.execute({action:'mysql.structure',...mixedTarget},read)
+    const mixedBrowse=()=>operations.execute({action:'mysql.browse',...mixedTarget,filter:{...newBrowseFilter(),sort:[{field:'id',direction:1}]}},read)
+    let mixedSnapshot=await mixedBrowse()
+    const mixedPlan=()=>prepareGridEdits(mixedSnapshot,mixedSchema,'mysql',['id'],[{row:0,field:'name',text:'changed'},{row:0,field:'payload',text:'{"$dbexBinary":"AID/"}',format:'binary'},{row:1,field:'payload',text:'{"$dbexBinary":""}',format:'binary'}]).mixedEdits
+    const mixedOp={action:'mysql.mixedUpdateBatch' as const,...mixedTarget,edits:mixedPlan()}
+    await client.execute('UPDATE '+database+'.mixed_records SET name=? WHERE id=?',['external','9007199254740994'])
+    await assert.rejects(operations.execute(mixedOp,write),/EDIT_CONFLICT/)
+    mixedSnapshot=await mixedBrowse()
+    assert.equal(mixedSnapshot.binaryRowOriginals?.[0]?.name,'original')
+    assert.equal(mixedSnapshot.binaryCells?.[0]?.payload,'AP8B')
+    assert.deepEqual((await operations.execute({...mixedOp,edits:mixedPlan()},write)).gridBatch,{total:2,completed:2,atomic:true})
+    mixedSnapshot=await mixedBrowse()
+    assert.equal(mixedSnapshot.binaryRowOriginals?.[0]?.name,'changed')
+    assert.equal(mixedSnapshot.binaryCells?.[0]?.payload,'AID/')
+    assert.equal(mixedSnapshot.binaryCells?.[1]?.payload,'')
+    // Multi-table batches respect real foreign keys, and a duplicate child
+    // rolls the newly inserted parent back with it.
+    await client.query('CREATE TABLE '+database+'.seed_parent (id BIGINT PRIMARY KEY) ENGINE=InnoDB')
+    await client.query('CREATE TABLE '+database+'.seed_child (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL, CONSTRAINT fk_seed FOREIGN KEY(parent_id) REFERENCES '+database+'.seed_parent(id)) ENGINE=InnoDB')
+    const parentTable={entity:'seed_parent',rows:[{id:'9007199254740993'}]},childTable={entity:'seed_child',rows:[{id:'1',parent_id:'9007199254740993'}]}
+    const multi={action:'mysql.generateTables' as const,database,tables:[parentTable,childTable]}
+    await assert.rejects(operations.execute({...multi,tables:[childTable,parentTable]},write),/父表/)
+    assert.equal((await operations.execute(multi,write)).affectedRows,2)
+    await assert.rejects(operations.execute({...multi,tables:[{entity:'seed_parent',rows:[{id:'9007199254740994'}]},{entity:'seed_child',rows:[{id:'1',parent_id:'9007199254740994'}]}]},write),/DATABASE_ERROR/)
+    assert.equal((await operations.execute({action:'mysql.query',database,sql:'SELECT * FROM seed_parent WHERE id = ?',parameters:['9007199254740994']},read)).rows.length,0)
     const nonAtomic={database,entity:'batch_nonatomic'}
     await client.query('CREATE TABLE '+database+'.batch_nonatomic (id INT PRIMARY KEY,name VARCHAR(40)) ENGINE=MyISAM')
     await client.query('INSERT INTO '+database+'.batch_nonatomic VALUES (1,"one"),(2,"two")')

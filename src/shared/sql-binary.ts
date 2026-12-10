@@ -5,6 +5,7 @@ import {prepareSqlInsert,type InsertField} from './sql-insert-draft'
 export type SqlBinaryValues=Record<string,string>
 export interface SqlBinaryOriginal {scalar:SqlRow;binary:SqlBinaryValues}
 export interface SqlBinaryEdit {key:SqlRow;original:SqlBinaryOriginal;field:string;value:string|null}
+export interface SqlMixedEdit {key:SqlRow;original:SqlBinaryOriginal;changes:SqlRow;binaryChanges:Record<string,string|null>}
 const bad=()=>Error('INVALID_INPUT: 无法安全修改二进制字段')
 export function sqlBinarySpec(type:string):{max:number;fixed?:number}|undefined{
  const m=/^\s*(BINARY|VARBINARY)\s*\(\s*(\d+)\s*\)\s*$/i.exec(type)
@@ -42,21 +43,26 @@ export function prepareSqlBinaryInsert(fields:InsertField[]):{values:SqlRow;bina
 }
 function column(structure:OperationResult|null,field:string){return structure?.rows.find(r=>(r.name??r.Field)===field)}
 function generated(c:Record<string,string>){return /\b(?:VIRTUAL|STORED|PERSISTENT) GENERATED\b|HIDDEN/i.test(c.extra||c.Extra||'')}
-export function sqlBinaryOriginal(result:OperationResult,structure:OperationResult|null,keys:string[],row:number,field:string):SqlBinaryOriginal|undefined{
- if(!structure||structure.truncated||!structure.objectCapabilities?.update||!keys.length||keys.includes(field)||!result.rows[row])return
- const c=column(structure,field)
- if(!c||generated(c)||!sqlBinarySpec(c.type||c.Type||''))return
+export function sqlMixedOriginal(result:OperationResult,structure:OperationResult|null,keys:string[],row:number):SqlBinaryOriginal|undefined{
+ if(!structure||structure.truncated||!structure.objectCapabilities?.update||!keys.length||!result.rows[row])return
  const scalar=result.binaryRowOriginals?.[row]??result.rawRows?.[row],binary=result.binaryCells?.[row]||{}
- if(!scalar||!keys.every(k=>Object.hasOwn(scalar,k)&&scalar[k]!==null))return
+ if(!scalar||!keys.every(k=>Object.hasOwn(scalar,k)&&scalar[k]!==null&&scalar[k]!==undefined))return
  const columns=structure.rows.map(c=>c.name??c.Field)
- if(columns.length!==result.columns.length||columns.some(k=>!k||!result.columns.includes(k)||Object.hasOwn(scalar,k)===Object.hasOwn(binary,k)))return
+ if(columns.length!==result.columns.length||columns.some(k=>!k||!result.columns.includes(k)||Object.hasOwn(scalar,k)===Object.hasOwn(binary,k))||Object.keys(scalar).some(k=>!columns.includes(k)||scalar[k]===undefined||!!sqlBinarySpec(column(structure,k)?.type||column(structure,k)?.Type||'')&&scalar[k]!==null))return
  for(const name of Object.keys(binary)){
   const definition=column(structure,name)
   if(!definition||!sqlBinarySpec(definition.type||definition.Type||''))return
   try{validateSqlBinary(definition.type||definition.Type||'',binary[name]!)}catch{return}
  }
- if(!Object.hasOwn(binary,field)&&scalar[field]!==null)return
  return {scalar,binary}
+}
+export function sqlBinaryOriginal(result:OperationResult,structure:OperationResult|null,keys:string[],row:number,field:string):SqlBinaryOriginal|undefined{
+ if(keys.includes(field))return
+ const c=column(structure,field)
+ if(!c||generated(c)||!sqlBinarySpec(c.type||c.Type||''))return
+ const original=sqlMixedOriginal(result,structure,keys,row)
+ if(!original||!Object.hasOwn(original.binary,field)&&original.scalar[field]!==null)return
+ return original
 }
 export function prepareSqlBinaryEdit(result:OperationResult,structure:OperationResult|null,keys:string[],row:number,field:string,value:string|null):SqlBinaryEdit{
  const original=sqlBinaryOriginal(result,structure,keys,row,field),c=column(structure,field)

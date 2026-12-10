@@ -13,6 +13,7 @@ import { validateDatabaseName, protectedDatabase, databaseEncodingClause, normal
 import { compileMysqlFilter } from '../../shared/browse-filter'
 import { metric, metrics, mysqlFieldType, type ObjectInspection } from '../../shared/object-inspection'
 import { inspectSql, quoteIdentifier } from './sql-policy'
+import {validateGenerationBatch,validateGenerationOrder,type GenerationTarget} from '../../shared/multi-generation'
 import {validateMaskTarget,prepareMaskedSqlRows} from '../../shared/masked-append'
 import {sqlBinarySpec,validateSqlBinary} from '../../shared/sql-binary'
 import {serverProfileSql,readServerProfile} from '../../shared/server-profile'
@@ -215,6 +216,7 @@ export class MysqlOperations {
       case 'mysql.profile':return this.profile(operation,signal)
       case 'mysql.binaryInsert':return this.binaryInsert(operation,context,signal)
       case 'mysql.binaryUpdate':return this.binaryUpdate(operation,context,signal)
+      case 'mysql.mixedUpdateBatch':return this.mixedUpdateBatch(operation,context,signal)
       case 'mysql.inspect': return this.inspectObject(operation.database, operation.entity, signal)
       case 'mysql.structure': {
         const structure = await this.structure(operation.database, operation.entity, signal)
@@ -223,14 +225,14 @@ export class MysqlOperations {
           extra: column.extra, comment:column.comment, default:column.defaultValue??'', hasDefault:String(column.defaultValue!==undefined), engine: structure.engine,
           indexes: structure.indexes.filter(index => index.Column_name === column.name).map(index => `${index.Key_name}${Number(index.Non_unique) === 0 ? ' (unique)' : ''}`).join(', '),
         }))
-        let foreignKeys:ReturnType<typeof foreignKeyReferences>=[]
+        let foreignKeys:ReturnType<typeof foreignKeyReferences>=[],foreignKeysComplete=false
         if(structure.tableType==='BASE TABLE'||structure.tableType==='SYSTEM VERSIONED'){
           try{
             const data=await this.query('SELECT CONSTRAINT_NAME,COLUMN_NAME,REFERENCED_TABLE_SCHEMA,REFERENCED_TABLE_NAME,REFERENCED_COLUMN_NAME,ORDINAL_POSITION FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND REFERENCED_TABLE_NAME IS NOT NULL ORDER BY CONSTRAINT_NAME,ORDINAL_POSITION',[operation.database,operation.entity],signal,500)
-            if(!data.truncated)foreignKeys=foreignKeyReferences(this.records(data))
+            if(!data.truncated){const records=this.records(data);foreignKeys=foreignKeyReferences(records);foreignKeysComplete=foreignKeys.reduce((n,r)=>n+r.columns.length,0)===records.length}
           }catch(error){checkAborted(signal);if(this.closed)throw error}
         }
-        return { columns: ['name', 'type', 'nullable', 'key', 'extra','comment', 'default','hasDefault','engine', 'indexes'], rows, primaryKeys: structure.primaryKeys, foreignKeys, objectCapabilities:mysqlObjectCapabilities(structure.tableType,structure.engine,structure.primaryKeys.length>0) }
+        return { columns: ['name', 'type', 'nullable', 'key', 'extra','comment', 'default','hasDefault','engine', 'indexes'], rows, primaryKeys: structure.primaryKeys, foreignKeys, foreignKeysComplete, objectCapabilities:mysqlObjectCapabilities(structure.tableType,structure.engine,structure.primaryKeys.length>0) }
       }
       case 'mysql.begin': {
         requireWrite(context)
@@ -256,6 +258,7 @@ export class MysqlOperations {
       case 'mysql.update': return this.change(operation, context, signal)
       case 'mysql.updateBatch': return this.updateBatch(operation,context,signal)
       case 'mysql.delete': return this.change(operation, context, signal)
+      case 'mysql.generateTables':return this.generateTables(operation,context,signal)
       case 'mysql.maskedAppend':{
         requireWrite(context)
         if(this.transaction)throw Error('TRANSACTION_ACTIVE: 当前已有未完成事务')
@@ -491,6 +494,65 @@ export class MysqlOperations {
     if(result.header?.affectedRows!==1)throw Error('EDIT_CONFLICT: 记录已被修改或删除，请刷新后重试')
     return emptyResult('操作已完成',1)
   }
+  private async mixedUpdateBatch(operation:Extract<MysqlOperation,{action:'mysql.mixedUpdateBatch'}>,context:OperationContext,signal:AbortSignal):Promise<OperationResult>{
+    requireWrite(context)
+    if(!Array.isArray(operation.edits)||!operation.edits.length||operation.edits.length>MAX_ROWS||Buffer.byteLength(JSON.stringify(operation.edits))>MAX_BYTES)throw Error('LIMIT_EXCEEDED: 单批编辑最多 500 行和 2 MiB')
+    const structure=await this.structure(operation.database,operation.entity,signal)
+    this.assertBinaryTable(operation.database,structure,'update')
+    const atomic=structure.engine.toUpperCase()==='INNODB',existing=this.transaction
+    if(existing&&!atomic)throw Error('TRANSACTION_REQUIRED: 非事务表不能参与批量事务编辑')
+    const identities=new Set<string>(),columnNames=new Set(structure.columns.map(c=>c.name))
+    const edits=operation.edits.map(item=>{
+      const key=sqlRow(item.key,'主键'),scalar=sqlRow(item.original.scalar,'原始记录'),binary=this.binaryValues(item.original.binary,structure,false)
+      const changes=sqlRow(item.changes,'修改值'),rawBinary=plainObject(item.binaryChanges,'二进制修改值')
+      this.validateColumns(scalar,structure,false);this.validateColumns(changes,structure,true)
+      if(!structure.primaryKeys.length||Object.keys(key).length!==structure.primaryKeys.length||structure.primaryKeys.some(k=>!Object.hasOwn(scalar,k)||key[k]===null||key[k]===undefined||key[k]!==scalar[k])||structure.columns.some(c=>Object.hasOwn(scalar,c.name)===Object.hasOwn(binary,c.name)||Object.hasOwn(scalar,c.name)&&!!sqlBinarySpec(c.type)&&scalar[c.name]!==null))throw Error('INCOMPLETE_ROW: 编辑前请获取包含全部字段的原始记录')
+      const identity=JSON.stringify(structure.primaryKeys.map(k=>String(key[k])))
+      if(identities.has(identity))throw Error('INVALID_INPUT: 重复记录')
+      identities.add(identity)
+      const names=[...Object.keys(changes),...Object.keys(rawBinary)]
+      if(!names.length||new Set(names).size!==names.length||names.some(k=>!columnNames.has(k)||structure.primaryKeys.includes(k)))throw Error('INVALID_INPUT: 批量编辑不能修改主键')
+      const updates:Record<string,SqlValue|Buffer>=Object.create(null)
+      for(const [name,value] of Object.entries(changes)){
+        const c=structure.columns.find(c=>c.name===name)!
+        if(sqlBinarySpec(c.type)||Object.hasOwn(binary,name)||/\b(?:VIRTUAL|STORED|PERSISTENT) GENERATED\b|HIDDEN/i.test(c.extra)||value===null&&!c.nullable)throw Error('INVALID_INPUT: 无法安全修改二进制字段')
+        if(value!==scalar[name])updates[name]=value
+      }
+      for(const [name,value] of Object.entries(rawBinary)){
+        const c=structure.columns.find(c=>c.name===name)!
+        if(!sqlBinarySpec(c.type)||/\b(?:VIRTUAL|STORED|PERSISTENT) GENERATED\b|HIDDEN/i.test(c.extra)||value===null&&!c.nullable||value!==null&&typeof value!=='string')throw Error('INVALID_INPUT: 无法安全修改二进制字段')
+        const bytes=value===null?null:Buffer.from(validateSqlBinary(c.type,value as string),'base64')
+        const old=Object.hasOwn(binary,name)?binary[name]!:null
+        if(!(bytes===null&&old===null||Buffer.isBuffer(bytes)&&Buffer.isBuffer(old)&&bytes.equals(old)))updates[name]=bytes
+      }
+      return {scalar,binary,updates}
+    })
+    const where=structure.columns.map(c=>/^(?:char|varchar|tinytext|text|mediumtext|longtext|enum|set|json)\b/i.test(c.type)||sqlBinarySpec(c.type)?'CAST('+quoteIdentifier(c.name)+' AS BINARY) <=> CAST(? AS BINARY)':quoteIdentifier(c.name)+' <=> ?').join(' AND ')
+    const target=quoteIdentifier(operation.database)+'.'+quoteIdentifier(operation.entity)
+    let completed=0
+    if(atomic)await this.query(existing?'SAVEPOINT dbex_grid_mixed':'START TRANSACTION READ WRITE',[],signal,1,false)
+    try{
+      for(const edit of edits){
+        checkAborted(signal)
+        const names=Object.keys(edit.updates)
+        if(names.length){
+          const result=await this.query('UPDATE '+target+' SET '+names.map(n=>quoteIdentifier(n)+' = ?').join(', ')+' WHERE '+where+' LIMIT 1',[...names.map(n=>edit.updates[n]!),...structure.columns.map(c=>Object.hasOwn(edit.binary,c.name)?edit.binary[c.name]!:edit.scalar[c.name]!)],signal,1)
+          if(result.header?.affectedRows!==1)throw Error('EDIT_CONFLICT: 记录已被修改或删除，请刷新后重试')
+        }
+        completed++
+      }
+      if(atomic)await this.query(existing?'RELEASE SAVEPOINT dbex_grid_mixed':'COMMIT',[],signal,1,false)
+      return {...emptyResult('操作已完成',completed),gridBatch:{total:edits.length,completed,atomic}}
+    }catch(error){
+      if(atomic){
+        if(!this.closed&&!signal.aborted){try{await this.query(existing?'ROLLBACK TO SAVEPOINT dbex_grid_mixed':'ROLLBACK',[],signal,1,false);if(existing)await this.query('RELEASE SAVEPOINT dbex_grid_mixed',[],signal,1,false)}catch{this.destroy();throw Error('BATCH_UNCERTAIN: 写入结果待核对，请重新连接。')}}
+        else throw Error('BATCH_UNCERTAIN: 写入结果待核对，请重新连接。')
+        throw error
+      }
+      const failure=databaseError(error)
+      return {...emptyResult('批量编辑未全部完成',completed),gridBatch:{total:edits.length,completed,atomic:false,failed:true,uncertain:!failure.message.startsWith('EDIT_CONFLICT:'),error:failure.message}}
+    }
+  }
   private async profile(operation:Extract<MysqlOperation,{action:'mysql.profile'}>,signal:AbortSignal):Promise<OperationResult>{
     const structure=await this.structure(operation.database,operation.entity,signal)
     const column=structure.columns.find(c=>c.name===operation.field)
@@ -618,6 +680,39 @@ export class MysqlOperations {
       }
       const failure=databaseError(error)
       return {...emptyResult('批量编辑未全部完成',completed),gridBatch:{total:edits.length,completed,atomic:false,failed:true,uncertain:!failure.message.startsWith('EDIT_CONFLICT:'),error:failure.message}}
+    }
+  }
+
+  private async generateTables(operation:Extract<MysqlOperation,{action:'mysql.generateTables'}>,context:OperationContext,signal:AbortSignal):Promise<OperationResult>{
+    requireWrite(context)
+    if(this.transaction)throw Error('TRANSACTION_ACTIVE: 当前已有未完成事务')
+    const database=resourceName(operation.database,'数据库')
+    if(protectedDatabase(this.kind,database))throw Error('PROTECTED_DATABASE: 不允许新建或删除系统数据库')
+    const tables=validateGenerationBatch(operation.tables),targets:GenerationTarget[]=[],batches:{entity:string;rows:SqlRow[]}[]=[]
+    // Revalidate every table and dependency before opening the write transaction.
+    for(const table of tables){
+      const entity=resourceName(table.entity,'表'),structure=await this.structure(database,entity,signal)
+      const cap=mysqlObjectCapabilities(structure.tableType,structure.engine,structure.primaryKeys.length>0)
+      if(!cap.import||structure.engine.toUpperCase()!=='INNODB')throw Error('INVALID_INPUT: 多表生成仅支持 InnoDB 数据表')
+      const metadata=await this.query('SELECT CONSTRAINT_NAME,COLUMN_NAME,REFERENCED_TABLE_SCHEMA,REFERENCED_TABLE_NAME,REFERENCED_COLUMN_NAME,ORDINAL_POSITION FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND REFERENCED_TABLE_NAME IS NOT NULL ORDER BY CONSTRAINT_NAME,ORDINAL_POSITION',[database,entity],signal,500)
+      if(metadata.truncated)throw Error('INVALID_INPUT: 多表生成配置无效')
+      const records=this.records(metadata),references=foreignKeyReferences(records)
+      if(references.reduce((n,r)=>n+r.columns.length,0)!==records.length)throw Error('INVALID_INPUT: 多表生成配置无效')
+      targets.push({entity,references})
+      const rows=prepareMaskedSqlRows(table.rows,{columns:[],rows:structure.columns.map(c=>({name:c.name,type:c.type,nullable:String(c.nullable),extra:c.extra,hasDefault:String(c.defaultValue!==undefined),default:c.defaultValue??''})),objectCapabilities:cap})
+      batches.push({entity,rows})
+    }
+    validateGenerationOrder(database,targets,batches.map(t=>t.entity))
+    await this.query('START TRANSACTION READ WRITE',[],signal,1,false)
+    let affected=0
+    try{
+      for(const table of batches)for(const row of table.rows){checkAborted(signal);affected+=await this.insertRow(database,table.entity,row,signal)}
+      await this.query('COMMIT',[],signal,1,false)
+      return emptyResult('操作已完成',affected)
+    }catch(error){
+      if(!this.closed&&!signal.aborted){try{await this.query('ROLLBACK',[],signal,1,false)}catch{this.destroy();throw Error('BATCH_UNCERTAIN: 写入结果待核对，请重新连接。')}}
+      else throw Error('BATCH_UNCERTAIN: 写入结果待核对，请重新连接。')
+      throw error
     }
   }
 

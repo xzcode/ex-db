@@ -180,3 +180,19 @@ test('masked append validates destination and writes only masked values using th
  assert.equal(calls.at(-1)?.sql,'COMMIT')
  assert(!calls.some(c=>c.sql.includes('production')))
 })
+
+test('multi-table generation validates permission and commits one transaction, rolling back all tables on error',async()=>{
+ const op={action:'mysql.generateTables' as const,database:'test',tables:[{entity:'owners',rows:[{id:'1',name:'Parent'}]},{entity:'users',rows:[{id:'2',name:'Child'}]}],confirmed:true}
+ const ok=fixture()
+ await assert.rejects(ok.operations.execute(op,read),/READ_ONLY/)
+ assert.equal(ok.calls.length,0)
+ const result=await ok.operations.execute(op,write)
+ assert.equal(result.affectedRows,2)
+ assert.deepEqual(ok.calls.filter(c=>c.sql.startsWith('INSERT')).map(c=>c.sql.match(/INSERT INTO (\S+)/)?.[1]),['\x60test\x60.\x60owners\x60','\x60test\x60.\x60users\x60'])
+ assert.equal(ok.calls.filter(c=>c.sql==='START TRANSACTION READ WRITE').length,1)
+ assert.equal(ok.calls.at(-1)?.sql,'COMMIT')
+ const fail=fixture({failInsert:2})
+ await assert.rejects(fail.operations.execute(op,write),/DATABASE_ERROR/)
+ assert.equal(fail.calls.at(-1)?.sql,'ROLLBACK')
+ assert(!fail.calls.some(c=>c.sql==='COMMIT'))
+})

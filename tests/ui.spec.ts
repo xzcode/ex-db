@@ -134,7 +134,7 @@ async function installBridge(page: Page) {
 
         if(id==='ch')return [{id:database+'-events',label:'events',database,entity:'events',kind:'table',metrics:[{label:'存储引擎',value:'MergeTree'},{label:'记录数（估算）',value:'10'}]}]
         if(id==='maria')return [{id:database+'-seq',label:'seq',database,entity:'seq',kind:'table',objectType:'sequence',readOnly:true},{id:database+'-history',label:'history',database,entity:'history',kind:'table',objectType:'system-versioned',readOnly:true}]
-        if(id!=='mongo'){const name=renamedObjects[id+':'+database+':users']||'users';return [{ id: database + '-'+name, label: name, database, entity: name, kind: 'table' },...additions]}
+        if(id!=='mongo'){const name=renamedObjects[id+':'+database+':users']||'users';return [{ id: database + '-'+name, label: name, database, entity: name, kind: 'table' },...((window as any).__dbexMultiFixture?[{id:database+'-owners',label:'owners',database,entity:'owners',kind:'table'}]:[]),...additions]}
         if(!category)return [['collections','集合'],['views','视图'],['functions','函数'],['indexes','索引'],['pipelines','聚合管道'],['gridfs','GridFS 存储桶'],['queries','查询']].map(([key,label])=>({id:database+'-'+key,label,database,kind:'mongo-category',category:key}))
         if(category==='collections')return [...additions,{id:database+'-users',label:'users',database,entity:'users',kind:'collection',metrics:[{label:'文档数',value:'10'},{label:'数据大小',value:'2048',format:'bytes'}]},...((window as any).__dbexCatalogFixture?[{id:database+'-audit',label:'audit',database,entity:'audit',kind:'collection',metrics:[{label:'文档数',value:'2'},{label:'数据大小',value:'100',format:'bytes'}]}]:[])]
         if(category==='views')return [{id:database+'-users-view',label:'users_view',database,entity:'users_view',kind:'view',readOnly:true}]
@@ -183,12 +183,11 @@ async function installBridge(page: Page) {
          const stored=(window as any).__dbexSqlBinaryRows||((window as any).__dbexSqlBinaryRows=[{id:'1',name:'Ada',payload:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6ioAAAAASUVORK5CYII='},{id:'2',name:'Null',payload:null}])
          return {columns:['id','name','payload'],rows:stored.map((r:any)=>({id:r.id,name:r.name,payload:r.payload===null?'NULL':'base64:'+r.payload})),columnTypes:['BIGINT','VARCHAR','BLOB'],binaryCells:stored.map((r:any)=>r.payload===null?{}:{payload:r.payload}),binaryRowOriginals:stored.map((r:any)=>r.payload===null?{id:r.id,name:r.name,payload:null}:{id:r.id,name:r.name}),nullCells:stored.map((r:any)=>r.payload===null?[2]:[])}
         }
-        if(op.action==='mysql.binaryUpdate'&&(window as any).__dbexSqlBinaryFixture){
+        if(op.action==='mysql.mixedUpdateBatch'&&(window as any).__dbexSqlBinaryFixture){
          if((window as any).__dbexSqlBinaryConflict)throw Error('EDIT_CONFLICT: fixture conflict')
          const stored=(window as any).__dbexSqlBinaryRows
-         const row=stored.find((r:any)=>r.id===op.edit.key.id)
-         if(row)row.payload=op.edit.value
-         return {columns:[],rows:[],affectedRows:1,message:'操作已完成'}
+         for(const edit of op.edits){const row=stored.find((r:any)=>r.id===edit.key.id);if(row)Object.assign(row,edit.changes,edit.binaryChanges)}
+         return {columns:[],rows:[],affectedRows:op.edits.length,gridBatch:{total:op.edits.length,completed:op.edits.length,atomic:true},message:'操作已完成'}
         }
         if(op.action==='mysql.binaryInsert'&&(window as any).__dbexSqlBinaryFixture){
          const stored=(window as any).__dbexSqlBinaryRows
@@ -196,10 +195,11 @@ async function installBridge(page: Page) {
          return {columns:[],rows:[],affectedRows:1,message:'操作已完成'}
         }
         if(op.action==='mysql.profile'&&(window as any).__dbexSqlBinaryFixture)return {columns:[],rows:[],serverProfile:{field:op.field,type:'BIGINT',rows:'1000000',nonNull:'999999',nulls:'1',distinct:'2',unique:'1',min:'1',max:'9007199254740993',average:'4503599627370497.0',stddev:'12.5',frequencies:[{label:'1',count:'999998'},{label:'9007199254740993',count:'1'}],other:'0'}}
+        if(op.action==='mysql.generateTables')return {columns:[],rows:[],affectedRows:op.tables.reduce((n:number,t:any)=>n+t.rows.length,0),message:'操作已完成'}
         if(op.action==='mongo.maskedAppend'||op.action==='mysql.maskedAppend')return {columns:[],rows:[],affectedRows:op.rows?.length||op.documents?.length||0,message:'操作已完成'}
         if(op.action==='mysql.structure'&&(window as any).__dbexForeignFixture){
          const parent=op.entity==='owners',fields=parent?[{name:'tenant',type:'BIGINT',key:'PRI'},{name:'code',type:'BIGINT',key:'PRI'},{name:'label',type:'VARCHAR(100)',key:''}]:[{name:'id',type:'BIGINT',key:'PRI',extra:'auto_increment',nullable:'false'},{name:'name',type:'VARCHAR(100)',key:'',nullable:'false'},{name:'tenant_id',type:'BIGINT',key:'',nullable:'false'},{name:'owner_id',type:'BIGINT',key:'',nullable:'false'}]
-         return {...grid(fields),primaryKeys:parent?['tenant','code']:['id'],foreignKeys:parent?[]:[{name:'fk_owner',database:'app',entity:'owners',columns:['tenant_id','owner_id'],parentColumns:['tenant','code']}],objectCapabilities:{insert:true,update:true,delete:true,import:true,transactional:true}}
+         return {...grid(fields),primaryKeys:parent?['tenant','code']:['id'],foreignKeysComplete:true,foreignKeys:parent?[]:[{name:'fk_owner',database:'app',entity:'owners',columns:['tenant_id','owner_id'],parentColumns:['tenant','code']}],objectCapabilities:{insert:true,update:true,delete:true,import:true,transactional:true}}
         }
         if(op.action==='mysql.browse'&&!op.countOnly&&(window as any).__dbexForeignFixture){
          const parent=op.entity==='owners',values=parent?[{tenant:'42',code:'9007199254740993',label:'Parent A'},{tenant:'43',code:'9007199254740994',label:'Parent B'}]:[{id:'1',name:'Ada',tenant_id:'1',owner_id:'2'}]
@@ -3665,26 +3665,35 @@ test('Navicat SQL binary cell uses exact original bytes, stages upload and keeps
  await expect(field.getByRole('textbox',{name:'十六进制',exact:true})).toHaveValue('00 80 ff')
  await field.locator('.dialog-footer').getByRole('button',{name:'暂存修改',exact:true}).click()
  await expect(field).toHaveCount(0)
- expect(await page.evaluate(()=> (window as any).__dbexCalls.some((c:any)=>c.action==='mysql.binaryUpdate'))).toBe(false)
+ expect(await page.evaluate(()=> (window as any).__dbexCalls.some((c:any)=>c.action==='mysql.mixedUpdateBatch'))).toBe(false)
  await expect(cell(0)).toContainText('AID/')
- await w.getByRole('button',{name:'保存表格修改',exact:true}).click()
- const first=await page.evaluate(()=> (window as any).__dbexCalls.find((c:any)=>c.action==='mysql.binaryUpdate'))
- expect(first.edit.key).toEqual({id:'1'})
- expect(first.edit.original.scalar).toEqual({id:'1',name:'Ada'})
- expect(first.edit.original.binary.payload).toMatch(/^iVBORw0KGgo/)
- expect(first.edit.value).toBe('AID/')
+ const nameCell=w.locator('tr[data-row-index="0"] [data-grid-field="name"]')
+ await nameCell.dblclick()
+ await nameCell.locator('input').fill('Updated')
+ await nameCell.locator('input').press('Enter')
+ await cell(1).dblclick()
+ await field.getByRole('button',{name:'清空二进制数据',exact:true}).click()
+ await field.locator('.dialog-footer').getByRole('button',{name:'暂存修改',exact:true}).click()
+ await w.getByRole('button',{name:'保存全部修改',exact:true}).click()
+ const first=await page.evaluate(()=> (window as any).__dbexCalls.find((c:any)=>c.action==='mysql.mixedUpdateBatch'))
+ expect(first.edits[0].key).toEqual({id:'1'})
+ expect(first.edits[0].original.scalar).toEqual({id:'1',name:'Ada'})
+ expect(first.edits[0].original.binary.payload).toMatch(/^iVBORw0KGgo/)
+ expect(first.edits[0].binaryChanges.payload).toBe('AID/')
+ expect(first.edits[0].changes).toEqual({name:'Updated'})
+ expect(first.edits[1].binaryChanges.payload).toBe('')
  await expect(w.getByRole('button',{name:'保存表格修改',exact:true})).toBeDisabled()
  await cell(0).dblclick()
  await field.getByRole('button',{name:'设为 NULL',exact:true}).click()
  await field.locator('.dialog-footer').getByRole('button',{name:'暂存修改',exact:true}).click()
  await w.getByRole('button',{name:'保存表格修改',exact:true}).click()
- await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mysql.binaryUpdate').at(-1)?.edit.value)).toBe(null)
+ await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mysql.mixedUpdateBatch').at(-1)?.edits[0].binaryChanges.payload)).toBe(null)
  await expect(cell(0)).toContainText('NULL')
  await cell(1).dblclick()
- await field.getByRole('button',{name:'清空二进制数据',exact:true}).click()
+ await field.getByRole('button',{name:'设为 NULL',exact:true}).click()
  await field.locator('.dialog-footer').getByRole('button',{name:'暂存修改',exact:true}).click()
  await w.getByRole('button',{name:'保存表格修改',exact:true}).click()
- await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mysql.binaryUpdate').at(-1)?.edit.value)).toBe('')
+ await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mysql.mixedUpdateBatch').at(-1)?.edits[0].binaryChanges.payload)).toBe(null)
  await expect(w.getByRole('button',{name:'保存表格修改',exact:true})).toBeDisabled()
  await w.getByRole('button',{name:'新增',exact:true}).click()
  await w.locator('.sql-insert-row').getByLabel('新增 name',{exact:true}).fill('New')
@@ -3871,4 +3880,37 @@ test('Navicat masking profile loads opt-in fields and transfers only reviewed ou
  await expect(dialog.getByRole('button',{name:'传输脱敏数据',exact:true})).toBeDisabled()
  await dialog.getByRole('button',{name:'取消',exact:true}).click()
  await expect(w.locator('tr[data-row-index="0"]')).toContainText('Ada')
+})
+
+test('Navicat multi-table generation previews parent-first order and submits exact reviewed rows together',async({page})=>{
+ await page.evaluate(()=>{
+  (window as any).__dbexForeignFixture=true;(window as any).__dbexMultiFixture=true
+  const rule=(mode:string,a='',b='')=>({mode,a,b})
+  const field=(name:string,type:string,mode:string,a='',b='')=>({name,type,rule:rule(mode,a,b)})
+  const profile=(entity:string,id:string,fields:any[],count:number,foreign:any[]=[])=>({id,name:'Seed '+entity,tool:'generation',connectionId:'sql',kind:'mysql',database:'app',entity,updatedAt:new Date().toISOString(),settings:{count,fields,foreign}})
+  localStorage.setItem('mock.data-tool-profiles',JSON.stringify([
+   profile('owners','owner-seed',[field('tenant','BIGINT','sequence','42','1'),field('code','BIGINT','sequence','9007199254740993','1'),field('label','VARCHAR(100)','text','Parent ')],2),
+   profile('users','user-seed',[field('id','BIGINT','default'),field('name','VARCHAR(100)','name'),field('tenant_id','BIGINT','default'),field('owner_id','BIGINT','default')],3,[{reference:'fk_owner',mode:'cycle'}])
+  ]))
+ })
+ await connect(page,'MySQL Local');await openUsers(page)
+ const w=page.locator('.workbench:visible'),dialog=page.getByRole('dialog',{name:'多表数据生成',exact:true})
+ await w.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await w.getByRole('button',{name:'多表数据生成',exact:true}).click()
+ await expect(dialog.getByLabel('规则配置 users',{exact:true})).toHaveValue('user-seed')
+ await dialog.getByLabel('选择数据表',{exact:true}).selectOption('owners')
+ await dialog.getByRole('button',{name:'添加数据表',exact:true}).click()
+ await dialog.getByRole('button',{name:'生成预览',exact:true}).click()
+ await expect(dialog.locator('.multi-preview .editor-toolbar')).toContainText('1. owners (2)')
+ await expect(dialog.locator('.multi-preview .editor-toolbar')).toContainText('2. users (3)')
+ await dialog.getByRole('button',{name:'2. users (3)',exact:true}).click()
+ await expect(dialog.locator('.multi-preview tbody tr')).toHaveCount(3)
+ await expect(dialog.locator('.multi-preview tbody')).toContainText('9007199254740994')
+ expect(await page.evaluate(()=> (window as any).__dbexCalls.some((c:any)=>c.action==='mysql.generateTables'))).toBe(false)
+ await dialog.getByRole('button',{name:'确认新增',exact:true}).click()
+ await expect(dialog).toContainText('已新增 5 条记录')
+ const op=await page.evaluate(()=> (window as any).__dbexCalls.find((c:any)=>c.action==='mysql.generateTables'))
+ expect(op.tables.map((t:any)=>t.entity)).toEqual(['owners','users'])
+ expect(op.tables[1].rows.map((r:any)=>[r.tenant_id,r.owner_id])).toEqual([['42','9007199254740993'],['43','9007199254740994'],['42','9007199254740993']])
+ await expect(dialog.getByRole('button',{name:'确认新增',exact:true})).toBeDisabled()
 })

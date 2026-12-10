@@ -1,7 +1,7 @@
 import type {OperationResult} from './types'
 export interface SqlTraceEntry{sql:string;parameterCount:number;status:'success'|'failed';durationMs:number}
 export interface GridHistoryEntry{id:number;time:number;action:string;target:string;status:'success'|'failed'|'partial';durationMs:number;affectedRows?:number;error?:string;statements:SqlTraceEntry[];truncated?:boolean}
-export const gridHistoryActions=new Set(['mysql.structure','mysql.browse','mysql.profile','mysql.binaryInsert','mysql.binaryUpdate','mysql.maskedAppend','mysql.insert','mysql.update','mysql.updateBatch','mysql.delete','mysql.import','mysql.begin','mysql.commit','mysql.rollback','mongo.find','mongo.count','mongo.profile','mongo.maskedAppend','mongo.insert','mongo.replace','mongo.replaceBatch','mongo.delete','mongo.indexes'])
+export const gridHistoryActions=new Set(['mysql.structure','mysql.browse','mysql.profile','mysql.binaryInsert','mysql.binaryUpdate','mysql.mixedUpdateBatch','mysql.maskedAppend','mysql.generateTables','mysql.insert','mysql.update','mysql.updateBatch','mysql.delete','mysql.import','mysql.begin','mysql.commit','mysql.rollback','mongo.find','mongo.count','mongo.profile','mongo.maskedAppend','mongo.insert','mongo.replace','mongo.replaceBatch','mongo.delete','mongo.indexes'])
 export const sqlTraceActions=new Set([...gridHistoryActions].filter(a=>a.startsWith('mysql.')))
 export function appendGridHistory(previous:GridHistoryEntry[],action:string,target:string,started:number,next?:OperationResult,error?:string):GridHistoryEntry[]{
  if(!gridHistoryActions.has(action))return previous

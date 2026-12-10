@@ -146,9 +146,7 @@ and [MySQL binary casting rules](https://dev.mysql.com/doc/refman/8.4/en/cast-fu
   including every original binary byte, before updating. A primary key,
   complete bounded original, writable base table and explicit write
   confirmation are required. Existing query results remain read-only for
-  binary edits. Existing preview and payload limits remain; one binary cell
-  is staged at a time, and ordinary edits of binary-bearing rows are not
-  enabled by this feature.
+  binary edits. Existing preview and payload limits remain; binary and ordinary edits now share the mixed-row staging path described below.
 - Optional image thumbnails for exact SQL binary and BSON binary cells.
   The per-object grid layout stores the preference; raster data URLs are
   used without fetching remote images or rendering SVG/HTML.
@@ -246,10 +244,44 @@ and [Navicat masking workflow](https://www.navicat.com/en/company/aboutus/blog/4
   before starting another job. Database constraints, triggers and external
   concurrent schema changes remain server responsibilities.
 
-Still pending: one multi-table generation job with dependency ordering and
-transaction orchestration; cross-connection and cross-engine masking
-transfer, larger streaming generation/masking, wider complex-value profiling,
-and ordinary mixed-field batch editing of binary-bearing SQL rows.
+## Mixed binary/scalar grid editing and multi-table generation
+
+References: [Navicat 18 relational data editor](https://www.navicat.com/manual/online_manual/en/navicat_18/win_manual/data_rdbms.html)
+and [Navicat database test data generation](https://www3.navicat.com/en/company/aboutus/blog/3974-database-test-data-generation-made-easy-with-navicat).
+
+- MySQL/MariaDB ordinary fields and binary fields now share a staged grid
+  batch. Exact nonbinary originals and original binary bytes must cover
+  the complete row and its scalar primary key. Multiple binary/scalar
+  fields in one row are updated in one bound statement. InnoDB batches
+  are atomic (or use a savepoint inside the user's transaction); supported
+  nontransactional tables report partial completion. NULL and empty
+  binary values remain distinct. Row/column-scope saves commit all staged
+  fields for the affected rows in mixed mode. Successfully committed rows
+  remain locked until refresh, avoiding stale rebasing after server-side
+  triggers or generated values. Incomplete originals, oversized binary
+  values, unsupported binary types, primary-key changes and ambiguous
+  query-result binary writes remain blocked. Existing 2 MiB/500-row batch
+  limits remain; the full exact original counts toward the payload.
+- Multi-table generation opens from a MySQL/MariaDB table editor and uses
+  saved per-table generation profiles within the same database. Select up
+  to ten InnoDB tables, read their current structure and complete FK
+  metadata, then preview in automatically sorted parent-before-child order.
+  Composite foreign keys sourced from a parent in the job use its reviewed
+  generated values, not guessed auto-increment keys. Explicitly generate
+  every referenced parent key in the profile; if the parent is outside the
+  batch (including self-references), use bounded existing parent records.
+  Cross-table cycles are rejected rather than disabling FK constraints.
+  The whole preview is exportable as JSON. Backend checks current schema,
+  target engine, dependency order, and rows again, then appends all tables
+  in one confirmed transaction. A failed child insertion rolls back
+  parent inserts too. Existing active transactions are not accepted.
+  Each batch is bounded to 10 tables, 500 total records and 2 MiB, and
+  follows the normal operation timeout and actual server constraints.
+  There is no implicit truncation, replacement, or automatic retry.
+
+Still pending: cross-connection and cross-engine masking transfer, larger
+streaming generation/masking, wider complex-value profiling, and additional
+data-analysis charts.
 No server raw-expression execution or automatic save on row changes has been
 enabled. New UI strings have English and Traditional Chinese translations;
 other locales retain the existing English fallback for new strings.
