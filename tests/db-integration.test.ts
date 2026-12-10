@@ -343,3 +343,46 @@ test('MongoDB real database: native query signatures and typed guarded writes', 
   assert.equal(await collection.countDocuments(),0)
  }finally{await client.db(database).dropDatabase().catch(()=>{});await operations.close().catch(()=>{});await client.close()}
 })
+
+test('MySQL and MongoDB real databases: reviewed cross-engine masked append preserves exact values and source records', {skip:!enabled,timeout:90_000},async()=>{
+ const {MigrationService}=await import('../src/main/migration/service')
+ const sqlUrl=localUrl('MYSQL_URL','mysql://root:dbex-test@127.0.0.1:3306'),mongoUri=localUrl('MONGODB_URI','mongodb://127.0.0.1:27017')
+ const url=new URL(sqlUrl),ssh={enabled:false,host:'',port:22,username:'',authMode:'password' as const},tls={enabled:false}
+ const sqlConfig={name:'SQL fixture',kind:'mysql' as const,host:url.hostname,port:Number(url.port||3306),username:decodeURIComponent(url.username),password:decodeURIComponent(url.password),ssh,tls}
+ const mongoConfig={name:'Mongo fixture',kind:'mongodb' as const,host:'127.0.0.1',port:27017,uri:mongoUri,ssh,tls}
+ const sourceDb=name(),targetDb=name(),mongoDb=name()
+ const sql=await mysql.createConnection({uri:sqlUrl,supportBigNumbers:true,bigNumberStrings:true,decimalNumbers:false})
+ const mongo=await new MongoClient(mongoUri).connect()
+ const service=new MigrationService(id=>id==='mongo'?mongoConfig:sqlConfig)
+ try{
+  await sql.query('CREATE DATABASE '+sourceDb)
+  await sql.query('CREATE DATABASE '+targetDb)
+  await sql.query('CREATE TABLE '+sourceDb+'.records (id BIGINT PRIMARY KEY, name VARCHAR(64) NOT NULL, amount DECIMAL(30,8) NOT NULL) ENGINE=InnoDB')
+  await sql.execute('INSERT INTO '+sourceDb+'.records VALUES (?,?,?)',['9007199254740993','Original fixture','9007199254740993.12345678'])
+  await sql.query('CREATE TABLE '+targetDb+'.masked (id BIGINT AUTO_INCREMENT PRIMARY KEY, alias VARCHAR(64) NOT NULL, amount DECIMAL(30,8) NOT NULL) ENGINE=InnoDB')
+  await mongo.db(mongoDb).createCollection('masked')
+  const fields=[{source:'name',target:'alias',sourceType:'TEXT',conversion:'auto' as const},{source:'amount',target:'amount',sourceType:'DECIMAL(30,8)',conversion:'auto' as const}]
+  const request={sourceDatabase:sourceDb,sourceEntity:'records',targetConnectionId:'mongo',targetDatabase:mongoDb,targetEntity:'masked',fields,rows:[{name:'person-1',amount:'9007199254740993.12345678'}]}
+  const preview=await service.previewMasked(1,'source-sql',sqlConfig,request)
+  assert.deepEqual(preview.sample[0]?.amount,{$numberDecimal:'9007199254740993.12345678'})
+  assert.equal(await mongo.db(mongoDb).collection('masked').countDocuments(),0)
+  assert.equal(await service.runMasked(1,'source-sql',sqlConfig,preview.id),1)
+  const doc=await mongo.db(mongoDb).collection('masked').findOne({})
+  assert.equal(doc?.alias,'person-1')
+  assert.equal(doc?.amount.toString(),'9007199254740993.12345678')
+  const reverse={sourceDatabase:mongoDb,sourceEntity:'masked',targetConnectionId:'sql',targetDatabase:targetDb,targetEntity:'masked',fields:[{source:'alias',target:'alias',sourceType:'BSON',conversion:'auto' as const},{source:'amount',target:'amount',sourceType:'BSON',conversion:'auto' as const}],rows:[{alias:'person-2',amount:{$numberDecimal:'9007199254740993.12345678'}}]}
+  const reversePreview=await service.previewMasked(1,'source-mongo',mongoConfig,reverse)
+  assert.equal(await service.runMasked(1,'source-mongo',mongoConfig,reversePreview.id),1)
+  const [written]=await sql.query('SELECT alias,amount FROM '+targetDb+'.masked')
+  assert.deepEqual(JSON.parse(JSON.stringify(written)),[{alias:'person-2',amount:'9007199254740993.12345678'}])
+  await assert.rejects(service.previewMasked(1,'source-sql',sqlConfig,{...request,targetConnectionId:'sql',targetDatabase:sourceDb,targetEntity:'records'}),/同一数据库/)
+  const [original]=await sql.query('SELECT name,amount FROM '+sourceDb+'.records')
+  assert.deepEqual(JSON.parse(JSON.stringify(original)),[{name:'Original fixture',amount:'9007199254740993.12345678'}])
+  assert.equal(await mongo.db(mongoDb).collection('masked').countDocuments(),1)
+ }finally{
+  await service.closeAll()
+  await Promise.allSettled([sql.query('DROP DATABASE IF EXISTS '+targetDb),mongo.db(mongoDb).dropDatabase()])
+  await sql.query('DROP DATABASE IF EXISTS '+sourceDb).catch(()=>{})
+  await sql.end();await mongo.close()
+ }
+})

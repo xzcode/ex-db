@@ -84,6 +84,11 @@
 - Multi-table generation uses saved recipes and current foreign-key
   metadata to preview parent-before-child batches, preserve generated
   composite keys, and append all selected InnoDB tables transactionally.
+- Cross-connection and cross-engine masked transfer supports existing
+  MySQL/MariaDB/MongoDB targets, explicit mappings and type conversion,
+  a reviewed one-use target preview, physical identity/schema checks and
+  native confirmation. The source session can remain read-only; only
+  converted masked output is appended through isolated migration endpoints.
 - See [grid editing reference and scope](GRID_EDITING.md).
   SQLite and ClickHouse insertion interfaces are unchanged.
 - The macOS native output must pass CI and visual inspection before

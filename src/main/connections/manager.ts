@@ -38,6 +38,8 @@ export class SessionManager {
     return result
   }
   info(id: string): SessionInfo { return { ...this.session(id).info } }
+  /** Main-process only: verify the actual live source endpoint, not a changed saved recipe. */
+  maskingSourceConfig(id:string):ConnectionConfig{return structuredClone(this.session(id).config)}
   redact(message: string, extra?: ConnectionConfig): string {
     const values = [...this.sessions.values()].flatMap(session => secretValues(session.config))
     if (extra) values.push(...secretValues(extra))

@@ -303,6 +303,9 @@ export interface DbExAPI {
   getDataDifference(id:string,recordId:number):Promise<import('./data-compare').CompareDetail>
   cancelDataCompare(id:string):Promise<void>
   closeDataCompare():Promise<void>
+  previewMaskedTransfer(id:string,input:import('./masked-transfer').MaskTransferRequest):Promise<import('./masked-transfer').MaskTransferPlan>
+  runMaskedTransfer(id:string,planId:string):Promise<number>
+  discardMaskedTransfer(id:string,planId:string):Promise<void>
   migrationFields(id:string,database:string,name:string):Promise<import('./migration').MigrationField[]>
   listMigrationTemplates():Promise<import('./migration').MigrationTemplate[]>
   saveMigrationTemplate(input:{name:string;request:import('./migration').MigrationRequest},id?:string):Promise<import('./migration').MigrationTemplate>

@@ -279,9 +279,45 @@ and [Navicat database test data generation](https://www3.navicat.com/en/company/
   follows the normal operation timeout and actual server constraints.
   There is no implicit truncation, replacement, or automatic retry.
 
-Still pending: cross-connection and cross-engine masking transfer, larger
-streaming generation/masking, wider complex-value profiling, and additional
-data-analysis charts.
+## Cross-connection masked transfer
+
+Reference: [Navicat 18 masking transfer workflow](https://help.navicat.com/hc/en-us/articles/64247211774873-How-do-I-mask-data-while-transferring-it-to-another-database).
+
+- In the masking dialog, select Cross-connection transfer, a separate
+  saved destination connection, an existing database and target object.
+  MySQL, MariaDB and MongoDB are supported in either direction. The source
+  session may remain read-only. Optional catalog/field lookup reads metadata;
+  MongoDB destination field names are entered explicitly.
+- Map only fields present in the reviewed masking output. Use explicit
+  field renames and the existing migration conversion rules (automatic,
+  text, integer, decimal, double, Boolean, binary, EJSON, ObjectId).
+  Replacements and hashes of SQL fields are treated as text, not their
+  original SQL numeric type. Unmapped source fields are not retrieved or
+  transferred. Missing values, unsupported conversions, precision loss,
+  incompatible SQL column types and required-field omissions are rejected.
+- The main process opens isolated endpoint connections and checks server
+  identity, target schema and MongoDB collection identity where applicable.
+  It prepares a transient, source-session/window-bound, single-use plan
+  containing only the converted masked output. The renderer displays a
+  converted preview before a separate native confirmation of destination
+  and record count. Configuration, identity and target schema are checked
+  again before writing. The plan expires after ten minutes, is discarded
+  when replaced/closed, and is never persisted in migration history.
+- Existing migration endpoint append paths enforce strict SQL settings and
+  foreign-key checks, use an InnoDB transaction, and reject special or
+  trigger-dependent SQL objects. MongoDB targets must be ordinary existing
+  collections (no capped, time-series, clustered or encrypted collections).
+  Ordered MongoDB insertion may partially succeed. An uncertain or attempted
+  write consumes the plan, requiring the user to check the destination
+  before starting again. No source record reread, auto-create, in-place
+  modification, upsert or destructive replacement is performed.
+- Limits remain 500 loaded source records and 2 MiB of request/converted
+  output; target-side constraints and timeout still apply. The supported
+  conversion set is intentionally conservative rather than promising
+  arbitrary lossless cross-engine conversion.
+
+Still pending: larger streaming generation/masking, wider complex-value
+profiling, additional data-analysis charts, and job automation.
 No server raw-expression execution or automatic save on row changes has been
 enabled. New UI strings have English and Traditional Chinese translations;
 other locales retain the existing English fallback for new strings.

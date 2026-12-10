@@ -80,6 +80,14 @@ async function installBridge(page: Page) {
       async listDataDifferences(id:string,filter:string,offset:number,limit:number){calls.push({action:'listDataDifferences',id,filter,offset,limit});const all=[{id:1,kind:'changed',key:'{"id":"9223372036854775807"}'},{id:2,kind:'source-only',key:'{"id":2}'},{id:3,kind:'target-only',key:'{"id":3}'}];const items=filter==='all'?all:all.filter(v=>v.kind===filter);return {items:items.slice(offset,offset+limit),total:items.length,offset,limit}},
       async getDataDifference(id:string,recordId:number){calls.push({action:'getDataDifference',id,recordId});return {id:recordId,kind:'changed',key:'{"id":"9223372036854775807"}',source:'{"name":"source"}',target:'{"name":"target"}',sourceTruncated:false,targetTruncated:false,changedFields:['name']}},
       async cancelDataCompare(id:string){if(compareJob?.id===id)compareJob.state='cancelled'},
+      async previewMaskedTransfer(id:string,request:any){
+        calls.push({action:'previewMaskedTransfer',id,request})
+        const rows=request.rows.map((r:any)=>Object.fromEntries(request.fields.filter((f:any)=>Object.hasOwn(r,f.source)).map((f:any)=>[f.target,r[f.source]])))
+        const plan={id:'mask-cross-plan',sourceLabel:'Source / '+request.sourceDatabase,targetLabel:'Target / '+request.targetDatabase+'/'+request.targetEntity,targetKind:configs.find(c=>c.id===request.targetConnectionId)?.kind,count:rows.length,fields:request.fields.map((f:any)=>f.target),sample:rows.slice(0,20),expiresAt:Date.now()+600000}
+        ;(window as any).__dbexMaskedPlan=plan;return structuredClone(plan)
+      },
+      async discardMaskedTransfer(id:string,planId:string){calls.push({action:'discardMaskedTransfer',id,planId});if((window as any).__dbexMaskedPlan?.id===planId)(window as any).__dbexMaskedPlan=null},
+      async runMaskedTransfer(id:string,planId:string){calls.push({action:'runMaskedTransfer',id,planId});const plan=(window as any).__dbexMaskedPlan;if(!plan||plan.id!==planId)throw Error('MASK_TRANSFER: 脱敏传输预览已失效，请重新预览');(window as any).__dbexMaskedPlan=null;return plan.count},
       async migrationCatalog(id:string,database?:string){
         calls.push({action:'migrationCatalog',id,database})
         return {kind:id==='mongo'?'mongodb':'mysql',databases:id==='sql2'?['other']:['app'],...(database?{objects:id==='mongo'?[{name:'users',type:'collection',engine:'MongoDB'},{name:'audit',type:'collection',engine:'MongoDB'}]:[{name:'users',type:'BASE TABLE',engine:'InnoDB'},{name:'audit',type:'BASE TABLE',engine:'InnoDB'},{name:'user_view',type:'VIEW'}]}:{})}
@@ -3913,4 +3921,37 @@ test('Navicat multi-table generation previews parent-first order and submits exa
  expect(op.tables.map((t:any)=>t.entity)).toEqual(['owners','users'])
  expect(op.tables[1].rows.map((r:any)=>[r.tenant_id,r.owner_id])).toEqual([['42','9007199254740993'],['43','9007199254740994'],['42','9007199254740993']])
  await expect(dialog.getByRole('button',{name:'确认新增',exact:true})).toBeDisabled()
+})
+
+test('Navicat cross-connection masking previews mapped output and transfers with the source still read-only',async({page})=>{
+ await connect(page,'Mongo Local');await openUsers(page)
+ const w=page.locator('.workbench:visible'),dialog=page.getByRole('dialog',{name:'数据脱敏',exact:true})
+ await w.getByRole('button',{name:'数据脱敏',exact:true}).click()
+ await dialog.getByLabel('脱敏方式 name',{exact:true}).selectOption('substitute')
+ await dialog.getByLabel('规则参数 name',{exact:true}).fill('person-')
+ await dialog.getByRole('button',{name:'生成脱敏预览',exact:true}).click()
+ await expect(dialog.locator('.mask-preview tbody tr')).toHaveCount(3)
+ await dialog.getByLabel('脱敏传输方式',{exact:true}).selectOption('cross')
+ const transfer=dialog.locator('.cross-mask-transfer')
+ await transfer.getByLabel('目标连接',{exact:true}).selectOption('sql2')
+ await transfer.getByLabel('目标数据库',{exact:true}).fill('other')
+ await transfer.getByLabel('目标表或集合',{exact:true}).fill('audit')
+ await transfer.getByLabel('目标字段 name',{exact:true}).fill('alias')
+ await expect(transfer.getByRole('button',{name:'预览目标转换',exact:true})).toBeDisabled()
+ await dialog.getByLabel('已检查脱敏输出，确认允许导出',{exact:true}).check()
+ await transfer.getByRole('button',{name:'预览目标转换',exact:true}).click()
+ await expect(transfer.locator('.cross-converted tbody tr')).toHaveCount(3)
+ await expect(transfer.locator('.cross-converted')).toContainText('alias')
+ const request=await page.evaluate(()=> (window as any).__dbexCalls.find((c:any)=>c.action==='previewMaskedTransfer').request)
+ expect(request.targetConnectionId).toBe('sql2')
+ expect(request.rows).toEqual([{name:'person-1'},{name:'person-2'},{name:'person-3'}])
+ expect(request.fields).toEqual([{source:'name',target:'alias',sourceType:'BSON',conversion:'auto'}])
+ expect(await page.evaluate(()=> (window as any).__dbexCalls.some((c:any)=>c.action==='runMaskedTransfer'))).toBe(false)
+ await transfer.getByLabel('确认目标和转换结果',{exact:true}).check()
+ await transfer.getByRole('button',{name:'传输脱敏数据',exact:true}).click()
+ await expect(transfer).toContainText('已向目标追加 3 条脱敏记录')
+ await expect(transfer.getByRole('button',{name:'传输脱敏数据',exact:true})).toBeDisabled()
+ await dialog.getByRole('button',{name:'取消',exact:true}).click()
+ await expect(w.getByRole('button',{name:'只读 · 启用写入',exact:true})).toBeVisible()
+ await expect(w.locator('tr[data-row-index="0"]')).toContainText('Ada')
 })
