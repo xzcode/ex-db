@@ -173,6 +173,7 @@ export type MysqlOperation =
   | ({ action: 'mysql.structure' | 'mysql.inspect' } & Entity)
   | {action:'mysql.databaseOptions'}
   | ({action:'mysql.tableDesign'} & Entity)
+  | ({action:'mysql.partitionInfo';limit?:number;offset?:number} & Entity)
   | ({action:'mysql.renameTable';newName:string} & Entity & Confirmed)
   | ({action:'mysql.objectBatch';database:string;mode:import('./object-batch').ObjectBatchMode;items:import('./object-batch').ObjectBatchTarget[]} & Confirmed)
   | ({action:'mysql.alterTable';baseline:import('./object-design').TableDesignSnapshot;changes:import('./object-design').TableChange[]} & Entity & Confirmed)

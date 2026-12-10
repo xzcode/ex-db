@@ -4,13 +4,14 @@ import {isMysqlFamily} from './relational-capabilities'
 import {createTableSql,designColumnSql,designIdentifier,designLiteral,integerType,newTableColumn,type TableColumnDraft,type TableDraft,type TableKind} from './table-designer'
 import {compileDesignExpression} from './design-expression'
 import {clickHouseCreateOptions,clickHouseSettings,type ClickHouseDesignOptions} from './clickhouse-design'
+import {nativeIndexClause,nativeIndexOptions,indexCapabilities,mysqlDesignFields,validateForeignProperties,mysqlPartitionClause,mysqlTableOptionClauses,type NativeDesignContext,type NativeIndexType,type IndexOptimizer,type MysqlPartitionDraft,type MysqlTableOptions} from './mysql-designer-options'
 export type IndexDirection='ASC'|'DESC'
-export interface DesignIndex{ name:string;columns:{name:string;direction:IndexDirection}[];unique:boolean;method?:'minmax'|'set'|'bloom_filter';granularity?:number }
-export interface DesignForeignKey{name:string;columns:string[];parent:string;parentColumns:string[];onDelete:'RESTRICT'|'CASCADE'|'SET NULL'|'NO ACTION';onUpdate:'RESTRICT'|'CASCADE'|'SET NULL'|'NO ACTION'}
+export interface DesignIndex{ name:string;columns:{name:string;direction:IndexDirection;prefix?:number}[];unique:boolean;nativeType?:NativeIndexType;comment?:string;optimizer?:IndexOptimizer;method?:'minmax'|'set'|'bloom_filter';granularity?:number }
+export interface DesignForeignKey{name:string;columns:string[];parent:string;parentDatabase?:string;parentColumns:string[];onDelete:'RESTRICT'|'CASCADE'|'SET NULL'|'NO ACTION';onUpdate:'RESTRICT'|'CASCADE'|'SET NULL'|'NO ACTION'}
 export interface DesignCheck{name:string;column:string;operator:'='|'!='|'<'|'<='|'>'|'>='|'IS NULL'|'IS NOT NULL';valueType:'text'|'number';value:string;expression?:string}
 export interface ExistingColumn{name:string;type:string;nullable:boolean;key:boolean;defaultExpression?:string;extra?:string;comment?:string;draft?:TableColumnDraft;collation?:string;protected?:boolean;nativeDefinition?:string}
-export interface ExistingIndex{name:string;definition:string;primary?:boolean;columns?:string[];droppable:boolean}
-export interface ExistingConstraint{name:string;definition:string;kind:'foreign'|'check'|'trigger'|'other';droppable?:boolean}
+export interface ExistingIndex{name:string;definition:string;primary?:boolean;columns?:string[];droppable:boolean;nativeType?:string;optimizer?:IndexOptimizer;comment?:string}
+export interface ExistingConstraint{name:string;definition:string;kind:'foreign'|'check'|'trigger'|'other';droppable?:boolean;foreign?:DesignForeignKey}
 export interface TableDesignSnapshot{kind:TableKind;database:string;entity:string;engine:string;definition:string;columns:ExistingColumn[];indexes:ExistingIndex[];constraints:ExistingConstraint[];options:Record<string,string>;revision:string;writable:boolean;primaryKeys?:string[];sqliteRebuild?:SqliteRebuildInfo}
 export type TableChange=
  | {kind:'add-column';column:TableColumnDraft}
@@ -19,6 +20,8 @@ export type TableChange=
  | {kind:'drop-column';name:string}
  | {kind:'add-index';index:DesignIndex}
  | {kind:'drop-index';name:string}
+ | {kind:'rename-index';name:string;next:string}
+ | {kind:'index-optimizer';name:string;optimizer:IndexOptimizer}
  | {kind:'add-foreign';foreign:DesignForeignKey}
  | {kind:'drop-foreign';name:string}
  | {kind:'set-primary';columns:string[]}
@@ -29,8 +32,8 @@ export type TableChange=
  | {kind:'clickhouse-options';orderExpression?:string;ttlExpression?:string;removeTtl?:boolean;settings?:Record<string,string>}
  | {kind:'materialize-column';name:string}
  | {kind:'materialize-index';name:string}
- | {kind:'options';encoding?:DatabaseEncoding;engine?:string;comment?:string}
-export interface ExtendedTableDraft extends TableDraft{indexes?:DesignIndex[];foreignKeys?:DesignForeignKey[];partitionColumns?:string[];checks?:DesignCheck[]}
+ | ({kind:'options';encoding?:DatabaseEncoding;engine?:string;comment?:string}&MysqlTableOptions)
+export interface ExtendedTableDraft extends TableDraft{indexes?:DesignIndex[];foreignKeys?:DesignForeignKey[];partitionColumns?:string[];checks?:DesignCheck[];mysqlPartition?:MysqlPartitionDraft;mysqlOptions?:MysqlTableOptions}
 export const designError=(message='表结构修改参数无效')=>Error('OBJECT_DESIGN: '+message)
 const q=designIdentifier
 function checkScope(kind:TableKind,database:string){
@@ -42,10 +45,13 @@ function verifyFields(kind:TableKind,fields:unknown,available:Set<string>):strin
  if(!Array.isArray(fields)||!fields.length||fields.length>32||fields.some(n=>typeof n!=='string'||!available.has(n))||!distinct(fields))throw designError('索引或约束字段无效')
  return fields.map(n=>q(kind,n))
 }
-export function indexClause(kind:TableKind,index:DesignIndex,available:Set<string>){
+export function indexClause(kind:TableKind,index:DesignIndex,available:Set<string>,ctx?:NativeDesignContext){
  if(!index||typeof index!=='object'||typeof index.unique!=='boolean'||!Array.isArray(index.columns))throw designError()
  const fields=verifyFields(kind,index.columns.map(v=>v?.name),available),name=q(kind,index.name)
  if(index.columns.some(v=>!['ASC','DESC'].includes(v.direction)))throw designError()
+ if(isMysqlFamily(kind)&&ctx?.version&&index.columns.some(c=>c.direction==='DESC')&&!indexCapabilities(kind,ctx.version).descending)throw designError('服务器版本不支持降序索引')
+ if(isMysqlFamily(kind)&&ctx)return nativeIndexClause(kind,index,ctx)
+ if(nativeIndexOptions(index))throw designError('当前引擎不支持 MySQL 原生索引属性')
  if(kind==='clickhouse'){
   if(index.unique||fields.length!==1||index.columns[0]?.direction!=='ASC'||!['minmax','set','bloom_filter'].includes(index.method||'')||!Number.isSafeInteger(index.granularity)||index.granularity!<1||index.granularity!>8192)throw designError('ClickHouse 跳数索引定义无效')
   return 'INDEX '+name+' '+fields[0]+' TYPE '+(index.method==='set'?'set(100)':index.method==='bloom_filter'?'bloom_filter(0.01)':'minmax')+' GRANULARITY '+index.granularity
@@ -57,7 +63,9 @@ export function foreignClause(kind:TableKind,foreign:DesignForeignKey,available:
  if(kind==='clickhouse'||!foreign||typeof foreign!=='object'||!Array.isArray(foreign.parentColumns)||!foreign.parentColumns.length||foreign.parentColumns.length>32||foreign.parentColumns.some(n=>typeof n!=='string')||!distinct(foreign.parentColumns)||!['RESTRICT','CASCADE','SET NULL','NO ACTION'].includes(foreign.onDelete)||!['RESTRICT','CASCADE','SET NULL','NO ACTION'].includes(foreign.onUpdate))throw designError('外键定义无效')
  const fields=verifyFields(kind,foreign.columns,available)
  if(fields.length!==foreign.parentColumns.length)throw designError('外键定义无效')
- return 'CONSTRAINT '+q(kind,foreign.name)+' FOREIGN KEY ('+fields.join(', ')+') REFERENCES '+(isMysqlFamily(kind)&&database?q(kind,database)+'.':'')+q(kind,foreign.parent)+' ('+foreign.parentColumns.map(v=>q(kind,v)).join(', ')+') ON DELETE '+foreign.onDelete+' ON UPDATE '+foreign.onUpdate
+ if(foreign.parentDatabase!==undefined&&(!isMysqlFamily(kind)||!database))throw designError('当前引擎不支持跨数据库外键')
+ const parentDb=isMysqlFamily(kind)?foreign.parentDatabase!==undefined?validateDatabaseName(kind,foreign.parentDatabase):database:undefined
+ return 'CONSTRAINT '+q(kind,foreign.name)+' FOREIGN KEY ('+fields.join(', ')+') REFERENCES '+(parentDb?q(kind,parentDb)+'.':'')+q(kind,foreign.parent)+' ('+foreign.parentColumns.map(v=>q(kind,v)).join(', ')+') ON DELETE '+foreign.onDelete+' ON UPDATE '+foreign.onUpdate
 }
 export function checkClause(kind:TableKind,check:DesignCheck,available:Set<string>){
  if(check&&typeof check==='object'&&check.expression!==undefined)return 'CONSTRAINT '+q(kind,check.name)+' CHECK ('+compileDesignExpression(kind,check.expression)+')'
@@ -78,8 +86,18 @@ export function createDesignStatements(kind:TableKind,db:string,draft:ExtendedTa
  let sql=createTableSql(kind,db,kind==='clickhouse'?{...draft,comment:undefined}:draft,metadata)
  const indexes=draft.indexes||[],foreign=draft.foreignKeys||[],checks=draft.checks||[],fields=new Set(draft.columns.map(c=>c.name))
  if(!Array.isArray(indexes)||indexes.length>500||!Array.isArray(foreign)||foreign.length>200||!distinct(indexes.map(i=>i.name))||!Array.isArray(checks)||checks.length>200||!distinct([...foreign,...checks].map(i=>i.name)))throw designError()
- const inline=[...indexes.filter(()=>kind!=='sqlite').map(i=>indexClause(kind,i,fields)),...foreign.map(f=>foreignClause(kind,f,fields,db)),...checks.map(c=>checkClause(kind,c,fields))]
+ const ctx:NativeDesignContext={engine:draft.engine||metadata?.defaultEngine,version:metadata?.serverVersion,fields:mysqlDesignFields(draft.columns)}
+ for(const f of foreign)validateForeignProperties(kind,f,ctx)
+ const inline=[...indexes.filter(()=>kind!=='sqlite').map(i=>indexClause(kind,i,fields,ctx)),...foreign.map(f=>foreignClause(kind,f,fields,db)),...checks.map(c=>checkClause(kind,c,fields))]
  if(inline.length){const suffix=sql.lastIndexOf('\n)');if(suffix<0)throw designError();sql=sql.slice(0,suffix)+',\n  '+inline.join(',\n  ')+sql.slice(suffix)}
+ if(draft.mysqlOptions!==undefined){
+  if(!isMysqlFamily(kind)||!draft.mysqlOptions||typeof draft.mysqlOptions!=='object'||Object.keys(draft.mysqlOptions).some(k=>!['rowFormat','autoIncrementStart'].includes(k)))throw designError()
+  const clauses=mysqlTableOptionClauses(draft.mysqlOptions,ctx.engine,draft.columns.some(c=>c.autoIncrement));if(clauses.length)sql+=' '+clauses.join(' ')
+ }
+ if(draft.mysqlPartition!==undefined){
+  if(!isMysqlFamily(kind))throw designError()
+  sql+=mysqlPartitionClause(kind,draft.mysqlPartition,draft.columns,indexes,foreign,ctx.engine)
+ }
  if(draft.partitionColumns?.length){
   if(kind!=='clickhouse'||draft.clickhouse?.partitionExpression)throw designError()
   const fieldsSql=verifyFields(kind,draft.partitionColumns,fields)
@@ -109,10 +127,12 @@ export function compileDesignChanges(snapshot:TableDesignSnapshot,changes:unknow
  checkScope(kind,db)
  if(!snapshot.writable||!Array.isArray(changes)||!changes.length||changes.length>200)throw designError('当前对象不支持修改')
  if(changes.some(c=>!c||typeof c!=='object'||Array.isArray(c)))throw designError()
+ if(changes.some(c=>c.kind==='rename-index'||c.kind==='index-optimizer')&&!isMysqlFamily(kind))throw designError('当前引擎不支持 MySQL 原生索引属性')
  if(kind==='sqlite'&&needsSqliteRebuild(changes as TableChange[])){
   const p=compileSqliteRebuild(snapshot,changes as TableChange[])
   return [...p.prepare,...p.checks,...p.finish]
  }
+ if(isMysqlFamily(kind)&&changes.some(c=>c.kind==='options'&&c.engine!==undefined&&String(c.engine).toUpperCase()!==snapshot.engine.toUpperCase())&&changes.some(c=>['add-index','add-foreign','rename-index','index-optimizer'].includes(c.kind)))throw designError('存储引擎转换请与索引和外键修改分开保存')
  const fields=new Map(snapshot.columns.map(c=>[c.name,c])),indexes=new Map(snapshot.indexes.map(i=>[i.name,i])),constraints=new Map(snapshot.constraints.map(c=>[c.name,c]))
  const target=q(kind,db)+'.'+q(kind,entity),result:string[]=[],alter:string[]=[],touched=new Set<string>()
  let primary=[...(snapshot.primaryKeys||snapshot.indexes.find(i=>i.primary)?.columns||snapshot.columns.filter(c=>c.key).map(c=>c.name))],primaryStaged=false
@@ -158,8 +178,8 @@ export function compileDesignChanges(snapshot:TableDesignSnapshot,changes:unknow
    case 'add-index':{
     const i=change.index
     if(!i||[...indexes.keys()].some(n=>n.toLowerCase()===i.name?.toLowerCase())||i.name?.toUpperCase()==='PRIMARY')throw designError('索引名称重复')
-    if(kind==='sqlite')result.push(sqliteIndexSql(db,entity,i,available));else add('ADD '+indexClause(kind,i,available))
-    indexes.set(i.name,{name:i.name,definition:'',columns:i.columns.map(c=>c.name),droppable:true});break
+    if(kind==='sqlite')result.push(sqliteIndexSql(db,entity,i,available));else add('ADD '+indexClause(kind,i,available,{engine:snapshot.engine,version:snapshot.options.serverVersion,fields:mysqlDesignFields([...fields.values()])}))
+    indexes.set(i.name,{name:i.name,definition:'',columns:i.columns.map(c=>c.name),droppable:true,nativeType:i.nativeType,optimizer:i.optimizer,comment:i.comment});break
    }
    case 'drop-index':{
     const i=indexes.get(change.name)
@@ -167,8 +187,20 @@ export function compileDesignChanges(snapshot:TableDesignSnapshot,changes:unknow
     if(kind==='sqlite')result.push('DROP INDEX '+q(kind,db)+'.'+q(kind,change.name));else add('DROP INDEX '+q(kind,change.name))
     indexes.delete(change.name);break
    }
+   case 'rename-index':{
+    const i=indexes.get(change.name)
+    if(!isMysqlFamily(kind)||!indexCapabilities(kind,snapshot.options.serverVersion).rename||!i||i.primary||!i.droppable||[...indexes.keys()].some(n=>n.toLowerCase()===change.next?.toLowerCase()))throw designError('索引不可重命名或名称重复')
+    add('RENAME INDEX '+q(kind,change.name)+' TO '+q(kind,change.next));indexes.delete(change.name);indexes.set(change.next,{...i,name:change.next});break
+   }
+   case 'index-optimizer':{
+    const i=indexes.get(change.name)
+    if(!isMysqlFamily(kind)||!indexCapabilities(kind,snapshot.options.serverVersion).optimizer||!i||i.primary||!i.optimizer||!['enabled','disabled'].includes(change.optimizer)||i.optimizer===change.optimizer)throw designError('该索引不支持此可见性修改')
+    add('ALTER INDEX '+q(kind,change.name)+(kind==='mysql'?(change.optimizer==='disabled'?' INVISIBLE':' VISIBLE'):(change.optimizer==='disabled'?' IGNORED':' NOT IGNORED')))
+    indexes.set(i.name,{...i,optimizer:change.optimizer});break
+   }
    case 'add-foreign':{
-    if(!isMysqlFamily(kind)||!change.foreign||constraints.has(change.foreign.name))throw designError('该引擎暂不支持直接修改外键')
+    if(!isMysqlFamily(kind)||!change.foreign||[...constraints.keys()].some(n=>n.toLowerCase()===change.foreign.name?.toLowerCase()))throw designError('该引擎暂不支持直接修改外键')
+    validateForeignProperties(kind,change.foreign,{engine:snapshot.engine,fields:mysqlDesignFields([...fields.values()])})
     add('ADD '+foreignClause(kind,change.foreign,available,db));constraints.set(change.foreign.name,{name:change.foreign.name,kind:'foreign',definition:''});break
    }
    case 'drop-foreign':{
@@ -226,7 +258,7 @@ export function compileDesignChanges(snapshot:TableDesignSnapshot,changes:unknow
    }
    case 'options':{
     if(kind==='clickhouse'){
-     if(change.engine!==undefined||change.encoding!==undefined||change.comment===undefined||snapshot.options.commentSupported!=='true')throw designError('该引擎暂不支持直接修改表选项')
+     if(change.engine!==undefined||change.encoding!==undefined||change.rowFormat!==undefined||change.autoIncrementStart!==undefined||change.comment===undefined||snapshot.options.commentSupported!=='true')throw designError('该引擎暂不支持直接修改表选项')
      add('MODIFY COMMENT '+designLiteral(change.comment,2048));break
     }
     if(!isMysqlFamily(kind))throw designError('该引擎暂不支持直接修改表选项')
@@ -238,6 +270,7 @@ export function compileDesignChanges(snapshot:TableDesignSnapshot,changes:unknow
     const encoding=databaseEncodingClause(change.encoding,metadata).trim()
     if(encoding)parts.push(encoding)
     if(change.comment!==undefined)parts.push('COMMENT='+designLiteral(change.comment,2048))
+    parts.push(...mysqlTableOptionClauses(change,change.engine||snapshot.engine,[...fields.values()].some(c=>c.draft?.autoIncrement||/auto_increment/i.test(c.extra||''))))
     if(!parts.length)throw designError()
     alter.push(...parts);break
    }

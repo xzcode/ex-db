@@ -157,13 +157,14 @@ async function installBridge(page: Page) {
         if(op.action==='mysql.objectBatch'||op.action==='mongo.objectBatch'){const created=op.items.filter((item:any)=>item.target).map((item:any)=>item.target);createdObjects[id+':'+op.database]=[...(createdObjects[id+':'+op.database]||[]),...created];return {columns:[],rows:[],affectedRows:op.items.length,objectBatch:{total:op.items.length,completed:op.items.map((item:any)=>item.entity),created},message:'操作已完成'}}
         if(op.action==='mysql.renameTable'){renamedObjects[id+':'+op.database+':'+op.entity]=op.newName;return {columns:[],rows:[],message:'操作已完成'}}
         if(op.action==='mysql.tableDesign'||op.action==='clickhouse.tableDesign'){
-         return {columns:[],rows:[],tableDesign:{kind:id==='ch'?'clickhouse':id==='maria'?'mariadb':'mysql',database:op.database,entity:op.entity,engine:id==='ch'?'MergeTree':'InnoDB',definition:'CREATE TABLE users (id BIGINT PRIMARY KEY, name VARCHAR(64))',revision:'fixture-schema',writable:true,primaryKeys:['id'],columns:[{name:'id',type:'BIGINT',key:true,nullable:false},{name:'name',type:'VARCHAR(64)',key:false,nullable:true,nativeDefinition:'`name` VARCHAR(64) NULL',draft:{name:'name',type:'VARCHAR',parameters:'64',nullable:true,key:false,autoIncrement:false,unsigned:false,defaultMode:'none',defaultValue:'',comment:''}}],indexes:[{name:'PRIMARY',definition:'PRIMARY (id)',primary:true,columns:['id'],droppable:false}],constraints:[],options:{comment:'fixture'}}}
+         return {columns:[],rows:[],tableDesign:{kind:id==='ch'?'clickhouse':id==='maria'?'mariadb':'mysql',database:op.database,entity:op.entity,engine:id==='ch'?'MergeTree':'InnoDB',definition:'CREATE TABLE users (id BIGINT PRIMARY KEY, name VARCHAR(64))',revision:'fixture-schema',writable:true,primaryKeys:['id'],columns:[{name:'id',type:'BIGINT',key:true,nullable:false},{name:'name',type:'VARCHAR(64)',key:false,nullable:true,nativeDefinition:'`name` VARCHAR(64) NULL',draft:{name:'name',type:'VARCHAR',parameters:'64',nullable:true,key:false,autoIncrement:false,unsigned:false,defaultMode:'none',defaultValue:'',comment:''}}],indexes:[{name:'PRIMARY',definition:'PRIMARY (id)',primary:true,columns:['id'],droppable:false},...((window as any).__dbexB3Fixture?[{name:'ix_name',definition:'BTREE (name)',columns:['name'],droppable:true,optimizer:'enabled',nativeType:'BTREE',comment:'fixture'}]:[])],constraints:[],options:{comment:'fixture',serverVersion:'8.4.0',rowFormat:'Dynamic'}}}
         }
+        if(op.action==='mysql.partitionInfo')return {columns:['name','method','expression','estimatedRows'],rows:[{name:'p0',method:'HASH',expression:'id',estimatedRows:'9007199254740993'}]}
         if(op.action==='mysql.alterTable'||op.action==='clickhouse.alterTable')return {columns:[],rows:[],message:'表结构已保存'}
         if(op.action==='mongo.collectionDesign')return {columns:[],rows:[],collectionDesign:{database:op.database,entity:op.entity,revision:'fixture-collection',identity:'fixture-id',settings:{validator:'{}',validationLevel:'strict',validationAction:'error'},options:'{}',indexes:['{"name":"_id_","key":{"_id":1}}'],writable:true}}
         if(op.action==='mongo.alterCollection')return {columns:[],rows:[],message:'集合结构已保存'}
         if(op.action==='redis.createKey'||op.action==='redis.designKey'||op.action==='redis.editMember')return {columns:[],rows:[],message:'操作已完成'}
-        if(op.action==='mysql.databaseOptions')return {columns:[],rows:[],databaseOptions:{defaultCharset:'utf8mb4',defaultCollation:'utf8mb4_general_ci',charsets:[{name:'utf8mb4',defaultCollation:'utf8mb4_general_ci'},{name:'latin1',defaultCollation:'latin1_swedish_ci'}],collations:[{name:'utf8mb4_general_ci',charset:'utf8mb4'},{name:'utf8mb4_bin',charset:'utf8mb4'},{name:'latin1_swedish_ci',charset:'latin1'}],engines:['InnoDB','MyISAM']}}
+        if(op.action==='mysql.databaseOptions')return {columns:[],rows:[],databaseOptions:{defaultCharset:'utf8mb4',defaultCollation:'utf8mb4_general_ci',defaultEngine:'InnoDB',serverVersion:'8.4.0',charsets:[{name:'utf8mb4',defaultCollation:'utf8mb4_general_ci'},{name:'latin1',defaultCollation:'latin1_swedish_ci'}],collations:[{name:'utf8mb4_general_ci',charset:'utf8mb4'},{name:'utf8mb4_bin',charset:'utf8mb4'},{name:'latin1_swedish_ci',charset:'latin1'}],engines:['InnoDB','MyISAM']}}
         if(op.action==='mysql.createTable'||op.action==='clickhouse.createTable'||op.action==='mongo.createCollection'){
          const key=id+':'+op.database,name=op.definition?.name||op.entity
          createdObjects[key]=[...(createdObjects[key]||[]),name];return {columns:[],rows:[],message:'操作已完成'}
@@ -4091,4 +4092,88 @@ test('B2 batch object operations use visible selected scope and explicit confirm
  await expect(dialog.locator('tbody tr')).toHaveCount(1)
  await expect(dialog.locator('tbody')).toContainText('owners_test')
  await dialog.getByRole('button',{name:'取消',exact:true}).click()
+})
+
+test('B3 new table native index attributes, partition controls and SQL preview stay consistent',async({page})=>{
+ await connect(page,'MySQL Local')
+ await page.locator('.resource-node[data-object-kind="database"]').first().click({button:'right'})
+ await page.locator('.database-context-menu').getByRole('button',{name:'新建表',exact:true}).click()
+ const d=page.getByRole('dialog',{name:'新建表',exact:true})
+ await d.getByLabel('表名称',{exact:true}).fill('b3_native')
+ await d.getByRole('button',{name:/添加字段/}).click()
+ await d.getByLabel('字段名称 2',{exact:true}).fill('title')
+ await d.getByLabel('字段类型 2',{exact:true}).selectOption('VARCHAR')
+ await d.getByLabel('长度 / 精度 2',{exact:true}).fill('100')
+ await d.getByLabel('默认值类型 2',{exact:true}).selectOption('null')
+ await d.getByLabel('允许 NULL 2',{exact:true}).uncheck()
+ await expect(d.getByLabel('默认值类型 2',{exact:true})).toHaveValue('none')
+ await d.getByRole('tab',{name:'索引',exact:true}).click()
+ await d.getByLabel('索引名称',{exact:true}).fill('ix_title')
+ await d.getByRole('button',{name:/添加字段/}).click()
+ await d.getByLabel('索引字段 1',{exact:true}).selectOption('title')
+ await d.getByLabel('索引方向 1',{exact:true}).selectOption('DESC')
+ await d.getByLabel('索引前缀长度 1',{exact:true}).fill('25')
+ await d.getByLabel('索引注释',{exact:true}).fill('title prefix')
+ await d.getByLabel('索引优化器状态',{exact:true}).selectOption('disabled')
+ await d.getByRole('button',{name:'添加索引',exact:true}).click()
+ await d.getByRole('tab',{name:'表选项',exact:true}).click()
+ await d.getByLabel('存储引擎',{exact:true}).selectOption('InnoDB')
+ await d.getByLabel('行格式',{exact:true}).selectOption('DYNAMIC')
+ await d.getByLabel('自增起始值',{exact:true}).fill('9007199254740993')
+ await d.getByRole('tab',{name:'分区',exact:true}).click()
+ await d.getByLabel('分区方式',{exact:true}).selectOption('HASH')
+ await d.getByLabel('分区字段',{exact:true}).selectOption('id')
+ await d.getByLabel('分区数量',{exact:true}).fill('8')
+ await d.getByRole('tab',{name:'SQL 预览',exact:true}).click()
+ const preview=d.locator('.table-create-preview pre')
+ await expect(preview).toContainText('INVISIBLE')
+ await expect(preview).toContainText('AUTO_INCREMENT=9007199254740993')
+ await expect(preview).toContainText('PARTITION BY HASH')
+ await d.getByRole('button',{name:'复制 DDL',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='copyText').at(-1)?.value)).toContain('PARTITIONS 8')
+ expect(await page.evaluate(()=> (window as any).__dbexCalls.some((c:any)=>c.action==='mysql.createTable'))).toBe(false)
+ await d.getByRole('button',{name:'解锁此会话',exact:true}).click()
+ await d.getByRole('button',{name:'创建表',exact:true}).click()
+ await expect(d).toHaveCount(0)
+ const op=await page.evaluate(()=> (window as any).__dbexCalls.find((c:any)=>c.action==='mysql.createTable'))
+ expect(op.definition).toMatchObject({mysqlPartition:{method:'HASH',columns:['id'],count:8},mysqlOptions:{rowFormat:'DYNAMIC',autoIncrementStart:'9007199254740993'},indexes:[{name:'ix_title',columns:[{name:'title',direction:'DESC',prefix:25}],optimizer:'disabled',comment:'title prefix'}]})
+})
+test('B3 existing table index rename, native visibility and FK metadata do not execute before save',async({page})=>{
+ await page.evaluate(()=>{(window as any).__dbexB3Fixture=true})
+ await connect(page,'MySQL Local')
+ const tree=page.locator('.resource-list[data-active-session="true"]')
+ await tree.locator('.resource-node[data-object-kind="database"]').first().click()
+ await tree.locator('.resource-node[data-object-kind="table"]').filter({hasText:'users'}).click({button:'right'})
+ await page.locator('.database-context-menu').getByRole('button',{name:'设计表',exact:true}).click()
+ const d=page.getByRole('dialog',{name:'设计表',exact:true})
+ await d.getByRole('tab',{name:'索引',exact:true}).click()
+ const row=d.locator('.design-record-grid tbody tr').filter({hasText:'ix_name'})
+ await row.getByRole('button',{name:'重命名索引',exact:true}).click()
+ await d.getByLabel('索引新名称',{exact:true}).fill('ix_renamed')
+ await d.locator('.index-rename-form').getByRole('button',{name:'加入修改计划',exact:true}).click()
+ await expect(d.locator('.design-queue')).toContainText('ix_renamed')
+ await d.getByRole('tab',{name:'外键与约束',exact:true}).click()
+ await d.getByLabel('外键名称',{exact:true}).fill('fk_ref')
+ await d.getByLabel('引用数据库',{exact:true}).fill('other')
+ await d.getByLabel('引用表',{exact:true}).fill('users')
+ await d.getByRole('button',{name:'读取引用字段',exact:true}).click()
+ await d.locator('.design-toolbar').filter({hasText:'字段映射'}).getByRole('button',{name:/添加字段/}).click()
+ await d.getByLabel('字段 1',{exact:true}).selectOption('name')
+ await d.getByLabel('引用索引',{exact:true}).selectOption('ix_name')
+ await d.getByRole('button',{name:'使用引用索引字段',exact:true}).click()
+ await expect(d.getByLabel('引用字段 1',{exact:true})).toHaveValue('name')
+ await d.getByLabel('ON DELETE',{exact:true}).selectOption('SET NULL')
+ await d.locator('.foreign-stage-actions').getByRole('button',{name:'加入修改计划',exact:true}).click()
+ await d.getByRole('tab',{name:'分区',exact:true}).click()
+ await expect(d.locator('.design-record-grid')).toContainText('9007199254740993')
+ await d.getByRole('tab',{name:'SQL 预览',exact:true}).click()
+ await expect(d.locator('.design-ddl')).toContainText('RENAME INDEX')
+ await expect(d.locator('.design-ddl')).toContainText('REFERENCES')
+ await expect(d.locator('.design-ddl')).toContainText('SET NULL')
+ expect(await page.evaluate(()=> (window as any).__dbexCalls.some((c:any)=>c.action==='mysql.alterTable'))).toBe(false)
+ await d.getByRole('button',{name:'解锁此会话',exact:true}).click()
+ await d.getByRole('button',{name:'保存结构',exact:true}).click()
+ await expect(d).toHaveCount(0)
+ const op=await page.evaluate(()=> (window as any).__dbexCalls.find((c:any)=>c.action==='mysql.alterTable'))
+ expect(op.changes).toMatchObject([{kind:'rename-index',name:'ix_name',next:'ix_renamed'},{kind:'add-foreign',foreign:{name:'fk_ref',parentDatabase:'other',parent:'users',columns:['name'],parentColumns:['name'],onDelete:'SET NULL'}}])
 })

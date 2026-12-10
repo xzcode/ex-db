@@ -443,3 +443,36 @@ test('MongoDB real database: batch maintenance preflights collection types and c
   assert.deepEqual((await db.listCollections({},{nameOnly:true}).toArray()).map(c=>c.name),['protected'])
  }finally{await db.dropDatabase().catch(()=>{});await client.close()}
 })
+
+test('MySQL real database: native advanced indexes, cross-schema FK and partition metadata', {skip:!enabled,timeout:90_000},async()=>{
+ const {newTableColumn}=await import('../src/shared/table-designer')
+ const client=await mysql.createConnection({uri:localUrl('MYSQL_URL','mysql://root:dbex-test@127.0.0.1:3306'),supportBigNumbers:true,bigNumberStrings:true,dateStrings:true})
+ const database=name(),refDb=name(),ops=new MysqlOperations(client)
+ const id=newTableColumn('mysql','id',true),title={...newTableColumn('mysql','title'),type:'VARCHAR',parameters:'100'},owner={...newTableColumn('mysql','owner'),type:'BIGINT'}
+ try{
+  await client.query('CREATE DATABASE '+database);await client.query('CREATE DATABASE '+refDb)
+  await client.query('CREATE TABLE '+refDb+'.owners (id BIGINT PRIMARY KEY) ENGINE=InnoDB')
+  await ops.execute({action:'mysql.createTable',database,definition:{name:'records',engine:'InnoDB',columns:[id,title,owner],mysqlOptions:{rowFormat:'DYNAMIC',autoIncrementStart:'9007199254740993'},indexes:[{name:'ix_title',columns:[{name:'title',direction:'DESC',prefix:20}],nativeType:'BTREE',unique:false,comment:'prefix test',optimizer:'disabled'}],foreignKeys:[{name:'fk_owner',columns:['owner'],parentDatabase:refDb,parent:'owners',parentColumns:['id'],onDelete:'SET NULL',onUpdate:'CASCADE'}]}},write)
+  const target={database,entity:'records'}
+  const snapshot=(await ops.execute({action:'mysql.tableDesign',...target},read)).tableDesign!
+  assert.equal(snapshot.indexes.find(i=>i.name==='ix_title')?.optimizer,'disabled')
+  assert.equal(snapshot.indexes.find(i=>i.name==='ix_title')?.comment,'prefix test')
+  assert.match(snapshot.indexes.find(i=>i.name==='ix_title')?.definition||'',/title\(20\) DESC/)
+  assert.equal(snapshot.constraints.find(c=>c.name==='fk_owner')?.foreign?.parentDatabase,refDb)
+  assert.equal(snapshot.constraints.find(c=>c.name==='fk_owner')?.foreign?.onDelete,'SET NULL')
+  await ops.execute({action:'mysql.alterTable',...target,baseline:snapshot,changes:[{kind:'rename-index',name:'ix_title',next:'ix_renamed'}]},write)
+  const renamed=(await ops.execute({action:'mysql.tableDesign',...target},read)).tableDesign!
+  assert.equal(renamed.indexes.find(i=>i.name==='ix_renamed')?.optimizer,'disabled')
+  await ops.execute({action:'mysql.alterTable',...target,baseline:renamed,changes:[{kind:'index-optimizer',name:'ix_renamed',optimizer:'enabled'}]},write)
+  assert.equal((await ops.execute({action:'mysql.tableDesign',...target},read)).tableDesign?.indexes.find(i=>i.name==='ix_renamed')?.optimizer,'enabled')
+  await client.query('INSERT INTO '+database+".records(title) VALUES ('x')")
+  const [data]=await client.query('SELECT id FROM '+database+'.records') as any
+  assert.equal(String(data[0].id),'9007199254740993')
+  await ops.execute({action:'mysql.createTable',database,definition:{name:'partitioned',engine:'InnoDB',columns:[id,title],mysqlPartition:{method:'HASH',columns:['id'],count:4}}},write)
+  const page=await ops.execute({action:'mysql.partitionInfo',database,entity:'partitioned',limit:2},read)
+  assert.deepEqual(page.rows.map(r=>r.name),['p0','p1']);assert.equal(page.nextOffset,2)
+  const next=await ops.execute({action:'mysql.partitionInfo',database,entity:'partitioned',limit:2,offset:page.nextOffset},read)
+  assert.deepEqual(next.rows.map(r=>r.name),['p2','p3']);assert.equal(next.nextOffset,undefined)
+  await assert.rejects(ops.execute({action:'mysql.createTable',database,definition:{name:'bad_partition',engine:'InnoDB',columns:[id,title],mysqlPartition:{method:'KEY',columns:['title'],count:4}}},write),/唯一索引/)
+ }finally{await client.query('DROP DATABASE IF EXISTS '+database).catch(()=>{});await client.query('DROP DATABASE IF EXISTS '+refDb).catch(()=>{});await ops.close();await client.end()}
+})

@@ -97,6 +97,10 @@
   local object groups, lazy multi-open, selected-object migration,
   MySQL/MariaDB table maintenance/copy, and MongoDB batch collection
   maintenance. See [B2 object management](B2_OBJECT_MANAGEMENT.md).
+- B3 native table designer adds field-property linkage, server-aware
+  index prefixes/types/comments/visibility and rename, cross-schema FK
+  metadata and mapping, InnoDB options, HASH/KEY creation and partition
+  metadata, and DDL copy/export. See [B3 designer](B3_TABLE_DESIGNER.md).
 - See [grid editing reference and scope](GRID_EDITING.md).
   SQLite and ClickHouse insertion interfaces are unchanged.
 - The macOS native output must pass CI and visual inspection before

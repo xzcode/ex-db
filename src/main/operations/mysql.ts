@@ -1,6 +1,7 @@
 import {normalizeObjectBatch,objectBatchError,type ObjectBatchResult} from '../../shared/object-batch'
 import {mysqlTableRenameSql} from '../../shared/mysql-table-rename'
 import {executeServerProgram} from './program-design'
+import {mysqlVersionNumber,indexCapabilities,nativeIndexOptions} from '../../shared/mysql-designer-options'
 import {mysqlNativeColumnDraft} from '../../shared/mysql-column-design'
 import {createDesignStatements,editableColumn,designError,type ExistingColumn,type ExistingIndex,type ExistingConstraint} from '../../shared/object-design'
 import {sealDesign,verifyDesign} from './design-snapshot'
@@ -98,10 +99,10 @@ export class MysqlOperations {
   private async databaseOptions(signal:AbortSignal):Promise<DatabaseCreationOptions>{
     const charset=await this.query('SELECT CHARACTER_SET_NAME, DEFAULT_COLLATE_NAME FROM information_schema.CHARACTER_SETS ORDER BY CHARACTER_SET_NAME',[],signal,500)
     const collations=await this.query('SELECT CHARACTER_SET_NAME,COLLATION_NAME FROM information_schema.COLLATION_CHARACTER_SET_APPLICABILITY WHERE CHARACTER_SET_NAME IS NOT NULL ORDER BY CHARACTER_SET_NAME,COLLATION_NAME',[],signal,10000)
-    const defaults=await this.query('SELECT @@character_set_server, @@collation_server',[],signal,1,false)
+    const defaults=await this.query('SELECT @@character_set_server, @@collation_server, @@default_storage_engine, VERSION()',[],signal,1,false)
     const engines=await this.query("SELECT ENGINE FROM information_schema.ENGINES WHERE SUPPORT IN ('YES','DEFAULT') ORDER BY ENGINE",[],signal,500)
     if([charset,collations,defaults,engines].some(v=>v.truncated)||!defaults.values[0])throw Error('INVALID_DATABASE: 无法完整读取服务器创建选项')
-    return {charsets:charset.values.map(v=>({name:String(v[0]),defaultCollation:String(v[1])})),collations:collations.values.map(v=>({charset:String(v[0]),name:String(v[1])})),defaultCharset:String(defaults.values[0][0]),defaultCollation:String(defaults.values[0][1]),engines:engines.values.map(v=>String(v[0])).filter(v=>['innodb','myisam','aria','memory'].includes(v.toLowerCase()))}
+    return {charsets:charset.values.map(v=>({name:String(v[0]),defaultCollation:String(v[1])})),collations:collations.values.map(v=>({charset:String(v[0]),name:String(v[1])})),defaultCharset:String(defaults.values[0][0]),defaultCollation:String(defaults.values[0][1]),defaultEngine:String(defaults.values[0][2]||''),serverVersion:String(defaults.values[0][3]||''),engines:engines.values.map(v=>String(v[0])).filter(v=>['innodb','myisam','aria','memory'].includes(v.toLowerCase()))}
   }
   private async checksSupported(signal:AbortSignal){
     const version=String((await this.query('SELECT VERSION()',[],signal,1,false)).values[0]?.[0]||'')
@@ -128,14 +129,16 @@ export class MysqlOperations {
     const fields=await this.query('SHOW FULL COLUMNS FROM '+target,[],signal,500,false)
     const keyData=await this.query('SHOW INDEX FROM '+target,[],signal,2000,false)
     const triggers=await this.query('SELECT TRIGGER_NAME,ACTION_TIMING,EVENT_MANIPULATION,ACTION_STATEMENT FROM information_schema.TRIGGERS WHERE EVENT_OBJECT_SCHEMA=? AND EVENT_OBJECT_TABLE=? ORDER BY TRIGGER_NAME',params,signal,500)
-    const fks=await this.query('SELECT CONSTRAINT_NAME, COLUMN_NAME, REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND REFERENCED_TABLE_NAME IS NOT NULL ORDER BY CONSTRAINT_NAME,ORDINAL_POSITION',params,signal,500)
+    const fks=await this.query('SELECT k.CONSTRAINT_NAME,k.COLUMN_NAME,k.REFERENCED_TABLE_SCHEMA,k.REFERENCED_TABLE_NAME,k.REFERENCED_COLUMN_NAME,r.DELETE_RULE,r.UPDATE_RULE FROM information_schema.KEY_COLUMN_USAGE k LEFT JOIN information_schema.REFERENTIAL_CONSTRAINTS r ON r.CONSTRAINT_SCHEMA=k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME=k.CONSTRAINT_NAME AND r.TABLE_NAME=k.TABLE_NAME WHERE k.TABLE_SCHEMA=? AND k.TABLE_NAME=? AND k.REFERENCED_TABLE_NAME IS NOT NULL ORDER BY k.CONSTRAINT_NAME,k.ORDINAL_POSITION',params,signal,500)
     if([fields,keyData,triggers,fks].some(v=>v.truncated))throw designError('无法完整读取对象结构')
-    const shape=parseMysqlShape(entity,definition),checkSupport=await this.checksSupported(signal)
+    const shape=parseMysqlShape(entity,definition),serverVersion=String((await this.query('SELECT VERSION()',[],signal,1,false)).values[0]?.[0]||''),checkSupport=mysqlVersionNumber(serverVersion)>=(this.kind==='mysql'?8000016:10002001)
     const constraints:ExistingConstraint[]=this.records(triggers).map(r=>({name:String(r.TRIGGER_NAME),kind:'trigger',definition:String(r.ACTION_TIMING)+' '+String(r.EVENT_MANIPULATION)+' '+String(r.ACTION_STATEMENT)}))
     const foreignRows=this.records(fks)
     for(const name of [...new Set(foreignRows.map(r=>String(r.CONSTRAINT_NAME)))]){
       const group=foreignRows.filter(r=>r.CONSTRAINT_NAME===name)
-      constraints.push({name,kind:'foreign',definition:group.map(r=>String(r.COLUMN_NAME)+' → '+String(r.REFERENCED_TABLE_SCHEMA)+'.'+String(r.REFERENCED_TABLE_NAME)+'.'+String(r.REFERENCED_COLUMN_NAME)).join(', '),droppable:true})
+      const first=group[0]!,rule=(v:unknown):v is 'RESTRICT'|'CASCADE'|'SET NULL'|'NO ACTION'=>typeof v==='string'&&['RESTRICT','CASCADE','SET NULL','NO ACTION'].includes(v)
+      const foreign=rule(first.DELETE_RULE)&&rule(first.UPDATE_RULE)&&group.every(r=>r.REFERENCED_TABLE_SCHEMA===first.REFERENCED_TABLE_SCHEMA&&r.REFERENCED_TABLE_NAME===first.REFERENCED_TABLE_NAME)?{name,columns:group.map(r=>String(r.COLUMN_NAME)),parent:String(first.REFERENCED_TABLE_NAME),parentDatabase:String(first.REFERENCED_TABLE_SCHEMA),parentColumns:group.map(r=>String(r.REFERENCED_COLUMN_NAME)),onDelete:first.DELETE_RULE,onUpdate:first.UPDATE_RULE}:undefined
+      constraints.push({name,kind:'foreign',definition:group.map(r=>String(r.COLUMN_NAME)+' → '+String(r.REFERENCED_TABLE_SCHEMA)+'.'+String(r.REFERENCED_TABLE_NAME)+'.'+String(r.REFERENCED_COLUMN_NAME)).join(', ')+(foreign?' · ON DELETE '+foreign.onDelete+' · ON UPDATE '+foreign.onUpdate:''),droppable:true,...(foreign?{foreign}:{})})
     }
     for(const other of shape?.other||[])if(!/^CONSTRAINT.*FOREIGN KEY/i.test(other)){
       const named=/^CONSTRAINT\s+(\x60(?:[^\x60]|\x60\x60)+\x60)\s+CHECK\b/i.exec(other)
@@ -152,13 +155,15 @@ export class MysqlOperations {
     })
     const indexes:ExistingIndex[]=[...new Set(keys.map(r=>String(r.Key_name)))].map(name=>{
       const rows=keys.filter(r=>r.Key_name===name).sort((a,b)=>Number(a.Seq_in_index)-Number(b.Seq_in_index))
-      return {name,definition:(name==='PRIMARY'?'PRIMARY':Number(rows[0]?.Non_unique)===0?'UNIQUE':String(rows[0]?.Index_type||''))+' ('+rows.map(r=>String(r.Column_name??r.Expression??'?')+(r.Sub_part?'('+r.Sub_part+')':'')+(r.Collation==='D'?' DESC':'')).join(', ')+')',primary:name==='PRIMARY',columns:rows.filter(r=>typeof r.Column_name==='string').map(r=>String(r.Column_name)),droppable:name!=='PRIMARY'}
+      const first=rows[0]!,nativeType=String(first?.Index_type||''),comment=String(first?.Index_comment||'')
+      const optimizer=indexCapabilities(this.kind,serverVersion).optimizer?(this.kind==='mysql'?first.Visible==='YES'?'enabled' as const:first.Visible==='NO'?'disabled' as const:undefined:first.Ignored==='YES'?'disabled' as const:first.Ignored==='NO'?'enabled' as const:undefined):undefined
+      return {name,nativeType,comment,...(optimizer?{optimizer}:{}),definition:(name==='PRIMARY'?'PRIMARY':Number(rows[0]?.Non_unique)===0?'UNIQUE':String(rows[0]?.Index_type||''))+' ('+rows.map(r=>String(r.Column_name??r.Expression??'?')+(r.Sub_part?'('+r.Sub_part+')':'')+(r.Collation==='D'?' DESC':'')).join(', ')+')',primary:name==='PRIMARY',columns:rows.filter(r=>typeof r.Column_name==='string').map(r=>String(r.Column_name)),droppable:name!=='PRIMARY'}
     })
     const writable=info.TABLE_TYPE==='BASE TABLE'&&!protectedDatabase(this.kind,database)&&['InnoDB','MyISAM','Aria','MEMORY'].some(v=>v.toLowerCase()===String(info.ENGINE).toLowerCase())
     // The counter is data-dependent. Retain the entire original DDL for
     // viewing and conflict checking, even if this conservatively rejects a
     // concurrent auto-increment insert.
-    return sealDesign({kind:this.kind,database,entity,engine:String(info.ENGINE),definition,columns,indexes,constraints,options:{collation:String(info.TABLE_COLLATION||''),comment:String(info.TABLE_COMMENT||''),rowFormat:String(info.ROW_FORMAT||''),checkConstraints:String(checkSupport)},writable,primaryKeys:primary})
+    return sealDesign({kind:this.kind,database,entity,engine:String(info.ENGINE),definition,columns,indexes,constraints,options:{collation:String(info.TABLE_COLLATION||''),comment:String(info.TABLE_COMMENT||''),rowFormat:String(info.ROW_FORMAT||''),checkConstraints:String(checkSupport),serverVersion},writable,primaryKeys:primary})
   }
   private async run(operation: MysqlOperation, context: OperationContext, signal: AbortSignal): Promise<OperationResult> {
     switch (operation.action) {
@@ -168,6 +173,13 @@ export class MysqlOperations {
        command:async(sql)=>{await this.query(sql,[],signal,1,false)}
       })
       case 'mysql.tableDesign':return {...emptyResult(''),tableDesign:await this.tableDesign(operation.database,operation.entity,signal)}
+      case 'mysql.partitionInfo':{
+        const database=resourceName(operation.database,'数据库'),entity=resourceName(operation.entity,'表'),{limit,offset}=page(operation)
+        const data=await this.query('SELECT PARTITION_NAME AS name,SUBPARTITION_NAME AS subpartition,PARTITION_METHOD AS method,PARTITION_EXPRESSION AS expression,PARTITION_DESCRIPTION AS description,TABLE_ROWS AS estimatedRows,DATA_LENGTH AS dataBytes,INDEX_LENGTH AS indexBytes FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND PARTITION_NAME IS NOT NULL ORDER BY PARTITION_ORDINAL_POSITION,SUBPARTITION_ORDINAL_POSITION LIMIT '+(limit+1)+' OFFSET '+offset,[database,entity],signal,limit+1,true,true)
+        const more=data.values.length>limit||data.truncated&&data.values.length>0
+        if(more)data.values=data.values.slice(0,limit)
+        return {...this.result(data),nextOffset:more&&!this.closed?offset+data.values.length:undefined}
+      }
       case 'mysql.objectBatch':return this.objectBatch(operation,context,signal)
       case 'mysql.renameTable':{
         requireWrite(context)
@@ -198,7 +210,10 @@ export class MysqlOperations {
         if(this.transaction)throw Error('TRANSACTION_ACTIVE: 当前已有未完成事务')
         await this.advancedColumns(operation.definition.columns,signal)
         if(operation.definition?.checks?.length&&!await this.checksSupported(signal))throw designError('服务器版本不支持 CHECK 约束')
-        const [sql]=createDesignStatements(this.kind,operation.database,operation.definition,operation.definition?.engine||operation.definition?.encoding?.charset?await this.databaseOptions(signal):undefined)
+        const d=operation.definition,advanced=!!d.mysqlPartition||!!d.mysqlOptions||!!d.foreignKeys?.length||d.indexes?.some(i=>nativeIndexOptions(i)||i.columns?.some(c=>c.direction==='DESC'))
+        const metadata=d.engine||d.encoding?.charset||advanced?await this.databaseOptions(signal):undefined
+        if(d.indexes?.some(i=>i.optimizer!==undefined)&&!indexCapabilities(this.kind,metadata?.serverVersion).optimizer)throw designError('服务器版本不支持索引可见性')
+        const [sql]=createDesignStatements(this.kind,operation.database,d,metadata)
         await this.query(sql!,[],signal,1,false)
         return emptyResult('表已创建')
       }
