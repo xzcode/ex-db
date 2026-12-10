@@ -126,7 +126,8 @@ async function installBridge(page: Page) {
       async getSystemLanguage() { return navigator.language },
       async setLocale(locale: string) { calls.push({ action: 'setLocale', locale }) },
       async listConnections() { return configs },
-      async updateConnectionAppearance(id: string, patch: { color?: string | null; group?: string | null }) { calls.push({ action: 'appearance', id, patch }); const item = configs.find(value => value.id === id)!; if ('color' in patch) (item as any).color = patch.color || undefined; if ('group' in patch) (item as any).group = patch.group || undefined; return { ...item } },
+      async renameConnectionGroup(previous:string,next:string){calls.push({action:'renameConnectionGroup',previous,next});for(const c of configs)if((c as any).group===previous)(c as any).group=next;return structuredClone(configs)},
+      async updateConnectionAppearance(id: string, patch: { color?: string | null; group?: string | null; starred?:boolean }) { calls.push({ action: 'appearance', id, patch }); const item = configs.find(value => value.id === id)!; if ('color' in patch) (item as any).color = patch.color || undefined; if ('group' in patch) (item as any).group = patch.group || undefined; if('starred' in patch)(item as any).starred=patch.starred||undefined;return { ...item } },
       async saveConnection(config: any, clearSecrets: string[]) { calls.push({ action: 'saveConnection', config, clearSecrets }); return { ...config, id: config.id || 'new' } },
       async editConnection(id: string) { return { config: { ...configs.find(value => value.id === id), password: '', ssh: { enabled: false, host: '', port: 22, username: '', authMode: 'agent' }, tls: { enabled: false } }, secretFields: ['password'] } },
       async deleteConnection(id: string) { calls.push({ action: 'deleteConnection', id }) },
@@ -3222,6 +3223,8 @@ test('workspace tab selection stays distinct across five themes and connection c
 
 test('connection workspace root menu, empty group persistence, manager and close all',async({page})=>{
  const sidebar=page.locator('.connection-sidebar'),menu=page.locator('.connection-root-menu')
+ await expect(sidebar.locator('.connection-item')).toHaveCount(6)
+ await expect(sidebar.getByRole('button',{name:'管理连接',exact:true})).toBeEnabled()
  await sidebar.locator('.sidebar-label').first().click({button:'right'})
  await expect(menu.getByRole('button',{name:'新建连接',exact:true})).toBeVisible()
  await expect(menu.getByRole('button',{name:'关闭所有连接',exact:true})).toBeDisabled()
@@ -3954,4 +3957,67 @@ test('Navicat cross-connection masking previews mapped output and transfers with
  await dialog.getByRole('button',{name:'取消',exact:true}).click()
  await expect(w.getByRole('button',{name:'只读 · 启用写入',exact:true})).toBeVisible()
  await expect(w.locator('tr[data-row-index="0"]')).toContainText('Ada')
+})
+
+test('B1 navigation stars, engine filtering, virtual group rename and flatten preserve connection identity',async({page})=>{
+ const sidebar=page.locator('.connection-sidebar'),row=sidebar.locator('.connection-item').filter({hasText:'MySQL Local'})
+ await row.click({button:'right'})
+ await page.locator('.connection-main-menu').getByRole('button',{name:'收藏连接',exact:true}).click()
+ await expect(row.locator('.connection-star')).toHaveText('★')
+ await sidebar.getByRole('button',{name:'仅收藏连接',exact:true}).click()
+ await expect(sidebar.locator('.connection-item')).toHaveCount(1)
+ await sidebar.getByRole('button',{name:'导航筛选',exact:true}).click()
+ await sidebar.getByLabel('导航数据库类型',{exact:true}).selectOption('mongodb')
+ await expect(sidebar.locator('.connection-item')).toHaveCount(0)
+ await sidebar.getByRole('button',{name:'清除筛选',exact:true}).click()
+ await row.click({button:'right'})
+ await page.locator('.connection-main-menu').getByRole('button',{name:'移动到分组',exact:true}).click()
+ await page.getByLabel('分组名称',{exact:true}).fill('Project A')
+ await page.getByRole('dialog',{name:'移动到分组',exact:true}).getByRole('button',{name:'确认',exact:true}).click()
+ await sidebar.locator('.connection-group[data-group="Project A"] .group-toggle').click({button:'right'})
+ await page.locator('.group-context-menu').getByRole('button',{name:'重命名分组',exact:true}).click()
+ const group=page.getByRole('dialog',{name:'重命名分组',exact:true})
+ await group.getByLabel('分组名称',{exact:true}).fill('Project B')
+ await group.getByRole('button',{name:'确认',exact:true}).click()
+ await expect(sidebar.locator('.connection-group[data-group="Project B"]')).toBeVisible()
+ await expect(row).toHaveAttribute('data-connection-id','sql')
+ await sidebar.getByLabel('扁平连接显示',{exact:true}).check()
+ await expect(sidebar.locator('.connection-group')).toHaveCount(0)
+ await expect(row).not.toHaveClass(/in-group/)
+ await sidebar.getByLabel('扁平连接显示',{exact:true}).uncheck()
+ await expect(sidebar.locator('.connection-group[data-group="Project B"]')).toBeVisible()
+ await expect(row.locator('.connection-star')).toHaveText('★')
+})
+
+test('B1 loaded-object search, active-tab locate and native table elements do not reload data',async({page})=>{
+ await connect(page,'MySQL Local');await openUsers(page)
+ const sidebar=page.locator('.connection-sidebar'),tree=sidebar.locator('.resource-list[data-active-session="true"]'),table=tree.locator('[data-object-kind="table"]').filter({hasText:'users'})
+ await expect(table).toBeVisible()
+ const queryCount=async()=>page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mysql.browse'&&!c.countOnly).length)
+ const before=await queryCount()
+ await table.locator('.tree-expander').click()
+ await expect(tree.locator('[data-object-kind="table-element"][data-table-section="fields"]').filter({hasText:'name'})).toBeVisible()
+ await expect.poll(queryCount).toBe(before)
+ await sidebar.getByRole('button',{name:'折叠全部',exact:true}).click()
+ await expect(tree).toHaveCount(0)
+ await sidebar.getByLabel('筛选连接',{exact:true}).fill('name')
+ await expect(table).toBeVisible()
+ await expect(tree.locator('[data-object-kind="table-element"][data-table-section="fields"]').filter({hasText:'name'})).toBeVisible()
+ await expect(sidebar.locator('.connection-item')).toHaveCount(1)
+ await expect.poll(queryCount).toBe(before)
+ await sidebar.getByRole('button',{name:'定位当前对象',exact:true}).click()
+ await expect(sidebar.getByLabel('筛选连接',{exact:true})).toHaveValue('')
+ await expect(table).toHaveClass(/navigation-located/)
+ await expect(table).toBeFocused()
+ await expect.poll(queryCount).toBe(before)
+ await table.locator('.tree-expander').click()
+ const column=tree.locator('[data-object-kind="table-element"][data-table-section="fields"]').filter({hasText:'name'})
+ // Reopening cached metadata may retain the field group's previous expansion.
+ const section=tree.locator('[data-object-kind="table-section"][data-table-section="fields"]')
+ if(await section.getAttribute('aria-expanded')==='false')await section.click()
+ await expect(column).toBeVisible()
+ await column.dblclick()
+ const designer=page.getByRole('dialog',{name:'设计表',exact:true})
+ await expect(designer).toBeVisible()
+ await expect(designer.locator('.design-record-grid tr[aria-selected="true"]')).toContainText('name')
 })

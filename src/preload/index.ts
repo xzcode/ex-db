@@ -69,6 +69,7 @@ const api: DbExAPI = {
   getSystemLanguage: () => ipcRenderer.invoke('preferences:system-language'),
   setLocale: locale => ipcRenderer.invoke('preferences:locale', locale),
   listConnections: () => ipcRenderer.invoke('connections:list'),
+  renameConnectionGroup:(previous,next)=>ipcRenderer.invoke('connections:rename-group',previous,next),
   updateConnectionAppearance: (id, patch) => ipcRenderer.invoke('connections:appearance', id, patch),
   saveConnection: (config, clearSecrets) => ipcRenderer.invoke('connections:save', config, clearSecrets),
   editConnection: id => ipcRenderer.invoke('connections:edit', id),

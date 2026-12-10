@@ -89,6 +89,10 @@
   a reviewed one-use target preview, physical identity/schema checks and
   native confirmation. The source session can remain read-only; only
   converted masked output is appended through isolated migration endpoints.
+- B1 navigation refinement adds encrypted starred connections, engine and
+  active-object filters, loaded-catalog search, flatten/collapse, group
+  rename, active-tab locate, native table-element subtrees and keyboard
+  navigation. See [navigation scope](B1_NAVIGATION.md).
 - See [grid editing reference and scope](GRID_EDITING.md).
   SQLite and ClickHouse insertion interfaces are unchanged.
 - The macOS native output must pass CI and visual inspection before

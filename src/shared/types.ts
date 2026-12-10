@@ -37,8 +37,8 @@ export interface TlsOptions {
   servername?: string
 }
 export interface Endpoint { host: string; port: number }
-export interface ConnectionAppearance { color?: string; group?: string }
-export interface ConnectionAppearancePatch { color?: string | null; group?: string | null }
+export interface ConnectionAppearance { color?: string; group?: string; starred?:boolean }
+export interface ConnectionAppearancePatch { color?: string | null; group?: string | null; starred?:boolean }
 export interface ConnectionConfig extends ConnectionAppearance {
   id?: string
   name: string
@@ -340,6 +340,7 @@ export interface DbExAPI {
   getSystemLanguage(): Promise<string>
   setLocale(locale: import('./i18n').Locale): Promise<void>
   listConnections(): Promise<SavedConnection[]>
+  renameConnectionGroup(previous:string,next:string):Promise<SavedConnection[]>
   updateConnectionAppearance(id: string, patch: ConnectionAppearancePatch): Promise<SavedConnection>
   saveConnection(config: ConnectionConfig, clearSecrets?: string[]): Promise<SavedConnection>
   editConnection(id: string): Promise<ConnectionDraft>

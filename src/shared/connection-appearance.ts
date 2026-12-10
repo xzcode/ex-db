@@ -49,16 +49,23 @@ export function normalizeGroup(value: unknown): string | undefined {
   if (typeof value !== 'string' || /[\u0000-\u001f\u007f]/.test(value) || value.trim().length > 80) throw new Error('INVALID_CONNECTION: 分组名称无效')
   return value.trim() || undefined
 }
-export function normalizeAppearance(value: { color?: unknown; group?: unknown }): ConnectionAppearance {
-  return { color: normalizeColor(value.color), group: normalizeGroup(value.group) }
+function normalizeStarred(value:unknown):boolean|undefined{
+ if(value===undefined||value===false)return undefined
+ if(value!==true)throw Error('INVALID_CONNECTION: 收藏参数无效')
+ return true
+}
+export function normalizeAppearance(value: { color?: unknown; group?: unknown; starred?:unknown }): ConnectionAppearance {
+  const starred=normalizeStarred(value.starred)
+  return { color: normalizeColor(value.color), group: normalizeGroup(value.group),...(starred?{starred}:{}) }
 }
 /** A metadata-only edit cannot supply or replace authentication/network fields. */
 export function applyAppearance(config: ConnectionConfig, input: unknown): ConnectionConfig {
-  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !['color', 'group'].includes(key)) || !Object.keys(input).length) throw new Error('INVALID_CONNECTION: 连接外观参数无效')
+  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !['color', 'group','starred'].includes(key)) || !Object.keys(input).length) throw new Error('INVALID_CONNECTION: 连接外观参数无效')
   const patch = input as ConnectionAppearancePatch
   const next = { ...config }
   if (Object.hasOwn(patch, 'color')) next.color = normalizeColor(patch.color)
   if (Object.hasOwn(patch, 'group')) next.group = normalizeGroup(patch.group)
+  if(Object.hasOwn(patch,'starred')){const starred=normalizeStarred(patch.starred);if(starred)next.starred=true;else delete next.starred}
   return next
 }
 export function colorStyle(color?: string): Record<string, string> {

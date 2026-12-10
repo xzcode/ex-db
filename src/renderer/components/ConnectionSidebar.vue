@@ -4,20 +4,42 @@ import { t } from '../i18n'
 import type { ConnectionAppearancePatch, SavedConnection, SessionInfo } from '../../shared/types'
 import {databaseCapabilities} from '../../shared/database-capabilities'
 import { colorStyle } from '../../shared/connection-appearance'
+import {connectionMatches,sessionMatches} from '../../shared/navigation-tree'
+import type {DatabaseKind} from '../../shared/types'
 import ConnectionColorPicker from './ConnectionColorPicker.vue'
 import DatabaseIcon from './DatabaseIcon.vue'
 
-const props = defineProps<{ connections: SavedConnection[]; sessions: SessionInfo[]; current: string | null; busy: boolean }>()
+const props = defineProps<{ connections: SavedConnection[]; sessions: SessionInfo[]; current: string | null; busy: boolean; resourceMatches?:(id:string,query:string,activeOnly:boolean)=>boolean; canLocate?:boolean;renameGroup?:(previous:string,next:string)=>Promise<boolean> }>()
 const emit = defineEmits<{
   refresh: []; refreshAll: []; closeAll: []; create: []; connect: [connection: SavedConnection]; activate: [id: string]; disconnect: [id: string];
   edit: [connection: SavedConnection]; remove: [connection: SavedConnection]; import: []; export: [id?: string];
-  appearance: [id: string, patch: ConnectionAppearancePatch]; resourceMenu:[event:MouseEvent,sessionId:string]; createDatabase:[sessionId:string]; refreshResources:[sessionId:string]
+  appearance: [id: string, patch: ConnectionAppearancePatch]; resourceMenu:[event:MouseEvent,sessionId:string]; createDatabase:[sessionId:string]; refreshResources:[sessionId:string]; collapseAll:[]; locate:[]
 }>()
 const refreshShortcut=/Mac/.test(navigator.platform)?'⌘ R':'Ctrl+R'
 const filter = ref('')
+const filtersOpen=ref(false),engineFilter=ref<DatabaseKind|'all'>('all'),starredOnly=ref(false),activeOnly=ref(false),flatten=ref(false)
+const engines:DatabaseKind[]=['mysql','mariadb','mongodb','redis','sqlite','clickhouse']
+const filterActive=computed(()=>engineFilter.value!=='all'||starredOnly.value||activeOnly.value)
+const navKey='dbex.navigation-preferences.v1'
+function clearFilters(){filter.value='';engineFilter.value='all';starredOnly.value=false;activeOnly.value=false}
+function collapseAll(){
+ filter.value='';activeOnly.value=false
+ collapsed.value=[...groupNames.value];collapsedSessions.value=props.sessions.map(s=>s.id);emit('collapseAll')
+}
+function reveal(sessionId:string){
+ const session=props.sessions.find(s=>s.id===sessionId)
+ if(!session)return
+ clearFilters()
+ const connection=props.connections.find(c=>c.id===session.connectionId)
+ if(connection?.group)collapsed.value=collapsed.value.filter(g=>g!==connection.group)
+ expandSession(sessionId)
+}
+defineExpose({reveal})
+function toggleStar(c:SavedConnection){if(!props.busy&&!c.locked)emit('appearance',c.id,{starred:!c.starred})}
+
 const managerOpen=ref(false),managerFilter=ref('')
 const rootMenu=ref<{x:number;y:number}>(),rootHost=ref<HTMLElement>()
-const newGroupOpen=ref(false),newGroupName=ref(''),groupError=ref('')
+const newGroupOpen=ref(false),newGroupName=ref(''),groupError=ref(''),renamingGroup=ref(''),groupMenu=ref<{name:string;x:number;y:number}>(),groupMenuHost=ref<HTMLElement>(),groupSaving=ref(false)
 const emptyGroups=ref<string[]>([])
 const groupStorageKey='dbex.connection-groups.v1'
 function loadGroups(){
@@ -25,10 +47,10 @@ function loadGroups(){
 }
 function groupStorageChanged(event:StorageEvent){if(event.key===groupStorageKey)loadGroups()}
 function persistGroups(){try{localStorage.setItem(groupStorageKey,JSON.stringify(emptyGroups.value))}catch{}}
-const managed=computed(()=>props.connections.filter(c=>[c.name,c.host,c.kind,c.group||''].some(v=>v.toLowerCase().includes(managerFilter.value.trim().toLowerCase()))))
+const managed=computed(()=>props.connections.filter(c=>connectionMatches(c,managerFilter.value)))
 async function showRootMenu(event:MouseEvent){
  if(props.busy)return
- closeMenu();const point={x:event.clientX,y:event.clientY};rootMenu.value=point
+ closeMenu();groupMenu.value=undefined;const point={x:event.clientX,y:event.clientY};rootMenu.value=point
  await nextTick()
  if(rootMenu.value&&rootHost.value){const r=rootHost.value.getBoundingClientRect();rootMenu.value={x:Math.max(4,Math.min(point.x,window.innerWidth-r.width-4)),y:Math.max(4,Math.min(point.y,window.innerHeight-r.height-4))};rootHost.value.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({preventScroll:true})}
 }
@@ -38,14 +60,36 @@ function rootAction(action:'new'|'close'|'manage'|'group'|'refresh'){
  if(action==='new')emit('create')
  else if(action==='close')emit('closeAll')
  else if(action==='manage'){managerFilter.value='';managerOpen.value=true}
- else if(action==='group'){newGroupName.value='';groupError.value='';newGroupOpen.value=true}
+ else if(action==='group'){renamingGroup.value='';newGroupName.value='';groupError.value='';newGroupOpen.value=true}
  else emit('refreshAll')
 }
 function removeEmptyGroup(name:string){if(props.busy||props.connections.some(c=>c.group===name))return;emptyGroups.value=emptyGroups.value.filter(x=>x!==name);persistGroups()}
-function createGroup(){
+async function showGroupMenu(event:MouseEvent|KeyboardEvent,name:string){
+ if(props.busy)return
+ event.preventDefault();event.stopPropagation();rootMenu.value=undefined;closeMenu()
+ const rect=(event.currentTarget as HTMLElement).getBoundingClientRect(),point={x:'clientX' in event?event.clientX:rect.left,y:'clientY' in event?event.clientY:rect.bottom}
+ groupMenu.value={name,...point};await nextTick()
+ if(groupMenu.value&&groupMenuHost.value){const bounds=groupMenuHost.value.getBoundingClientRect();groupMenu.value={name,x:Math.max(4,Math.min(point.x,window.innerWidth-bounds.width-4)),y:Math.max(4,Math.min(point.y,window.innerHeight-bounds.height-4))};groupMenuHost.value.querySelector<HTMLButtonElement>('button')?.focus({preventScroll:true})}
+}
+function startGroupRename(){
+ if(!groupMenu.value)return
+ renamingGroup.value=groupMenu.value.name;newGroupName.value=renamingGroup.value;groupError.value='';newGroupOpen.value=true;groupMenu.value=undefined
+}
+async function createGroup(){
  const name=newGroupName.value.trim()
  if(!name||name.length>80||/[\u0000-\u001f]/.test(name))return
+ if(groupSaving.value||props.busy)return
+ const previous=renamingGroup.value
+ if(name===previous){newGroupOpen.value=false;return}
  if(groupNames.value.some(x=>x===name)){groupError.value=t('分组已存在');return}
+ if(previous){
+  groupSaving.value=true
+  try{
+   if(props.connections.some(c=>c.group===previous)&&(!props.renameGroup||!await props.renameGroup(previous,name))){groupError.value=t('分组重命名失败');return}
+   emptyGroups.value=emptyGroups.value.map(g=>g===previous?name:g);persistGroups()
+   collapsed.value=collapsed.value.map(g=>g===previous?name:g);newGroupOpen.value=false;renamingGroup.value='';return
+  }finally{groupSaving.value=false}
+ }
  emptyGroups.value=[...emptyGroups.value,name];persistGroups();collapsed.value=collapsed.value.filter(x=>x!==name);newGroupOpen.value=false
 }
 function managerAction(action:'open'|'edit'|'remove'|'export'|'group',c:SavedConnection){
@@ -73,10 +117,18 @@ function toggleSession(id:string){collapsedSessions.value=sessionExpanded(id)?[.
 watch(()=>props.sessions.map(item=>item.id),ids=>{collapsedSessions.value=collapsedSessions.value.filter(id=>ids.includes(id))})
 const dragging = ref('')
 const groupNames = computed(() => [...new Set([...emptyGroups.value,...props.connections.map(item => item.group).filter((x): x is string => Boolean(x))])].sort((a,b)=>a.localeCompare(b)))
-const filtered = computed(() => props.connections.filter(item => [item.name, item.host, item.kind, item.group || ''].some(x => x.toLowerCase().includes(filter.value.trim().toLowerCase()))))
+function searchResources(session:SessionInfo|undefined,query:string){return !!session&&!!props.resourceMatches?.(session.id,query,activeOnly.value)}
+const filtered=computed(()=>props.connections.filter(item=>{
+ if(engineFilter.value!=='all'&&item.kind!==engineFilter.value||starredOnly.value&&!item.starred||activeOnly.value&&!active(item))return false
+ return connectionMatches(item,filter.value)||searchResources(active(item),filter.value)
+}))
+function resourceQuery(item:SavedConnection){return connectionMatches(item,filter.value)?'':filter.value.trim()}
+function resourcesVisible(session:SessionInfo,query:string){return sessionExpanded(session.id)||!!filter.value.trim()||activeOnly.value&&searchResources(session,query)}
+
 const groups = computed(() => {
   const result = new Map<string, SavedConnection[]>()
-  for(const group of emptyGroups.value)if(!filter.value.trim()||group.toLowerCase().includes(filter.value.trim().toLowerCase()))result.set(group,[])
+  if(flatten.value)return [['',filtered.value]] as [string,SavedConnection[]][]
+  for(const group of emptyGroups.value)if(!filterActive.value&&(!filter.value.trim()||group.toLowerCase().includes(filter.value.trim().toLowerCase())))result.set(group,[])
   for (const connection of filtered.value) {
     const group = connection.group || ''
     if (!result.has(group)) result.set(group, [])
@@ -84,7 +136,7 @@ const groups = computed(() => {
   }
   return [...result.entries()].sort(([a], [b]) => a ? b ? a.localeCompare(b) : 1 : b ? -1 : 0)
 })
-const temporary = computed(() => props.sessions.filter(item => !item.connectionId))
+const temporary=computed(()=>props.sessions.filter(item=>!item.connectionId&&!starredOnly.value&&(engineFilter.value==='all'||item.kind===engineFilter.value)&&(sessionMatches(item,filter.value)||searchResources(item,filter.value))))
 const menuConnection = computed(() => props.connections.find(item => item.id === menu.value?.id))
 const groupConnection = computed(() => props.connections.find(item => item.id === groupTarget.value))
 function active(connection: SavedConnection) { return props.sessions.find(item => item.connectionId === connection.id && item.id === props.current) || props.sessions.find(item => item.connectionId === connection.id) }
@@ -117,7 +169,7 @@ function resourceAction(event:MouseEvent,action:'menu'|'refresh'|'create'){
  else emit('refreshResources',session.id)
  closeMenu()
 }
-function expanded(group: string) { return Boolean(filter.value.trim()) || !collapsed.value.includes(group) }
+function expanded(group: string) { return Boolean(filter.value.trim())||filterActive.value || !collapsed.value.includes(group) }
 function toggleGroup(group: string) {
   collapsed.value = collapsed.value.includes(group) ? collapsed.value.filter(x => x !== group) : [...collapsed.value, group]
 }
@@ -139,6 +191,7 @@ async function showColorMenu(event:MouseEvent|KeyboardEvent){
 async function showMenu(event: MouseEvent, connection: SavedConnection, button = false) {
   if (props.busy) return
   selected.value = connection.id
+  groupMenu.value=undefined;rootMenu.value=undefined
   closeColorMenu()
   const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect()
   const x = button ? bounds.left : event.clientX
@@ -150,12 +203,13 @@ async function showMenu(event: MouseEvent, connection: SavedConnection, button =
   menu.value.y = Math.max(4, Math.min(menu.value.y, window.innerHeight - rect.height - 6))
   menuHost.value.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true })
 }
-function menuAction(action: 'open' | 'disconnect' | 'edit' | 'export' | 'remove' | 'group') {
+function menuAction(action: 'open' | 'disconnect' | 'edit' | 'export' | 'remove' | 'group' | 'star') {
   const connection = menuConnection.value
   closeMenu()
   if (!connection || props.busy) return
   if (action === 'open') open(connection)
   else if (action === 'disconnect') { const session = active(connection); if (session) emit('disconnect', session.id) }
+  else if (action === 'star') toggleStar(connection)
   else if (action === 'edit') emit('edit', connection)
   else if (action === 'export') emit('export', connection.id)
   else if (action === 'remove') emit('remove', connection)
@@ -190,36 +244,42 @@ function dropGroup(event: DragEvent, group: string) {
   collapsed.value = collapsed.value.filter(x => x !== group)
   emit('appearance', id, { group: group || null })
 }
-function outside(event: PointerEvent) { if(rootMenu.value&&!rootHost.value?.contains(event.target as Node))rootMenu.value=undefined; if (menu.value && !menuHost.value?.contains(event.target as Node)&&!colorHost.value?.contains(event.target as Node)) closeMenu() }
-function key(event: KeyboardEvent) { if((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='r'&&(rootMenu.value||(event.target instanceof Element&&!!event.target.closest('.connection-sidebar')))){event.preventDefault();rootAction('refresh');return} if(event.key==='Escape'&&rootMenu.value){rootMenu.value=undefined;return}if(event.key==='Escape'&&newGroupOpen.value){newGroupOpen.value=false;return}if(event.key==='Escape'&&managerOpen.value){managerOpen.value=false;return} if (event.key === 'Escape') {if(colorMenu.value){closeColorMenu();menuHost.value?.querySelector<HTMLButtonElement>('.context-color-trigger')?.focus();return}closeMenu(); groupTarget.value = undefined } }
+function outside(event: PointerEvent) { if(groupMenu.value&&!groupMenuHost.value?.contains(event.target as Node))groupMenu.value=undefined; if(rootMenu.value&&!rootHost.value?.contains(event.target as Node))rootMenu.value=undefined; if (menu.value && !menuHost.value?.contains(event.target as Node)&&!colorHost.value?.contains(event.target as Node)) closeMenu() }
+function key(event: KeyboardEvent) { if((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='r'&&(rootMenu.value||(event.target instanceof Element&&!!event.target.closest('.connection-sidebar')))){event.preventDefault();rootAction('refresh');return} if(event.key==='Escape'&&rootMenu.value){rootMenu.value=undefined;return}if(event.key==='Escape'&&groupMenu.value){groupMenu.value=undefined;return}if(event.key==='Escape'&&newGroupOpen.value){if(!groupSaving.value)newGroupOpen.value=false;return}if(event.key==='Escape'&&managerOpen.value){managerOpen.value=false;return} if (event.key === 'Escape') {if(colorMenu.value){closeColorMenu();menuHost.value?.querySelector<HTMLButtonElement>('.context-color-trigger')?.focus();return}closeMenu(); groupTarget.value = undefined } }
 onMounted(() => {
   loadGroups();window.addEventListener('storage',groupStorageChanged)
+  try{const saved=JSON.parse(localStorage.getItem(navKey)||'{}');flatten.value=saved.flatten===true}catch{}
   try { const saved = JSON.parse(localStorage.getItem('dbex.collapsed-groups') || '[]'); if (Array.isArray(saved)) collapsed.value = saved.filter(x => typeof x === 'string').slice(0, 200) } catch { /* Optional preference. */ }
   window.addEventListener('pointerdown', outside)
   window.addEventListener('keydown', key)
   window.addEventListener('resize', closeMenu)
 })
+watch(flatten,value=>{try{localStorage.setItem(navKey,JSON.stringify({flatten:value}))}catch{}})
 watch(collapsed, value => { try { localStorage.setItem('dbex.collapsed-groups', JSON.stringify(value)) } catch { /* Optional preference. */ } })
 onBeforeUnmount(() => { window.removeEventListener('storage',groupStorageChanged);window.removeEventListener('pointerdown', outside); window.removeEventListener('keydown', key); window.removeEventListener('resize', closeMenu) })
 </script>
 <template>
   <aside class="sidebar connection-sidebar" @contextmenu.prevent="showRootMenu">
     <div class="sidebar-label"><span>{{ t('连接列表') }}</span><div class="sidebar-heading-actions"><button class="ghost-icon" :title="t('管理连接')" :aria-label="t('管理连接')" :disabled="busy" @click="rootAction('manage')">⚙</button><button class="ghost-icon" :title="t('＋ 新建连接')" :aria-label="t('＋ 新建连接')" :disabled="busy" @click="emit('create')">+</button><button class="ghost-icon" :title="t('刷新连接')" :disabled="busy" @click="emit('refresh')">↻</button></div></div>
-    <div class="sidebar-search"><input v-model="filter" :aria-label="t('筛选连接')" :placeholder="t('搜索名称 / 主机')" /></div>
-    <div class="saved-list connection-tree" @scroll="closeMenu();rootMenu=undefined">
+    <div class="sidebar-search navigation-search"><div class="navigation-search-input"><input v-model="filter" :aria-label="t('筛选连接')" :placeholder="t('搜索连接 / 已加载对象')" /><button v-if="filter" type="button" class="ghost-icon" :title="t('清除搜索')" :aria-label="t('清除搜索')" @click="filter=''">×</button></div>
+      <div class="navigation-tools"><button type="button" class="ghost-icon" :class="{selected:filtersOpen||filterActive}" :aria-expanded="filtersOpen" :title="t('导航筛选')" :aria-label="t('导航筛选')" @click="filtersOpen=!filtersOpen"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 3h12L10 8v5l-4-2V8Z"/></svg></button><button type="button" class="ghost-icon" :class="{selected:starredOnly}" :aria-pressed="starredOnly" :title="t('仅收藏连接')" :aria-label="t('仅收藏连接')" @click="starredOnly=!starredOnly">{{starredOnly?'★':'☆'}}</button><button type="button" class="ghost-icon" :disabled="busy||!canLocate" :title="t('定位当前对象')" :aria-label="t('定位当前对象')" @click="emit('locate')"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="4.5"/><circle cx="8" cy="8" r="1.5"/><path d="M8 0v3m0 10v3M0 8h3m10 0h3"/></svg></button><button type="button" class="ghost-icon" :title="t('折叠全部')" :aria-label="t('折叠全部')" :disabled="busy" @click="collapseAll"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 6h10M5 3h6M3 10h10M5 13h6"/></svg></button></div>
+      <div v-if="filtersOpen" class="navigation-filters"><label class="inline-field">{{t('数据库类型')}}<select v-model="engineFilter" :aria-label="t('导航数据库类型')"><option value="all">{{t('全部')}}</option><option v-for="kind in engines" :key="kind" :value="kind">{{kind}}</option></select></label><label class="inline-field"><input type="checkbox" v-model="activeOnly"/>{{t('仅活动对象')}}</label><label class="inline-field"><input type="checkbox" v-model="flatten"/>{{t('扁平连接显示')}}</label><button class="btn secondary small" @click="clearFilters">{{t('清除筛选')}}</button></div>
+      <small v-if="filter.trim()" class="navigation-search-hint">{{t('仅搜索已加载的对象，不自动连接或扫描数据库。')}}</small>
+    </div>
+    <div class="saved-list connection-tree" @scroll="closeMenu();rootMenu=undefined;groupMenu=undefined">
       <template v-for="[group, items] in groups" :key="group">
         <div v-if="group" class="connection-group" :data-group="group" @dragover.prevent @drop.prevent="dropGroup($event, group)">
-          <button class="group-toggle" type="button" :aria-expanded="expanded(group)" @click="toggleGroup(group)"><span class="tree-chevron" :class="{ expanded: expanded(group) }" aria-hidden="true">›</span><span class="folder-icon" aria-hidden="true"><svg viewBox="0 0 20 16" fill="currentColor"><path d="M1 3a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2Z"/></svg></span><span class="ellipsis group-name">{{ group }}</span><span class="group-count">{{ items.length }}</span></button><button v-if="emptyGroups.includes(group)&&!connections.some(c=>c.group===group)" class="ghost-icon empty-group-remove" :title="t('删除空分组')" :aria-label="t('删除空分组')+' '+group" :disabled="busy" @click.stop="removeEmptyGroup(group)">×</button>
+          <button class="group-toggle" type="button" :aria-expanded="expanded(group)" @click="toggleGroup(group)" @contextmenu.stop.prevent="showGroupMenu($event,group)" @keydown.shift.f10.prevent.stop="showGroupMenu($event,group)"><span class="tree-chevron" :class="{ expanded: expanded(group) }" aria-hidden="true">›</span><span class="folder-icon" aria-hidden="true"><svg viewBox="0 0 20 16" fill="currentColor"><path d="M1 3a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2Z"/></svg></span><span class="ellipsis group-name">{{ group }}</span><span class="group-count">{{ items.length }}</span></button><button v-if="emptyGroups.includes(group)&&!connections.some(c=>c.group===group)" class="ghost-icon empty-group-remove" :title="t('删除空分组')" :aria-label="t('删除空分组')+' '+group" :disabled="busy" @click.stop="removeEmptyGroup(group)">×</button>
         </div>
         <template v-if="!group || expanded(group)">
           <template v-for="connection in items" :key="connection.id">
           <div class="connection-item" :class="{ 'has-color': !!connection.color, 'is-selected': selected === connection.id || active(connection)?.id === current, 'in-group': !!group, 'is-open': !!active(connection) }" :style="colorStyle(connection.color)" :data-connection-id="connection.id" :data-color="connection.color || ''" :title="connectionTooltip(connection)" tabindex="0" :draggable="!connection.locked && !busy" @click="select(connection)" @dblclick="open(connection)" @keydown.enter.self.prevent="open(connection)" @keydown.shift.f10.prevent="showMenu($event as unknown as MouseEvent, connection, true)" @contextmenu.prevent.stop="showMenu($event, connection)" @dragstart="startDrag($event, connection)" @dragend="dragging = ''">
-            <button type="button" class="tree-chevron connection-chevron" :class="{expanded:!!active(connection)&&sessionExpanded(active(connection)!.id)}" :aria-expanded="!!active(connection)&&sessionExpanded(active(connection)!.id)" :aria-label="t(active(connection)&&sessionExpanded(active(connection)!.id)?'折叠连接':'展开连接')+' '+connection.name" :disabled="busy||connection.locked" @click.stop="toggleConnection(connection)" @dblclick.stop>›</button>
+            <button type="button" class="tree-chevron connection-chevron" :class="{expanded:!!active(connection)&&resourcesVisible(active(connection)!,resourceQuery(connection))}" :aria-expanded="!!active(connection)&&resourcesVisible(active(connection)!,resourceQuery(connection))" :aria-label="t(active(connection)&&sessionExpanded(active(connection)!.id)?'折叠连接':'展开连接')+' '+connection.name" :disabled="busy||connection.locked" @click.stop="toggleConnection(connection)" @dblclick.stop>›</button>
             <DatabaseIcon :kind="connection.kind" size="small" />
-            <div class="connection-description"><div class="connection-title"><strong :title="connectionTooltip(connection)">{{ connection.name }}</strong><span :class="['connection-indicator',{online:!!active(connection)}]" :title="t(active(connection)?'已连接':'未连接')"></span><span v-if="connection.locked" class="tiny-badge">{{ t('待迁移') }}</span><span v-if="active(connection)?.transaction" class="tiny-badge">TX</span><span v-if="active(connection)?.writable" class="tiny-badge write">RW</span></div></div>
+            <div class="connection-description"><div class="connection-title"><strong :title="connectionTooltip(connection)">{{ connection.name }}</strong><span :class="['connection-indicator',{online:!!active(connection)}]" :title="t(active(connection)?'已连接':'未连接')"></span><span v-if="connection.starred" class="connection-star" :title="t('已收藏连接')">★</span><span v-if="connection.locked" class="tiny-badge">{{ t('待迁移') }}</span><span v-if="active(connection)?.transaction" class="tiny-badge">TX</span><span v-if="active(connection)?.writable" class="tiny-badge write">RW</span></div></div>
             <div class="connection-actions"><button v-if="!active(connection)" class="ghost-icon row-connect" :title="t('连接')" :aria-label="t('连接')" :disabled="busy || connection.locked" @click.stop="open(connection)" @dblclick.stop>▶</button><button class="ghost-icon row-menu" :title="t('连接菜单')" :aria-label="t('连接菜单')" :aria-expanded="menu?.id === connection.id" :disabled="busy" @pointerdown.stop @click.stop="showMenu($event, connection, true)" @dblclick.stop>···</button></div>
           </div>
-          <slot v-if="active(connection)&&sessionExpanded(active(connection)!.id)" name="resources" :session="active(connection)!" :grouped="!!group" />
+          <slot v-if="active(connection)&&resourcesVisible(active(connection)!,resourceQuery(connection))" name="resources" :session="active(connection)!" :grouped="!!group" :query="resourceQuery(connection)" :active-only="activeOnly" />
           </template>
         </template>
       </template>
@@ -231,11 +291,11 @@ onBeforeUnmount(() => { window.removeEventListener('storage',groupStorageChanged
             <button type="button" class="active-item" @click="emit('activate',session.id)" :title="session.name+' · '+session.displayHost"><DatabaseIcon :kind="session.kind" size="small" /><span class="ellipsis">{{ session.name }}</span><span v-if="session.transaction" class="tiny-badge">TX</span><span v-if="session.writable" class="tiny-badge write">RW</span></button>
             <button v-if="session.kind!=='redis'" type="button" class="ghost-icon" :title="t('数据库菜单')" :disabled="busy" @click="emit('resourceMenu',$event,session.id)">···</button><button class="ghost-icon" type="button" :title="t('刷新资源树')" :disabled="busy" @click="emit('refreshResources',session.id)">↻</button>
           </div>
-          <slot v-if="sessionExpanded(session.id)" name="resources" :session="session" :grouped="false" />
+          <slot v-if="resourcesVisible(session,filter)" name="resources" :session="session" :grouped="false" :query="sessionMatches(session,filter)?'':filter.trim()" :active-only="activeOnly" />
         </template>
       </template>
       <div v-if="dragging" class="ungroup-drop" @dragover.prevent @drop.prevent="dropGroup($event, '')">{{ t('移出分组') }}</div>
-      <div v-if="!filtered.length&&!temporary.length&&!groups.length" class="sidebar-empty">{{ connections.length ? t('没有匹配的连接') : t('创建连接，或导入已有连接备份。') }}</div>
+      <div v-if="!filtered.length&&!temporary.length&&!groups.some(([name])=>!!name)" class="sidebar-empty">{{ connections.length ? t('没有匹配的连接') : t('创建连接，或导入已有连接备份。') }}</div>
     </div>
 
     <div class="sidebar-bottom"><button class="btn secondary small" :disabled="busy" @click="emit('import')">{{ t('导入连接') }}</button><button class="btn secondary small" :disabled="busy || !connections.length" :title="t('导出全部连接及加密凭据')" @click="emit('export')">{{ t('导出连接') }}</button></div>
@@ -254,12 +314,13 @@ onBeforeUnmount(() => { window.removeEventListener('storage',groupStorageChanged
           <header class="dialog-header"><h2>{{t('管理连接')}}</h2><button class="icon-button" :aria-label="t('关闭')" @click="managerOpen=false">×</button></header>
           <div class="connection-manager-toolbar"><button class="btn primary" :disabled="busy" @click="managerOpen=false;emit('create')">＋ {{t('新建连接')}}</button><button class="btn secondary" :disabled="busy" @click="emit('refreshAll')">{{t('刷新')}}</button><button class="btn secondary" :disabled="busy" @click="managerOpen=false;rootAction('group')">{{t('新建组')}}</button><input v-model="managerFilter" :aria-label="t('筛选连接')" :placeholder="t('搜索名称 / 主机')"/></div>
           <div class="connection-manager-scroll"><table><thead><tr><th>{{t('名称')}}</th><th>{{t('数据库类型')}}</th><th>{{t('主机')}}</th><th>{{t('分组名称')}}</th><th>{{t('操作')}}</th></tr></thead><tbody>
-            <tr v-for="c in managed" :key="c.id"><td><span class="manager-name"><DatabaseIcon :kind="c.kind" size="small"/>{{c.name}}</span></td><td>{{c.kind}}</td><td>{{c.host}}</td><td>{{c.group||'—'}}</td><td class="manager-actions"><button class="btn secondary small" :disabled="busy||c.locked" @click="managerAction('open',c)">{{t('连接')}}</button><button class="btn secondary small" :disabled="busy||c.locked" @click="managerAction('edit',c)">{{t('编辑连接')}}</button><button class="btn secondary small" :disabled="busy||c.locked" @click="managerAction('group',c)">{{t('移动到分组')}}</button><button class="btn secondary small" :disabled="busy||c.locked" @click="managerAction('export',c)">{{t('导出此连接')}}</button><button class="btn secondary small danger-text" :disabled="busy" @click="managerAction('remove',c)">{{t('删除配置')}}</button></td></tr>
+            <tr v-for="c in managed" :key="c.id"><td><span class="manager-name"><DatabaseIcon :kind="c.kind" size="small"/>{{c.name}}<button class="ghost-icon manager-star" :disabled="busy||c.locked" :aria-label="t(c.starred?'取消收藏连接':'收藏连接')+' '+c.name" :aria-pressed="!!c.starred" @click="toggleStar(c)">{{c.starred?'★':'☆'}}</button></span></td><td>{{c.kind}}</td><td>{{c.host}}</td><td>{{c.group||'—'}}</td><td class="manager-actions"><button class="btn secondary small" :disabled="busy||c.locked" @click="managerAction('open',c)">{{t('连接')}}</button><button class="btn secondary small" :disabled="busy||c.locked" @click="managerAction('edit',c)">{{t('编辑连接')}}</button><button class="btn secondary small" :disabled="busy||c.locked" @click="managerAction('group',c)">{{t('移动到分组')}}</button><button class="btn secondary small" :disabled="busy||c.locked" @click="managerAction('export',c)">{{t('导出此连接')}}</button><button class="btn secondary small danger-text" :disabled="busy" @click="managerAction('remove',c)">{{t('删除配置')}}</button></td></tr>
           </tbody></table><p v-if="!managed.length" class="sidebar-empty">{{t('没有匹配的连接')}}</p></div>
           <footer class="dialog-footer"><button class="btn secondary" :disabled="busy" @click="managerOpen=false;emit('import')">{{t('导入连接')}}</button><button class="btn secondary" :disabled="busy||!connections.length" @click="emit('export')">{{t('导出连接')}}</button><span class="toolbar-spacer"></span><button class="btn secondary" @click="managerOpen=false">{{t('关闭')}}</button></footer>
         </section>
       </div>
-      <div v-if="newGroupOpen" class="modal-backdrop" @click.self="newGroupOpen=false"><section class="dialog" role="dialog" :aria-label="t('新建组')" style="width:min(440px,90vw)"><header class="dialog-header"><h2>{{t('新建组')}}</h2></header><form @submit.prevent="createGroup"><div class="dialog-body"><label class="field field-wide">{{t('分组名称')}}<input v-model="newGroupName" maxlength="80" :aria-label="t('分组名称')" autofocus/></label><p v-if="groupError" class="inline-message error">{{groupError}}</p></div><footer class="dialog-footer"><button type="button" class="btn secondary" @click="newGroupOpen=false">{{t('取消')}}</button><button type="submit" class="btn primary" :disabled="!newGroupName.trim()">{{t('确认')}}</button></footer></form></section></div>
+      <div v-if="groupMenu" ref="groupMenuHost" class="connection-context-menu group-context-menu" :style="{left:groupMenu.x+'px',top:groupMenu.y+'px'}" @pointerdown.stop @contextmenu.prevent><button class="context-action" @click="startGroupRename">{{t('重命名分组')}}</button></div>
+      <div v-if="newGroupOpen" class="modal-backdrop" @click.self="!groupSaving&&(newGroupOpen=false)"><section class="dialog" role="dialog" :aria-label="t(renamingGroup?'重命名分组':'新建组')" style="width:min(440px,90vw)"><header class="dialog-header"><h2>{{t(renamingGroup?'重命名分组':'新建组')}}</h2></header><form @submit.prevent="createGroup"><div class="dialog-body"><label class="field field-wide">{{t('分组名称')}}<input v-model="newGroupName" maxlength="80" :aria-label="t('分组名称')" :disabled="groupSaving" autofocus/></label><p v-if="groupError" class="inline-message error">{{groupError}}</p></div><footer class="dialog-footer"><button type="button" class="btn secondary" @click="newGroupOpen=false" :disabled="groupSaving">{{t('取消')}}</button><button type="submit" class="btn primary" :disabled="!newGroupName.trim()||groupSaving">{{t('确认')}}</button></footer></form></section></div>
 
       <div v-if="menu && menuConnection" ref="menuHost" class="connection-context-menu connection-main-menu" :style="{ left: menu.x + 'px', top: menu.y + 'px' }" @pointerdown.stop @contextmenu.prevent>
         <div class="context-title"><strong>{{ menuConnection.name }}</strong><small>{{ menuConnection.host }}</small></div>
@@ -267,6 +328,7 @@ onBeforeUnmount(() => { window.removeEventListener('storage',groupStorageChanged
         <button v-if="active(menuConnection)" class="context-action" type="button" @pointerenter="closeColorMenu" @click="menuAction('disconnect')">{{ t('断开连接') }}</button>
         <button v-if="active(menuConnection)&&databaseCapabilities(menuConnection.kind).databaseAdministration" class="context-action" type="button" @pointerenter="closeColorMenu" :disabled="active(menuConnection)?.transaction" @click="resourceAction($event,'create')">{{ t('新建数据库') }}…</button>
         <button v-if="active(menuConnection)" class="context-action" type="button" @pointerenter="closeColorMenu" @click="resourceAction($event,'refresh')">{{ t(menuConnection.kind==='redis'?'刷新资源树':'刷新数据库') }}</button>
+        <button class="context-action" type="button" @pointerenter="closeColorMenu" :disabled="menuConnection.locked" @click="menuAction('star')">{{ t(menuConnection.starred?'取消收藏连接':'收藏连接') }}</button>
         <button class="context-action" type="button" @pointerenter="closeColorMenu" :disabled="menuConnection.locked" @click="menuAction('edit')">{{ t('编辑连接') }}</button>
         <button v-if="!menuConnection.locked" class="context-action context-color-trigger" type="button" :aria-label="t('连接颜色')" :aria-expanded="!!colorMenu" aria-haspopup="true" @pointerenter="showColorMenu" @click="showColorMenu" @keydown.right.prevent="showColorMenu"><span>{{t('连接颜色')}}</span><span class="context-current-color" :class="{'no-current-color':!menuConnection.color}" :style="{backgroundColor:menuConnection.color}" :title="menuConnection.color||t('无颜色')">{{menuConnection.color?'':'∕'}}</span><span aria-hidden="true">›</span></button>
         <button class="context-action" type="button" @pointerenter="closeColorMenu" :disabled="menuConnection.locked" @click="menuAction('group')">{{ t('移动到分组') }}</button>
@@ -283,4 +345,19 @@ onBeforeUnmount(() => { window.removeEventListener('storage',groupStorageChanged
 
 <style scoped>
 .connection-group{display:flex;align-items:center}.group-toggle{min-width:0;flex:1}.empty-group-remove{width:22px;flex:none;color:var(--muted)}.root-refresh{display:flex;justify-content:space-between;gap:12px}.root-refresh small{color:var(--muted)}.connection-manager{width:min(1100px,94vw);max-width:none;height:min(680px,88vh);display:flex;flex-direction:column}.connection-manager-toolbar{display:flex;gap:8px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--border);flex-wrap:wrap}.connection-manager-toolbar input{margin-inline-start:auto;min-width:140px}.connection-manager-scroll{flex:1;min-height:0;overflow:auto}.connection-manager table{width:100%;border-collapse:collapse;font-size:12px}.connection-manager th,.connection-manager td{text-align:start;padding:9px 12px;border-bottom:1px solid var(--border-soft)}.connection-manager th{position:sticky;top:0;background:var(--header-bg);z-index:1}.manager-name{display:flex;align-items:center;gap:8px}.manager-actions{white-space:nowrap}.manager-actions button{margin:2px}.connection-manager tr:hover td{background:var(--selected)}
+</style>
+<style scoped>
+.navigation-search{display:grid;gap:4px;padding-bottom:6px}
+.navigation-search-input{display:flex;align-items:center;min-width:0;position:relative}
+.navigation-search-input input{min-width:0;padding-inline-end:25px}
+.navigation-search-input .ghost-icon{position:absolute;inset-inline-end:3px;height:20px;width:20px}
+.navigation-tools{display:flex;gap:4px;align-items:center;justify-content:flex-end}
+.navigation-tools .ghost-icon{width:27px;height:25px;display:grid;place-items:center;font-size:16px}
+.navigation-tools .selected{background:var(--selected);color:var(--text);box-shadow:inset 0 0 0 1px var(--border)}
+.navigation-filters{display:flex;flex-wrap:wrap;gap:6px 12px;padding:6px;border:1px solid var(--border);font-size:12px}
+.navigation-filters label{display:flex;gap:5px;align-items:center}
+.navigation-filters select{max-width:112px}
+.navigation-search-hint{font-size:10px;color:var(--muted)}
+.connection-star,.manager-star[aria-pressed=true]{color:#d5a74b}
+.manager-star{margin-inline-start:3px}
 </style>

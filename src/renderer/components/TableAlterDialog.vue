@@ -17,12 +17,12 @@ import DesignIndexFields from './DesignIndexFields.vue'
 import DesignPrimaryFields from './DesignPrimaryFields.vue'
 import DesignCheckFields from './DesignCheckFields.vue'
 import DesignForeignFields from './DesignForeignFields.vue'
-const props=defineProps<{session:SessionInfo;database:string;entity:string}>()
+const props=defineProps<{session:SessionInfo;database:string;entity:string;initialSection?:'fields'|'indexes'|'constraints';initialField?:string}>()
 const emit=defineEmits<{close:[];session:[session:SessionInfo];created:[name:string]}>()
 const kind=computed<TableKind>(()=>supportsTableDesigner(props.session.kind)?props.session.kind:'mysql')
 const mysql=computed(()=>isMysqlFamily(kind.value)),sqlite=computed(()=>kind.value==='sqlite')
 const snapshot=ref<TableDesignSnapshot>(),options=ref<DatabaseCreationOptions>(),changes=ref<TableChange[]>([])
-const tab=ref('fields'),busy=ref(false),writable=ref(props.session.writable),error=ref(''),validation=ref('')
+const tab=ref<string>(props.initialSection||'fields'),busy=ref(false),writable=ref(props.session.writable),error=ref(''),validation=ref('')
 const selected=ref(''),column=ref<TableColumnDraft>(newTableColumn(kind.value)),mode=ref<'none'|'add'|'rename'|'modify'|'move'>('none'),nextName=ref(''),after=ref('')
 const index=ref<DesignIndex>({name:'',unique:false,columns:[],...(kind.value==='clickhouse'?{method:'minmax',granularity:4}:{})})
 const foreign=ref<DesignForeignKey>({name:'',columns:[],parent:'',parentColumns:[],onDelete:'RESTRICT',onUpdate:'RESTRICT'})
@@ -74,7 +74,7 @@ async function load(){
  try{
   const result=await window.dbex.execute(props.session.id,{action:kind.value==='clickhouse'?'clickhouse.tableDesign':'mysql.tableDesign',database:props.database,entity:props.entity})
   if(!result.tableDesign)throw Error('OBJECT_DESIGN: 无法完整读取对象结构')
-  snapshot.value=result.tableDesign;changes.value=[];selected.value='';mode.value='none';comment.value=snapshot.value.options.comment||'';primary.value=[...(snapshot.value.primaryKeys||snapshot.value.indexes.find(i=>i.primary)?.columns||snapshot.value.columns.filter(c=>c.key).map(c=>c.name))];strict.value=snapshot.value.options.strict==='true'
+  snapshot.value=result.tableDesign;changes.value=[];selected.value=props.initialField&&result.tableDesign.columns.some(c=>c.name===props.initialField)?props.initialField:'';mode.value='none';comment.value=snapshot.value.options.comment||'';primary.value=[...(snapshot.value.primaryKeys||snapshot.value.indexes.find(i=>i.primary)?.columns||snapshot.value.columns.filter(c=>c.key).map(c=>c.name))];strict.value=snapshot.value.options.strict==='true'
   engine.value='';charset.value='';collation.value='';changeComment.value=false;chOptions.value={};removeTtl.value=false
   index.value={name:'',unique:false,columns:[],...(kind.value==='clickhouse'?{method:'minmax',granularity:4}:{})};foreign.value={name:'',columns:[],parent:'',parentColumns:[],onDelete:'RESTRICT',onUpdate:'RESTRICT'};check.value={name:'',column:'',operator:'>=',valueType:'number',value:'0'};formInitial.value=formState()
   if(mysql.value)try{options.value=(await window.dbex.execute(props.session.id,{action:'mysql.databaseOptions'})).databaseOptions}catch{/* defaults and existing metadata remain available */}

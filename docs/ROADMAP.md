@@ -491,3 +491,20 @@ Historical 47-job results above are unchanged.
 ### v1.2.5 — Workspace and MongoDB transfer
 
 See [release scope](RELEASE_v1.2.5.md). Connection workspace menu and management table, Classic light palette, automatic SQL-to-MongoDB mappings, target creation and broader native document transfer. Full CI, including actual topology and installer verification, remains necessary before release.
+
+## 基础功能对标专项 B1–B10（2026-12-10）
+
+暂停扩展低频自动化工具，优先完善日常数据库管理工作流。
+B1 已实现连接收藏、导航筛选、资源搜索、扁平分组显示、分组重命名、
+活动对象定位、全部折叠、原生表字段/索引/约束子树和键盘导航。
+具体边界与验收见 [B1 导航专项](B1_NAVIGATION.md)。新提交仍需完整 CI。
+
+- B2：数据库对象列表、批量选择、对象级虚拟分组、各类型右键菜单。
+- B3：原生表结构设计器属性与交互对标。
+- B4：SQL 查询编辑器、补全、诊断及执行计划。
+- B5：MongoDB 原生管理。
+- B6：Redis 原生管理。
+- B7：数据编辑器交互细节。
+- B8：用户、角色与权限管理。
+- B9：备份恢复与数据库维护。
+- B10：全局 UI、快捷键及操作一致性。
