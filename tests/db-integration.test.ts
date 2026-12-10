@@ -386,3 +386,60 @@ test('MySQL and MongoDB real databases: reviewed cross-engine masked append pres
   await sql.end();await mongo.close()
  }
 })
+
+test('MySQL real database: object batch preserves data on copy, distinguishes clear/truncate and never overwrites a target', {skip:!enabled,timeout:90_000},async()=>{
+ const client=await mysql.createConnection({uri:localUrl('MYSQL_URL','mysql://root:dbex-test@127.0.0.1:3306'),supportBigNumbers:true,bigNumberStrings:true,dateStrings:true})
+ const database=name(),operations=new MysqlOperations(client)
+ try{
+  await client.query('CREATE DATABASE '+database)
+  await client.query('CREATE TABLE '+database+'.source (id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, payload VARBINARY(16), value VARCHAR(32)) ENGINE=InnoDB')
+  const [oldMode]=await client.query('SELECT @@SESSION.sql_mode AS mode') as any
+  await client.query("SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO'")
+  await client.execute('INSERT INTO '+database+'.source(id,payload,value) VALUES (?,?,?),(?,?,?)',['0',Buffer.from([0,255]),'zero','9007199254740993',Buffer.from([128]),'large'])
+  await client.query('SET SESSION sql_mode = ?',[oldMode[0].mode])
+  const op=(mode:'copy-data'|'copy-structure'|'clear'|'truncate'|'drop',items:{entity:string;target?:string}[])=>operations.execute({action:'mysql.objectBatch',database,mode,items},write)
+  const copy=await op('copy-data',[{entity:'source',target:'copied'}])
+  assert.deepEqual(copy.objectBatch?.completed,['source'])
+  const [original]=await client.query('SELECT id,HEX(payload) AS payload,value FROM '+database+'.source ORDER BY id')
+  const [copied]=await client.query('SELECT id,HEX(payload) AS payload,value FROM '+database+'.copied ORDER BY id')
+  assert.deepEqual(copied,original)
+  const [modeAfter]=await client.query('SELECT @@SESSION.sql_mode AS mode')
+  assert.deepEqual(modeAfter,oldMode)
+  await assert.rejects(op('copy-data',[{entity:'source',target:'copied'}]),/名称已存在/)
+  await assert.rejects(op('drop',[{entity:'copied'},{entity:'missing'}]),/普通数据表/)
+  assert.equal((await op('copy-structure',[{entity:'source',target:'structure_only'}])).objectBatch?.completed.length,1)
+  const [empty]=await client.query('SELECT COUNT(*) AS count FROM '+database+'.structure_only') as any
+  assert.equal(String(empty[0].count),'0')
+  await op('clear',[{entity:'copied'}])
+  await client.query('INSERT INTO '+database+".copied(value) VALUES ('after clear')")
+  const [afterClear]=await client.query('SELECT id FROM '+database+'.copied') as any
+  assert(BigInt(afterClear[0].id)>9007199254740993n)
+  await op('truncate',[{entity:'copied'}])
+  await client.query('INSERT INTO '+database+".copied(value) VALUES ('after truncate')")
+  const [afterTruncate]=await client.query('SELECT id FROM '+database+'.copied') as any
+  assert.equal(String(afterTruncate[0].id),'1')
+  const dropped=await op('drop',[{entity:'copied'},{entity:'structure_only'}])
+  assert.deepEqual(dropped.objectBatch?.completed,['copied','structure_only'])
+  const [remaining]=await client.query('SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=? ORDER BY TABLE_NAME',[database])
+  assert.deepEqual(JSON.parse(JSON.stringify(remaining)),[{TABLE_NAME:'source'}])
+ }finally{await client.query('DROP DATABASE IF EXISTS '+database).catch(()=>{});await operations.close();await client.end()}
+})
+test('MongoDB real database: batch maintenance preflights collection types and clears or drops only selected collections', {skip:!enabled,timeout:90_000},async()=>{
+ const client=await new MongoClient(localUrl('MONGODB_URI','mongodb://127.0.0.1:27017')).connect(),database=name(),db=client.db(database),operations=new MongoOperations(client)
+ try{
+  await db.createCollection('ordinary1');await db.createCollection('ordinary2');await db.createCollection('protected',{capped:true,size:4096})
+  await db.collection('ordinary1').insertOne({value:'test'})
+  await db.collection('ordinary2').insertOne({value:'test'})
+  await db.collection('ordinary1').createIndex({value:1})
+  const op=(mode:'drop'|'clear',entities:string[])=>operations.execute({action:'mongo.objectBatch',database,mode,items:entities.map(entity=>({entity}))},write)
+  await assert.rejects(op('clear',['ordinary1','protected']),/普通集合/)
+  assert.equal(await db.collection('ordinary1').countDocuments(),1)
+  const clear=await op('clear',['ordinary1','ordinary2'])
+  assert.deepEqual(clear.objectBatch?.completed,['ordinary1','ordinary2'])
+  assert.equal(await db.collection('ordinary1').countDocuments(),0)
+  assert.equal((await db.collection('ordinary1').listIndexes().toArray()).length,2)
+  const drop=await op('drop',['ordinary1','ordinary2'])
+  assert.deepEqual(drop.objectBatch?.completed,['ordinary1','ordinary2'])
+  assert.deepEqual((await db.listCollections({},{nameOnly:true}).toArray()).map(c=>c.name),['protected'])
+ }finally{await db.dropDatabase().catch(()=>{});await client.close()}
+})

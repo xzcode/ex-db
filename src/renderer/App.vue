@@ -12,10 +12,13 @@ import ConnectionResourceTree from './components/ConnectionResourceTree.vue'
 import { colorStyle } from '../shared/connection-appearance'
 import DatabaseWorkbench from './DatabaseWorkbench.vue'
 import ObjectList from './components/ObjectList.vue'
+import ObjectBatchDialog from './components/ObjectBatchDialog.vue'
+import {canBatchObject,type ObjectBatchMode,type ObjectBatchResult} from '../shared/object-batch'
+import {objectIdentity,organizationScope} from '../shared/catalog-organization'
 import CatalogInspector from './components/CatalogInspector.vue'
 import ObjectActionDialog from './components/ObjectActionDialog.vue'
 import type {ObjectActionMode} from './components/ObjectActionDialog.vue'
-import {objectMenu,type ObjectMenuAction} from '../shared/object-menu'
+import {objectMenu,batchObjectMenu,batchOpenSupported,batchMenuModes,type ObjectMenuAction} from '../shared/object-menu'
 import {nativeToolTasks,type NativeToolTask} from '../shared/preferences'
 import {catalogInspection} from '../shared/catalog-inspection'
 import {openGlobalInspector} from './inspector-preferences'
@@ -57,7 +60,7 @@ function registerQueryEditor(id:string,tabId:string,instance:unknown){
  if(instance&&typeof (instance as QueryEditorHandle).requestClose==='function')queryEditors.set(key,instance as QueryEditorHandle)
  else queryEditors.delete(key)
 }
-interface ExplorerState { roots: ExplorerNode[]; children: Record<string, ExplorerNode[]>; expanded: string[]; tableElements?:Record<string,TableElements>; selected?: ExplorerNode; tab?:WorkbenchTab; busy: boolean; loading: Set<string>; tabs:ObjectTab[]; activeObject?:string; catalog?:ExplorerNode; catalogVisible:boolean; catalogSelection?:ExplorerNode; catalogBusy?:boolean; catalogRevision?:number; baseBusy?:boolean; externalQueryTasks?:Set<string>; baseTab?:WorkbenchTab }
+interface ExplorerState { roots: ExplorerNode[]; children: Record<string, ExplorerNode[]>; expanded: string[]; tableElements?:Record<string,TableElements>; selected?: ExplorerNode; tab?:WorkbenchTab; busy: boolean; loading: Set<string>; tabs:ObjectTab[]; activeObject?:string; catalog?:ExplorerNode; catalogVisible:boolean; catalogSelection?:ExplorerNode;groupRequest?:{id:number;nodes:ExplorerNode[]}; catalogBusy?:boolean; catalogRevision?:number; baseBusy?:boolean; externalQueryTasks?:Set<string>; baseTab?:WorkbenchTab }
 const connections = ref<SavedConnection[]>([])
 const sessions = ref<SessionInfo[]>([])
 const explorers = reactive<Record<string, ExplorerState>>({})
@@ -143,7 +146,7 @@ async function locateActiveObject(){
 
 function expandable(node:ExplorerNode) { return node.kind==='sql-category'&&node.sqlCategory!=='backups'||isQueryFolder(node)||node.kind==='database' || node.kind==='mongo-category' && !!mongoCategory(node.category)?.expandable }
 type DatabaseMode='create'|'drop'|'search'|'import'|'export'|'schema'
-const dbMenu=ref<{sessionId:string;node?:ExplorerNode;x:number;y:number}>()
+const dbMenu=ref<{sessionId:string;node?:ExplorerNode;nodes?:ExplorerNode[];catalog?:boolean;x:number;y:number}>()
 const dbMenuHost=ref<HTMLElement>()
 const cliDialog=ref<{sessionId:string;database:string}>()
 const cliSession=computed(()=>sessions.value.find(item=>item.id===cliDialog.value?.sessionId))
@@ -167,12 +170,21 @@ const programDialog=ref<{sessionId:string;database:string;kind?:ProgramKind;enti
 const programDialogSession=computed(()=>sessions.value.find(s=>s.id===programDialog.value?.sessionId))
 const tableDialog=ref<{sessionId:string;database:string;entity?:string;section?:TableElement['section'];field?:string}>()
 const tableDialogSession=computed(()=>sessions.value.find(s=>s.id===tableDialog.value?.sessionId))
+const objectBatchDialog=ref<{sessionId:string;database:string;nodes:ExplorerNode[];mode:ObjectBatchMode}>()
+const objectBatchSession=computed(()=>sessions.value.find(s=>s.id===objectBatchDialog.value?.sessionId))
 const objectDialog=ref<{sessionId:string;node:ExplorerNode;mode:ObjectActionMode}>()
 const objectDialogSession=computed(()=>sessions.value.find(s=>s.id===objectDialog.value?.sessionId))
 const dbDialogSession=computed(()=>sessions.value.find(item=>item.id===dbDialog.value?.sessionId))
 const dbMenuSession=computed(()=>sessions.value.find(item=>item.id===dbMenu.value?.sessionId))
 const isObjectMenu=computed(()=>!!dbMenu.value?.node&&dbMenu.value.node.kind!=='database')
-const objectMenuItems=computed(()=>dbMenuSession.value&&dbMenu.value?.node&&isObjectMenu.value?objectMenu(dbMenuSession.value.kind,dbMenu.value.node,!!dbMenuSession.value.connectionId,dbMenuSession.value.transaction):[])
+const objectMenuItems=computed(()=>{
+ const session=dbMenuSession.value,menu=dbMenu.value
+ if(!session||!menu?.node||!isObjectMenu.value)return []
+ const nodes=menu.nodes||[menu.node]
+ const items=nodes.length>1?batchObjectMenu(session.kind,nodes,!!session.connectionId,session.transaction):objectMenu(session.kind,menu.node,!!session.connectionId,session.transaction)
+ if(menu.catalog&&session.connectionId&&organizationScope(session.connectionId,session.kind,explorers[session.id]?.catalog)&&nodes.every(n=>!!objectIdentity(n)))items.push({action:'group-objects',label:'移动到对象分组',divider:true})
+ return items
+})
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
@@ -236,6 +248,18 @@ function openObject(state:ExplorerState,node:ExplorerNode,tab?:WorkbenchTab){
  }
  if(!restoringWorkspace)item.mounted=true
  state.activeObject=item.node.id;state.catalogVisible=false;state.selected=item.node;state.tab=item.tab||'data'
+}
+function openCatalogBatch(id:string,nodes:ExplorerNode[]){
+ const state=explorers[id],session=sessions.value.find(s=>s.id===id)
+ if(!state||!session||busy.value||sessionBusy(state)||!nodes.length||!nodes.every(batchOpenSupported))return
+ const live=new Map(catalogNodes(state).map(n=>[n.id,n]))
+ if(nodes.some(n=>!live.has(n.id)))return
+ const existing=(node:ExplorerNode)=>state.tabs.some(x=>x.node.id===node.id||!!node.queryId&&node.queryId===x.node.queryId)
+ const fresh=nodes.filter(n=>!existing(n))
+ if(state.tabs.length+fresh.length>12){error.value='最多打开 12 个对象标签页，请先关闭不使用的标签页。';return}
+ // Only mount/execute the final active object. Other selected tabs are lazy.
+ for(const n of fresh)state.tabs.push({node:live.get(n.id)!,mounted:false})
+ current.value=id;openObject(state,live.get(nodes.at(-1)!.id)!)
 }
 function activateObject(id:string,node:ExplorerNode){const state=explorers[id];if(!state||sessionBusy(state))return;openObject(state,node)}
 function activateCatalog(id:string){const state=explorers[id];if(!state||sessionBusy(state))return;showCatalog(state);if(state.catalog)void loadCatalog(id,state.catalog)}
@@ -483,16 +507,16 @@ async function refreshAllConnections(){
 function closeDbMenu(){dbMenu.value=undefined}
 function outsideMenu(event:PointerEvent){if(dbMenu.value&&!dbMenuHost.value?.contains(event.target as Node))closeDbMenu()}
 function menuKey(event:KeyboardEvent){if(event.key==='Escape')closeDbMenu()}
-async function showDbMenu(event:MouseEvent|KeyboardEvent,node?:ExplorerNode,sessionId=current.value||''){
+async function showDbMenu(event:MouseEvent|KeyboardEvent,node?:ExplorerNode,sessionId=current.value||'',nodes?:ExplorerNode[]){
   const session=sessions.value.find(item=>item.id===sessionId)
-  if(!session||databaseCapabilities(session.kind).browser==='keyspace'||busy.value||ordinarySessionBusy(explorers[session.id])||dbDialog.value||nativeDialog.value||objectDialog.value||tableDialog.value||eventDialog.value||programDialog.value||migrationDialog.value)return
-  if(node&&node.kind!=='database'&&!objectMenu(session.kind,node,!!session.connectionId,session.transaction).length)return
+  if(!session||databaseCapabilities(session.kind).browser==='keyspace'||busy.value||ordinarySessionBusy(explorers[session.id])||dbDialog.value||nativeDialog.value||objectDialog.value||objectBatchDialog.value||tableDialog.value||eventDialog.value||programDialog.value||migrationDialog.value)return
+  if(node&&node.kind!=='database'&&!objectMenu(session.kind,node,!!session.connectionId,session.transaction).length&&!nodes?.some(objectIdentity))return
   if((!node||node.kind==='database')&&sessionBusy(explorers[session.id]))return
   event.preventDefault();event.stopPropagation()
   const rect=(event.currentTarget as HTMLElement).getBoundingClientRect()
   const mouse='clientX' in event
   current.value=session.id
-  dbMenu.value={sessionId:session.id,node,x:Math.max(4,Math.min(mouse?event.clientX:rect.left,window.innerWidth-254)),y:Math.max(4,Math.min(mouse?event.clientY:rect.bottom,window.innerHeight-60))}
+  dbMenu.value={sessionId:session.id,node,...(nodes?{nodes,catalog:true}:{}),x:Math.max(4,Math.min(mouse?event.clientX:rect.left,window.innerWidth-254)),y:Math.max(4,Math.min(mouse?event.clientY:rect.bottom,window.innerHeight-60))}
   await nextTick()
   if(dbMenu.value&&dbMenuHost.value){
     dbMenu.value.y=Math.max(4,Math.min(dbMenu.value.y,window.innerHeight-dbMenuHost.value.getBoundingClientRect().height-4))
@@ -641,12 +665,21 @@ async function tableCreated(name:string){
 async function runObjectMenu(action:ObjectMenuAction){
  const menu=dbMenu.value,session=dbMenuSession.value,node=menu?.node
  if(!menu||!session||!node)return
- const entry=objectMenu(session.kind,node,!!session.connectionId,session.transaction).find(i=>i.action===action)
+ const entry=objectMenuItems.value.find(i=>i.action===action)
  if(!entry||entry.disabled)return
  const state=explorers[session.id]
  if(!state||sessionBusy(state)||busy.value)return
  closeDbMenu()
- const id=session.id,database=node.database||'',entity=node.entity
+ const id=session.id,database=node.database||'',entity=node.entity,nodes=menu.nodes||[node]
+ if(action==='group-objects'){state.groupRequest={id:(state.groupRequest?.id||0)+1,nodes};return}
+ const batchMode=batchMenuModes[action]
+ if(batchMode){openObjectBatch(id,nodes,batchMode);return}
+ if(nodes.length>1){
+  if(action==='open'){openCatalogBatch(id,nodes);return}
+  if(action==='copy-name'||action==='copy-qualified'){await task(()=>window.dbex.copyText(nodes.map(n=>action==='copy-qualified'&&n.database?n.database+'.'+(n.entity||n.label):n.label).join('\n')));return}
+  if(action==='sync-structure'||action==='transfer-data'){openMigration(action==='sync-structure'?'schema':'structure-data',session,database,nodes.map(n=>n.entity!));return}
+  return
+ }
  if(action==='open'){await toggleRoot(node,true,id);return}
  if(action==='refresh'){await refreshObjectCatalog(id,node);return}
  if(action==='inspect'||action==='ddl'){await previewObject(id,node,action==='ddl'?'ddl':'info');return}
@@ -674,6 +707,31 @@ async function runObjectMenu(action:ObjectMenuAction){
   if(action==='query-delete'&&!await confirm({title:t('删除已保存的查询？'),message:node.label,danger:true,confirmLabel:t('删除')}))return
   await catalogQueryAction(id,action.slice(6) as 'copy'|'delete'|'export'|'export-sql'|'import',isQueryFolder(node)?undefined:node,undefined,folder)
  }
+}
+function openObjectBatch(id:string,nodes:ExplorerNode[],mode:ObjectBatchMode){
+ const state=explorers[id],session=sessions.value.find(s=>s.id===id),database=nodes[0]?.database
+ if(!state||!session||!database||busy.value||sessionBusy(state)||session.transaction||!nodes.length||nodes.length>100||!nodes.every(n=>n.database===database&&canBatchObject(session.kind,n,mode)))return
+ if(state.tabs.some(tab=>tab.node.database===database&&nodes.some(n=>tab.node.entity===n.entity)&&tab.dirty)){error.value='请先保存或关闭已修改的查询。';return}
+ objectBatchDialog.value={sessionId:id,database,nodes,mode}
+}
+async function closeObjectBatch(result?:ObjectBatchResult,attempted=false){
+ const dialog=objectBatchDialog.value
+ objectBatchDialog.value=undefined
+ if(!dialog||!attempted)return
+ const state=explorers[dialog.sessionId],session=sessions.value.find(s=>s.id===dialog.sessionId)
+ if(!state||!session)return
+ // Invalidate affected data tabs even if the server response was uncertain.
+ // Copying does not modify source records and should leave their editors intact.
+ if(!['copy-structure','copy-data'].includes(dialog.mode)){
+  const names=new Set(dialog.nodes.map(n=>n.entity))
+  state.tabs=state.tabs.filter(tab=>tab.dirty||tab.node.database!==dialog.database||!names.has(tab.node.entity))
+  if(state.activeObject&&!state.tabs.some(t=>t.node.id===state.activeObject))showCatalog(state)
+ }
+ invalidateTableElements(state,dialog.database)
+ const parent=objectParent(state,session,dialog.nodes[0]!)
+ if(parent)await loadCatalog(dialog.sessionId,parent,true)
+ if(session.kind==='mongodb')for(const folder of Object.values(state.children).flat().filter(n=>n.database===dialog.database&&n.category==='indexes'))if(state.children[folder.id])await loadCatalog(dialog.sessionId,folder,true)
+ if(result?.uncertain||!result)notice.value=t('请刷新并检查数据库实际状态，不要直接重试。')
 }
 async function objectRenamedQuery(name:string){
  const dialog=objectDialog.value,session=objectDialogSession.value
@@ -884,7 +942,7 @@ onBeforeUnmount(() => { stopResize?.(); window.removeEventListener('pointerdown'
       </div>
     </nav>
     <div v-if="explorers[session.id]?.catalogVisible" class="workbench-shell catalog-shell">
-      <ObjectList :kind="session.kind" :node="explorers[session.id]?.catalog" :nodes="catalogNodes(explorers[session.id])" :selected-id="explorers[session.id]?.catalogSelection?.id" :inspector-available="!isQueryFolder(explorers[session.id]?.catalog)" :busy="busy||sessionBusy(explorers[session.id])" :can-save-queries="!!session.connectionId" :transaction="session.transaction" @programs="node=>openPrograms(session.id,node)" @create-object="openCreateObject(session.id)" @design-object="node=>openDesignObject(session.id,node)" @select="selectCatalogObject(session.id,$event)" @menu="(event,node)=>showDbMenu(event,node,session.id)" @query-action="(action,node,name)=>catalogQueryAction(session.id,action,node,name)" @open="toggleRoot($event,true,session.id)" @query="openQuery(session.id,explorers[session.id]?.catalog?.database)" @refresh="refreshCatalog(session.id)" />
+      <ObjectList :kind="session.kind" :connection-id="session.connectionId" :group-request="explorers[session.id]?.groupRequest" :node="explorers[session.id]?.catalog" :nodes="catalogNodes(explorers[session.id])" :selected-id="explorers[session.id]?.catalogSelection?.id" :inspector-available="!isQueryFolder(explorers[session.id]?.catalog)" :busy="busy||sessionBusy(explorers[session.id])" :can-save-queries="!!session.connectionId" :transaction="session.transaction" @programs="node=>openPrograms(session.id,node)" @create-object="openCreateObject(session.id)" @design-object="node=>openDesignObject(session.id,node)" @select="selectCatalogObject(session.id,$event)" @menu="(event,node,nodes)=>showDbMenu(event,node,session.id,nodes)" @open-batch="nodes=>openCatalogBatch(session.id,nodes)" @query-action="(action,node,name)=>catalogQueryAction(session.id,action,node,name)" @open="toggleRoot($event,true,session.id)" @query="openQuery(session.id,explorers[session.id]?.catalog?.database)" @refresh="refreshCatalog(session.id)" />
       <CatalogInspector v-if="!isQueryFolder(explorers[session.id]?.catalog)" :session="session" :node="explorers[session.id]?.catalogSelection" :active="session.id===current" :blocked="catalogInspectorBlocked(session.id)" :revision="explorers[session.id]?.catalogRevision" @busy-change="value=>{if(explorers[session.id])explorers[session.id].catalogBusy=value}" @disconnect="removeSession(session.id)"/>
     </div>
     <DatabaseWorkbench v-if="session.kind!=='clickhouse'" v-show="!explorers[session.id]?.catalogVisible&&!explorers[session.id]?.activeObject" :session="session" :node="session.kind==='redis'?explorers[session.id]?.selected:undefined" :initial-tab="explorers[session.id]?.baseTab" :active="session.id===current&&!explorers[session.id]?.catalogVisible&&!explorers[session.id]?.activeObject" @tab-change="workbenchTabChanged(session.id,$event)" @busy-change="workbenchBusyChanged(session.id,$event)" @update-session="updateSession" @disconnect="removeSession(session.id)" @refresh-tree="refreshRoots(session.id)" />
@@ -901,7 +959,7 @@ onBeforeUnmount(() => { stopResize?.(); window.removeEventListener('pointerdown'
     </div>
     <footer class="statusbar"><span class="status-dot"></span>{{ activeSession ? activeSession.displayHost : 'Ready' }}<span class="separator">|</span>{{ activeSession?.name || t('未连接数据库') }}<span v-if="activeSession?.transaction" class="transaction-text">{{ t('事务尚未提交') }}</span><span class="status-right">EX DB · Core Preview</span></footer>
     <Teleport to="body"><div v-if="dbMenu" ref="dbMenuHost" class="connection-context-menu database-context-menu" :style="{left:dbMenu.x+'px',top:dbMenu.y+'px'}" @contextmenu.prevent @pointerdown.stop>
-      <div class="context-title"><strong>{{ dbMenu.node?objectTabTitle(dbMenu.node):dbMenuSession?.name }}</strong></div>
+      <div class="context-title"><strong>{{ dbMenu.nodes&&dbMenu.nodes.length>1?t('已选中 {0} 个对象',[dbMenu.nodes.length]):dbMenu.node?objectTabTitle(dbMenu.node):dbMenuSession?.name }}</strong></div>
       <template v-if="isObjectMenu"><template v-for="item in objectMenuItems" :key="item.action"><div v-if="item.divider" class="context-menu-divider"></div><button type="button" :class="['context-action',{danger:item.danger}]" :disabled="item.disabled||sessionBusy(explorers[dbMenu.sessionId])" @click="runObjectMenu(item.action)">{{t(item.label)}}</button></template></template>
       <template v-else>
       <button v-if="dbMenu.node" class="context-action" @click="dbMenuAction('close')">{{ t('关闭数据库') }}</button>
@@ -923,6 +981,7 @@ onBeforeUnmount(() => { stopResize?.(); window.removeEventListener('pointerdown'
     <CollectionDesignerDialog v-if="tableDialog&&tableDialogSession?.kind==='mongodb'" :session="tableDialogSession" :database="tableDialog.database" :entity="tableDialog.entity" @close="tableDialog=undefined" @session="updateSession" @created="tableCreated"/>
     <TableAlterDialog v-else-if="tableDialog&&tableDialogSession&&tableDialog.entity" :session="tableDialogSession" :database="tableDialog.database" :entity="tableDialog.entity" :initial-section="tableDialog.section" :initial-field="tableDialog.field" @close="tableDialog=undefined" @session="updateSession" @created="tableCreated"/>
     <TableDesignerDialog v-else-if="tableDialog&&tableDialogSession" :session="tableDialogSession" :database="tableDialog.database" @close="tableDialog=undefined" @session="updateSession" @created="tableCreated"/>
+    <ObjectBatchDialog v-if="objectBatchDialog&&objectBatchSession" :session="objectBatchSession" :database="objectBatchDialog.database" :nodes="objectBatchDialog.nodes" :mode="objectBatchDialog.mode" @close="closeObjectBatch" @session="updateSession" @disconnect="removeSession(objectBatchSession.id);objectBatchDialog=undefined"/>
     <ObjectActionDialog v-if="objectDialog&&objectDialogSession" :session="objectDialogSession" :node="objectDialog.node" :mode="objectDialog.mode" @close="objectDialog=undefined" @session="updateSession" @changed="objectChanged" @rename-query="objectRenamedQuery"/>
     <PreferencesDialog v-if="preferencesOpen" v-show="!dialogOpen" :connection-busy="busy" @create-connection="newConnection" @new-window="newWorkspaceWindow" @close="preferencesOpen=false" />
     <ConnectionDialog v-if="dialogOpen" :draft="connectionDraft" @close="dialogOpen = false" @saved="refreshConnections" @connected="startSession" />

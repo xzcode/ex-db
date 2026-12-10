@@ -158,6 +158,7 @@ export interface OperationResult extends DataPreview {
   sqlTrace?:import('./grid-history').SqlTraceEntry[]
   sqlTraceTruncated?:boolean
   serverProfile?:import('./server-profile').ServerColumnProfile
+  objectBatch?:import('./object-batch').ObjectBatchResult
   objectCapabilities?: import('./relational-capabilities').RelationalObjectCapabilities
 }
 interface Confirmed { confirmed?: boolean }
@@ -173,6 +174,7 @@ export type MysqlOperation =
   | {action:'mysql.databaseOptions'}
   | ({action:'mysql.tableDesign'} & Entity)
   | ({action:'mysql.renameTable';newName:string} & Entity & Confirmed)
+  | ({action:'mysql.objectBatch';database:string;mode:import('./object-batch').ObjectBatchMode;items:import('./object-batch').ObjectBatchTarget[]} & Confirmed)
   | ({action:'mysql.alterTable';baseline:import('./object-design').TableDesignSnapshot;changes:import('./object-design').TableChange[]} & Entity & Confirmed)
   | ({action:'mysql.createTable';database:string;definition:import('./object-design').ExtendedTableDraft} & Confirmed)
   | ({ action: 'mysql.createDatabase'; database: string; encoding?:import('./database-admin').DatabaseEncoding } & Confirmed)
@@ -197,6 +199,7 @@ export type MongoOperation =
   | ({ action: 'mongo.dropDatabase'; database: string } & Confirmed)
   | ({ action: 'mongo.createCollection';settings?:import('./collection-design').CollectionSettings } & Entity & Confirmed)
   | ({ action: 'mongo.dropCollection' | 'mongo.clearCollection' } & Entity & Confirmed)
+  | ({action:'mongo.objectBatch';database:string;mode:import('./object-batch').ObjectBatchMode;items:import('./object-batch').ObjectBatchTarget[]} & Confirmed)
   | ({ action:'mongo.collectionDesign' } & Entity)
   | ({ action:'mongo.alterCollection';baseline:import('./collection-design').CollectionDesignSnapshot;settings:import('./collection-design').CollectionSettings } & Entity & Confirmed)
   | ({ action: 'mongo.renameCollection'; newName:string } & Entity & Confirmed)

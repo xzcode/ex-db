@@ -7,7 +7,7 @@ import { MysqlOperations } from '../src/main/operations/mysql'
 const read = { writable: false, confirmed: false }
 const write = { writable: true, confirmed: true }
 
-function fixture(options: { affected?: number; huge?: boolean; binary?:boolean; many?: boolean; pending?: boolean; failInsert?: number; foreign?:boolean } = {}) {
+function fixture(options: { affected?: number; huge?: boolean; binary?:boolean; many?: boolean; pending?: boolean; failInsert?: number; foreign?:boolean; failMaintenance?:string; missingTable?:string; existingCopy?:boolean } = {}) {
   const calls: { sql: string; values: unknown[]; prepared: boolean }[] = []
   let destroyed = false
   let inserts = 0
@@ -24,6 +24,12 @@ function fixture(options: { affected?: number; huge?: boolean; binary?:boolean; 
     queueMicrotask(() => {
       if (input.sql.startsWith('SHOW FULL COLUMNS')) emit(query, ['Field', 'Type', 'Null', 'Key', 'Extra'], [[ 'id', 'bigint', 'NO', 'PRI', ''], ['name', 'varchar(255)', 'YES', '', '']])
       else if (input.sql.startsWith('SHOW INDEX')) emit(query, ['Key_name', 'Column_name', 'Seq_in_index', 'Non_unique'], [['PRIMARY', 'id', 1, 0]])
+      else if(input.sql==='SELECT @@SESSION.sql_mode AS mode')emit(query,['mode'],[['NO_ENGINE_SUBSTITUTION']])
+      else if(input.sql.startsWith('SELECT TABLE_NAME,ENGINE,TABLE_TYPE'))emit(query,['TABLE_NAME','ENGINE','TABLE_TYPE'],values[1]===options.missingTable?[]:[[values[1],'InnoDB','BASE TABLE']])
+      else if(input.sql.startsWith('SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND LOWER'))emit(query,['TABLE_NAME'],options.existingCopy?[[values[1]]]:[])
+      else if(input.sql.startsWith('SHOW CREATE TABLE')){const name=input.sql.split('.').at(-1)!;emit(query,['Table','Create Table'],[[name,'CREATE TABLE '+name+' ('+String.fromCharCode(96)+'id'+String.fromCharCode(96)+' bigint NOT NULL) ENGINE=InnoDB']])}
+      else if(input.sql.startsWith('SELECT TRIGGER_NAME FROM'))emit(query,['TRIGGER_NAME'],[])
+      else if(options.failMaintenance&&input.sql.startsWith(options.failMaintenance))query.emit('error',Object.assign(Error('fixture maintenance failure'),{code:'ER_LOCK_WAIT_TIMEOUT'}))
       else if (input.sql.startsWith('SELECT ENGINE')) emit(query, ['ENGINE','TABLE_TYPE'], [['InnoDB','BASE TABLE']])
       else if(input.sql.includes('information_schema.KEY_COLUMN_USAGE'))emit(query,['CONSTRAINT_NAME','COLUMN_NAME','REFERENCED_TABLE_SCHEMA','REFERENCED_TABLE_NAME','REFERENCED_COLUMN_NAME','ORDINAL_POSITION'],options.foreign?[['fk_owner','name','parent_db','owners','code',1]]:[])
       else if (input.sql.startsWith('SELECT * FROM (')) {
@@ -195,4 +201,38 @@ test('multi-table generation validates permission and commits one transaction, r
  await assert.rejects(fail.operations.execute(op,write),/DATABASE_ERROR/)
  assert.equal(fail.calls.at(-1)?.sql,'ROLLBACK')
  assert(!fail.calls.some(c=>c.sql==='COMMIT'))
+})
+
+test('object batch preflights all targets before mutating and reports partial completion',async()=>{
+ const operation={action:'mysql.objectBatch' as const,database:'test',mode:'drop' as const,items:[{entity:'first'},{entity:'second'}]}
+ const missing=fixture({missingTable:'second'})
+ await assert.rejects(missing.operations.execute(operation,write),/普通数据表/)
+ assert(!missing.calls.some(c=>c.sql.startsWith('DROP TABLE')))
+ const gated=fixture()
+ await assert.rejects(gated.operations.execute(operation,read),/READ_ONLY/)
+ assert.equal(gated.calls.length,0)
+ const partial=fixture({failMaintenance:'DROP TABLE \x60test\x60.\x60second\x60'})
+ const result=await partial.operations.execute(operation,write)
+ assert.deepEqual(result.objectBatch?.completed,['first'])
+ assert.equal(result.objectBatch?.failed,'second')
+ assert.equal(result.objectBatch?.uncertain,true)
+ assert.equal(partial.calls.filter(c=>c.sql.startsWith('DROP TABLE')).length,2)
+})
+test('table copy uses checked exact source, rejects existing target and tracks created tables on failure',async()=>{
+ const operation={action:'mysql.objectBatch' as const,database:'test',mode:'copy-data' as const,items:[{entity:'source',target:'destination'}]}
+ const existing=fixture({existingCopy:true})
+ await assert.rejects(existing.operations.execute(operation,write),/名称已存在/)
+ assert(!existing.calls.some(c=>c.sql.startsWith('CREATE TABLE')))
+ const ok=fixture()
+ const result=await ok.operations.execute(operation,write)
+ assert.deepEqual(result.objectBatch?.completed,['source'])
+ assert.deepEqual(result.objectBatch?.created,['destination'])
+ assert.deepEqual(ok.calls.filter(c=>c.sql==='SET SESSION sql_mode = ?').map(c=>c.values),[['NO_ENGINE_SUBSTITUTION,STRICT_ALL_TABLES,NO_AUTO_VALUE_ON_ZERO'],['NO_ENGINE_SUBSTITUTION']])
+ assert(ok.calls.some(c=>c.sql==='CREATE TABLE \x60test\x60.\x60destination\x60 LIKE \x60test\x60.\x60source\x60'))
+ assert(ok.calls.some(c=>c.sql==='INSERT INTO \x60test\x60.\x60destination\x60 (\x60id\x60) SELECT \x60id\x60 FROM \x60test\x60.\x60source\x60'))
+ const fail=fixture({failInsert:1})
+ const outcome=await fail.operations.execute(operation,write)
+ assert.equal(outcome.objectBatch?.failed,'source')
+ assert.deepEqual(outcome.objectBatch?.created,['destination'])
+ assert(!fail.calls.some(c=>c.sql.startsWith('DROP TABLE')))
 })

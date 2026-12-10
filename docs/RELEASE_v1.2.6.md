@@ -93,6 +93,10 @@
   active-object filters, loaded-catalog search, flatten/collapse, group
   rename, active-tab locate, native table-element subtrees and keyboard
   navigation. See [navigation scope](B1_NAVIGATION.md).
+- B2 catalog refinement adds multi-selection, applicable batch menus,
+  local object groups, lazy multi-open, selected-object migration,
+  MySQL/MariaDB table maintenance/copy, and MongoDB batch collection
+  maintenance. See [B2 object management](B2_OBJECT_MANAGEMENT.md).
 - See [grid editing reference and scope](GRID_EDITING.md).
   SQLite and ClickHouse insertion interfaces are unchanged.
 - The macOS native output must pass CI and visual inspection before

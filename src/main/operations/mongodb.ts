@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto'
+import {normalizeObjectBatch,objectBatchError,type ObjectBatchResult} from '../../shared/object-batch'
 import {validateMaskTarget} from '../../shared/masked-append'
 import {mongoProfilePipeline,readMongoServerProfile} from '../../shared/mongo-profile'
 import {collectionChanges,normalizeCollectionSettings,collectionDesignError,type CollectionDesignSnapshot,type CollectionSettings} from '../../shared/collection-design'
@@ -226,6 +227,26 @@ export class MongoOperations {
   }
   private async run(operation: MongoOperation, context: OperationContext, signal: AbortSignal): Promise<OperationResult> {
     const database = resourceName(operation.database, '数据库')
+    if(operation.action==='mongo.objectBatch'){
+      requireWrite(context)
+      const {mode,items}=normalizeObjectBatch('mongodb',database,operation.mode,operation.items),db=this.client.db(database)
+      for(const item of items){
+        const entries=await db.listCollections({name:item.entity},{nameOnly:false,batchSize:1,timeoutMS:TIMEOUT_MS,signal}).toArray()
+        const c=entries[0],o=c?.options
+        if(entries.length!==1||!c||c.type!=='collection'||o?.capped||o?.timeseries||o?.clusteredIndex||o?.encryptedFields)throw objectBatchError('仅支持普通集合')
+      }
+      const batch:ObjectBatchResult={total:items.length,completed:[],created:[]}
+      for(const item of items){
+        try{
+          checkAborted(signal)
+          const collection=db.collection(item.entity)
+          if(mode==='drop'){if(!await collection.drop({timeoutMS:TIMEOUT_MS}))throw objectBatchError('集合未删除')}
+          else{const result=await collection.deleteMany({},{timeoutMS:TIMEOUT_MS});if(!result.acknowledged)throw objectBatchError('集合未清空')}
+          batch.completed.push(item.entity)
+        }catch(error){batch.failed=item.entity;batch.error=databaseError(error).message;batch.uncertain=true;break}
+      }
+      return {...emptyResult(batch.failed?'批量对象操作未全部完成':'操作已完成',batch.completed.length),objectBatch:batch}
+    }
     if(operation.action==='mongo.collectionDesign')return {...emptyResult(''),collectionDesign:await this.collectionDesign(database,resourceName(operation.entity,'集合'),signal)}
     if(operation.action==='mongo.alterCollection'){
       requireWrite(context);validateDatabaseName('mongodb',database)

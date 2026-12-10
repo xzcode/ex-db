@@ -1,3 +1,4 @@
+import {normalizeObjectBatch,objectBatchError,type ObjectBatchResult} from '../../shared/object-batch'
 import {mysqlTableRenameSql} from '../../shared/mysql-table-rename'
 import {executeServerProgram} from './program-design'
 import {mysqlNativeColumnDraft} from '../../shared/mysql-column-design'
@@ -167,6 +168,7 @@ export class MysqlOperations {
        command:async(sql)=>{await this.query(sql,[],signal,1,false)}
       })
       case 'mysql.tableDesign':return {...emptyResult(''),tableDesign:await this.tableDesign(operation.database,operation.entity,signal)}
+      case 'mysql.objectBatch':return this.objectBatch(operation,context,signal)
       case 'mysql.renameTable':{
         requireWrite(context)
         if(this.transaction)throw Error('TRANSACTION_ACTIVE: 当前已有未完成事务')
@@ -404,6 +406,75 @@ export class MysqlOperations {
       } else inspection.definitionNote = 'DDL 不可用或超出读取上限。'
     } catch (error) { checkAborted(signal); if (this.closed) throw error; inspection.definitionNote = 'DDL 不可用或超出读取上限。' }
     return { columns: [], rows: [], inspection }
+  }
+
+  private async objectBatch(operation:Extract<MysqlOperation,{action:'mysql.objectBatch'}>,context:OperationContext,signal:AbortSignal):Promise<OperationResult>{
+    requireWrite(context)
+    if(this.transaction)throw Error('TRANSACTION_ACTIVE: 当前已有未完成事务')
+    const {database,mode,items}=normalizeObjectBatch(this.kind,operation.database,operation.mode,operation.items)
+    const copying=mode==='copy-data'||mode==='copy-structure',q=(name:string)=>quoteIdentifier(database)+'.'+quoteIdentifier(name)
+    const details=new Map<string,string[]>()
+    // Validate all objects before the first mutation. Never disable foreign keys,
+    // overwrite a destination or copy a view as a table.
+    for(const item of items){
+      const meta=await this.query('SELECT TABLE_NAME,ENGINE,TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND BINARY TABLE_NAME=BINARY ? LIMIT 2',[database,item.entity],signal,2)
+      const info=this.records(meta)
+      if(meta.truncated||info.length!==1||info[0]?.TABLE_NAME!==item.entity||info[0]?.TABLE_TYPE!=='BASE TABLE'||!['innodb','myisam','aria','memory'].includes(String(info[0]?.ENGINE).toLowerCase()))throw objectBatchError('仅支持普通数据表')
+      if(copying){
+        const exists=await this.query('SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND LOWER(TABLE_NAME)=LOWER(?) LIMIT 2',[database,item.target!],signal,2)
+        if(exists.values.length||exists.truncated)throw objectBatchError('目标表名称已存在')
+        const ddl=await this.query('SHOW CREATE TABLE '+q(item.entity),[],signal,1,false)
+        const shape=parseMysqlShape(item.entity,String(ddl.values[0]?.[1]||''))
+        const triggers=await this.query('SELECT TRIGGER_NAME FROM information_schema.TRIGGERS WHERE EVENT_OBJECT_SCHEMA=? AND EVENT_OBJECT_TABLE=? LIMIT 1',[database,item.entity],signal,1)
+        // CREATE LIKE cannot preserve foreign keys/triggers. Reject these and
+        // unrecognized definitions instead of silently losing their semantics.
+        if(ddl.truncated||!shape?.safe||shape.foreignKeys?.length||triggers.values.length||triggers.truncated)throw objectBatchError('复制表需要普通 InnoDB 结构且无外键和触发器')
+        details.set(item.entity,shape.columns.map(c=>c.name))
+      }
+    }
+    const batch:ObjectBatchResult={total:items.length,completed:[],created:[]}
+    let originalMode:string|undefined,restoreMode=false
+    if(mode==='copy-data'){
+      const original=await this.query('SELECT @@SESSION.sql_mode AS mode',[],signal,1)
+      const value=original.values[0]?.[0]
+      if(original.truncated||typeof value!=='string'||value.split(',').filter(Boolean).some(v=>!(/^[A-Z0-9_]+$/).test(v)))throw objectBatchError('无法读取当前 SQL 模式')
+      originalMode=value
+    }
+    try{
+    if(originalMode!==undefined){
+      // Preserve explicit zero auto-increment values and strict writes.
+      const strict=[...new Set([...originalMode.split(',').filter(Boolean),'STRICT_ALL_TABLES','NO_ENGINE_SUBSTITUTION','NO_AUTO_VALUE_ON_ZERO'])].join(',')
+      restoreMode=true
+      await this.query('SET SESSION sql_mode = ?', [strict],signal,1)
+    }
+    for(const item of items){
+      try{
+        checkAborted(signal)
+        if(copying){
+          await this.query('CREATE TABLE '+q(item.target!)+' LIKE '+q(item.entity),[],signal,1,false)
+          batch.created.push(item.target!)
+          if(mode==='copy-data'){
+            const cols=details.get(item.entity)!.map(quoteIdentifier).join(', ')
+            await this.query('INSERT INTO '+q(item.target!)+' ('+cols+') SELECT '+cols+' FROM '+q(item.entity),[],signal,1,false)
+          }
+        }else{
+          const sql=mode==='drop'?'DROP TABLE ':mode==='truncate'?'TRUNCATE TABLE ':'DELETE FROM '
+          await this.query(sql+q(item.entity),[],signal,1,false)
+        }
+        batch.completed.push(item.entity)
+      }catch(error){
+        batch.failed=item.entity;batch.error=databaseError(error).message
+        batch.uncertain=true
+        break
+      }
+    }
+    }finally{
+      if(restoreMode&&!this.closed){
+        try{if(signal.aborted)throw Error('CANCELLED');await this.query('SET SESSION sql_mode = ?', [originalMode!],signal,1)}
+        catch{this.destroy()}
+      }
+    }
+    return {...emptyResult(batch.failed?'批量对象操作未全部完成':'操作已完成',batch.completed.length),objectBatch:batch}
   }
 
   private async structure(database: string, entity: string, signal: AbortSignal): Promise<Structure> {

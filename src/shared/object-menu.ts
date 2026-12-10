@@ -6,8 +6,19 @@ import {migrationSupported} from './migration'
 import {mysqlProgramKind} from './mysql-catalog'
 import {isMysqlFamily} from './relational-capabilities'
 import {programKinds} from './program-design'
+import {canBatchObject,type ObjectBatchMode} from './object-batch'
 import type {NativeToolTask} from './preferences'
-export type ObjectMenuAction='programs'|'design-program'|'open'|'inspect'|'ddl'|'structure'|'query'|'refresh'|'copy-name'|'copy-qualified'|'schema'|'import'|'export'|'design-table'|'design-collection'|'create-table'|'create-collection'|'rename-table'|'rename-collection'|'drop-collection'|'clear-collection'|'query-copy'|'query-delete'|'query-rename'|'query-import'|'query-export'|'query-export-sql'|'index-target'|'sync-structure'|'transfer-data'|NativeToolTask
+export type ObjectMenuAction='programs'|'design-program'|'open'|'inspect'|'ddl'|'structure'|'query'|'refresh'|'copy-name'|'copy-qualified'|'schema'|'import'|'export'|'design-table'|'design-collection'|'create-table'|'create-collection'|'rename-table'|'rename-collection'|'drop-collection'|'clear-collection'|'query-copy'|'query-delete'|'query-rename'|'query-import'|'query-export'|'query-export-sql'|'index-target'|'sync-structure'|'transfer-data'|'batch-drop'|'batch-clear'|'batch-truncate'|'batch-copy-structure'|'batch-copy-data'|'group-objects'|NativeToolTask
+export const batchMenuModes:Record<string,ObjectBatchMode>={'batch-drop':'drop','batch-clear':'clear','batch-truncate':'truncate','batch-copy-structure':'copy-structure','batch-copy-data':'copy-data'}
+export const batchMenuLabels:Record<ObjectBatchMode,string>={'drop':'删除选中对象','clear':'清空选中对象','truncate':'截断选中表','copy-structure':'复制表（仅结构）','copy-data':'复制表（结构和数据）'}
+export const batchOpenSupported=(n:ExplorerNode)=>['table','collection','view','saved-query','mongo-indexes','mongo-function','gridfs-bucket','clickhouse-dictionary'].includes(n.kind)
+export function batchObjectMenu(kind:DatabaseKind,nodes:ExplorerNode[],saved:boolean,transaction:boolean):ObjectMenuItem[]{
+ if(!nodes.length||nodes.length>100||nodes.some(n=>!n.database||n.database!==nodes[0]?.database||!n.entity&&n.kind!=='saved-query'))return []
+ const result:ObjectMenuItem[]=[...(nodes.every(batchOpenSupported)?[{action:'open' as const,label:'打开选中对象'}]:[]),{action:'copy-name',label:'复制名称',divider:true},{action:'copy-qualified',label:'复制完整名称'}]
+ if(nodes.every(n=>n.kind==='table'||n.kind==='collection')&&saved&&migrationSupported(kind)&&nodes.every(n=>!n.readOnly&&!protectedDatabase(kind,n.database!))){result.push({action:'sync-structure',label:'结构同步…',divider:true},{action:'transfer-data',label:'数据传输…'})}
+ for(const [action,mode] of Object.entries(batchMenuModes))if(nodes.every(n=>canBatchObject(kind,n,mode)))result.push({action:action as ObjectMenuAction,label:batchMenuLabels[mode],disabled:transaction,danger:mode==='drop'||mode==='clear'||mode==='truncate'})
+ return result
+}
 export interface ObjectMenuItem {action:ObjectMenuAction;label:string;disabled?:boolean;danger?:boolean;divider?:boolean}
 export function ordinaryMongoCollection(name:string){try{validateManagedCollection(name);return true}catch{return false}}
 export function objectMenu(kind:DatabaseKind,node:ExplorerNode,saved:boolean,transaction=false):ObjectMenuItem[]{
@@ -39,7 +50,7 @@ export function objectMenu(kind:DatabaseKind,node:ExplorerNode,saved:boolean,tra
  if(isMysqlFamily(kind)&&(node.kind==='sql-program'||node.kind==='sql-event')){
   add('open','打开',{disabled:node.kind==='sql-program'&&transaction})
   if(node.kind==='sql-program')add('design-program','设计',{disabled:system||transaction})
-  if(node.entity)add('copy-name','复制名称',{divider:true})
+  if(node.entity){add('copy-name','复制名称',{divider:true});add('copy-qualified','复制完整名称')}
   add('refresh','刷新');return items
  }
  if(folder&&mongo){
@@ -60,7 +71,14 @@ export function objectMenu(kind:DatabaseKind,node:ExplorerNode,saved:boolean,tra
  add('inspect','对象信息');add('ddl','DDL')
  if(programKinds(kind).length){if(node.kind==='view')add('design-program','设计视图',{disabled:system||transaction});add('programs','视图与程序对象…',{disabled:system||transaction})}
  if(canDesignObject(kind,node))add(mongo?'design-collection':'design-table',mongo?'设计集合':'设计表',{disabled:transaction})
- if(isMysqlFamily(kind)&&node.kind==='table'&&!node.objectType&&canDesignObject(kind,node))add('rename-table','重命名表',{disabled:transaction})
+ if(isMysqlFamily(kind)&&node.kind==='table'&&!node.objectType&&canDesignObject(kind,node)){
+  add('rename-table','重命名表',{disabled:transaction})
+  add('batch-copy-structure','复制表（仅结构）',{disabled:transaction})
+  add('batch-copy-data','复制表（结构和数据）',{disabled:transaction})
+  add('batch-clear','清空表',{disabled:transaction,danger:true,divider:true})
+  add('batch-truncate','截断表',{disabled:transaction,danger:true})
+  add('batch-drop','删除表',{disabled:transaction,danger:true})
+ }
  if(!mongo&&['table','view'].includes(node.kind))add('create-table','新建表',{divider:true,disabled:!canCreateObject(kind,node)||transaction})
  if(mongo&&node.kind==='collection'){
   const managed=!system&&!node.readOnly&&!node.maintenanceRestricted&&!node.metrics?.some(m=>m.label==='已固定'&&m.value==='true')&&ordinaryMongoCollection(node.entity||'')
