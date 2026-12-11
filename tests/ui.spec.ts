@@ -4594,3 +4594,54 @@ test('B6 Redis Key filter and native continuation keep the reviewed scope and ba
  const after=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='redis.scan').at(-1))
  expect(after).toMatchObject({pattern:'profile:*',keyType:'hash',expiry:'expiring'})
 })
+
+test('B6 native Redis editor opens values directly and stages exact inline member writes',async({page})=>{
+ await page.evaluate(()=>{
+  const w=window as any,execute=w.dbex.execute.bind(w.dbex)
+  let value='old'
+  w.dbex.execute=async(id:string,op:any)=>{
+   if(op.action==='redis.getBinary'){
+    w.__dbexCalls.push(structuredClone(op))
+    return {columns:['field','value'],rows:[],redisType:'hash',ttl:120,length:3,redisBinary:{encoding:'base64',rows:[{field:btoa('f'),value:btoa(value)},{field:btoa('g'),value:btoa('second')},{field:btoa('truncated'),value:btoa('preview')}],rowTruncated:[2]}}
+   }
+   if(op.action==='redis.editMember'){w.__dbexCalls.push(structuredClone(op));value=op.edit.row.value;return {columns:[],rows:[],affectedRows:1}}
+   return execute(id,op)
+  }
+ })
+ await connect(page,'Redis Local')
+ await page.getByText('profile:1',{exact:true}).dblclick()
+ await page.getByRole('button',{name:'打开原生编辑器',exact:true}).click()
+ const designer=page.getByRole('dialog',{name:'设计 Key',exact:true})
+ await expect(designer.getByRole('tab',{name:'值与成员',exact:true})).toHaveAttribute('aria-selected','true')
+ await expect(designer.getByLabel('行内编辑第 1 行',{exact:true})).toBeDisabled()
+ await designer.getByRole('button',{name:'启用写入',exact:true}).click()
+ const rows=designer.locator('.design-record-grid tbody tr')
+ await rows.first().dblclick()
+ await designer.getByLabel('行内成员值',{exact:true}).fill('draft')
+ await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='redis.editMember').length)).toBe(0)
+ await designer.getByLabel('行内成员值',{exact:true}).press('Escape')
+ await expect(rows.first()).toContainText('old')
+ await designer.getByLabel('行内编辑第 1 行',{exact:true}).click()
+ await designer.getByLabel('行内成员值',{exact:true}).fill('updated')
+ await rows.first().getByRole('button',{name:'保存',exact:true}).click()
+ await expect(rows.first()).toContainText('updated')
+ const edit=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='redis.editMember').at(-1))
+ expect(edit).toMatchObject({confirmed:true,edit:{key:'profile:1',type:'hash',mode:'update',row:{field:'f',value:'updated'},original:{field:'Zg==',value:'b2xk'},originalEncoding:'base64'}})
+ await expect(rows.nth(2)).toContainText('预览不完整')
+ await expect(rows.nth(2).getByRole('button',{name:'编辑',exact:true})).toHaveCount(0)
+})
+
+test('B6 Redis quick String drafts block navigation and save without resetting TTL',async({page})=>{
+ await connect(page,'Redis Local')
+ await page.getByText('profile:1',{exact:true}).dblclick()
+ await page.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await replaceEditor(page,'.redis-value-editor .monaco-editor','pending value')
+ await expect(page.getByText('未保存修改',{exact:true})).toBeVisible()
+ await page.getByRole('button',{name:'扫描 Key',exact:true}).click()
+ await expect(page.locator('.inline-message.error').filter({hasText:'请先保存或撤销 Redis 值与 TTL 修改。'})).toBeVisible()
+ await page.getByRole('button',{name:'保存 String',exact:true}).click()
+ const operation=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='redis.set').at(-1))
+ expect(operation).toMatchObject({key:'profile:1',value:'pending value',expected:'hello',confirmed:true})
+ expect(operation.ttl).toBeUndefined()
+ await expect(page.getByText('未保存修改',{exact:true})).toHaveCount(0)
+})

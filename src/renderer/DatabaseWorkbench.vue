@@ -80,8 +80,8 @@ let editorScopeKey:string|undefined
 // Keep edits in memory when changing objects, even when on-disk recovery is disabled.
 const editorCache=new Map<string,{sql:string;parameters:string;pipeline:string;filter:string;projection:string;sort:string}>()
 const busy = ref(false)
-const libraryBusy=ref(false)
-watch(()=>busy.value||libraryBusy.value,value=>emit('busyChange',value),{flush:'sync'})
+const libraryBusy=ref(false),redisDesignerBusy=ref(false),redisDesignerDirty=ref(false)
+watch(()=>busy.value||libraryBusy.value||redisDesignerBusy.value,value=>emit('busyChange',value),{flush:'sync'})
 const error = ref('')
 const notice = ref('')
 const result = ref<OperationResult | null>(null)
@@ -214,7 +214,8 @@ const selectedIndexBaseline=computed(()=>{
  if(!doc||structure.value?.truncated)return undefined
  try{return {document:doc,...readIndexBaseline(doc)}}catch{return undefined}
 })
-const redisDesigner=ref<{key?:string}>()
+const redisDesigner=ref<{key?:string;tab?:'properties'|'values'}>()
+const redisDesignerChanged=ref(false)
 const redisPattern = ref('*')
 const redisKey = ref('')
 const redisNode = ref('')
@@ -233,6 +234,9 @@ const redisDetail = ref<OperationResult | null>(null)
 const redisType = ref<RedisValueType>('string')
 const redisText = ref('')
 const redisTtl = ref(-1)
+const redisLoadedKey=ref(''),redisOriginalTtl=ref(-1),redisQuickDirty=computed(()=>!!redisDetail.value&&redisLoadedKey.value===redisKey.value&&(redisDetail.value.redisType==='string'&&!redisDetail.value.truncated&&redisText.value!==(redisDetail.value.value||'')||redisTtl.value!==redisOriginalTtl.value))
+function guardRedisDraft(){if(!redisQuickDirty.value)return true;error.value='请先保存或撤销 Redis 值与 TTL 修改。';return false}
+function resetRedisQuick(){if(redisDetail.value){redisText.value=redisDetail.value.value||'';redisTtl.value=redisOriginalTtl.value}error.value=''}
 const redisCommand = ref('["PING"]')
 const redisMutation = ref('HSET')
 const redisArguments = ref('["field", "value"]')
@@ -801,7 +805,7 @@ async function saveGridScope(all=false){
   else notice.value=t('已保存 {0} 条记录；仍有未保存的修改。',[batch.completed])
  }catch(reason){setError(reason)}
 }
-watch(()=>!!edit.value||gridDirty.value||gridUncertain.value,value=>emit('dirtyChange',value),{flush:'sync'})
+watch(()=>!!edit.value||gridDirty.value||gridUncertain.value||redisQuickDirty.value||redisDesignerDirty.value,value=>emit('dirtyChange',value),{flush:'sync'})
 
 const mutationCommands: Record<RedisValueType, string[]> = {
   string: ['APPEND', 'SETRANGE', 'INCRBY'], hash: ['HSET', 'HDEL', 'HINCRBY'],
@@ -1524,12 +1528,12 @@ function useSnippet(item: QuerySnippet) {
   historyOpen.value = false
 }
 async function scanRedis(cursor='0',navigation:'reset'|'next'|'previous'|'first'='reset',batchOffset?:number){
-  if(busy.value)return
+  if(busy.value||!guardRedisDraft())return
   const version=generation
   const target=navigation==='reset'?{pattern:redisPattern.value,node:redisNode.value,keyType:redisKeyTypeFilter.value,expiry:redisExpiryFilter.value}:{...appliedRedisScan.value}
   const next=await execute({action:'redis.scan',cursor,offset:batchOffset,pattern:target.pattern,node:target.node||undefined,keyType:target.keyType,expiry:target.expiry})
   if(!next||version!==generation)return
-  redisDetail.value=null;redisKey.value=''
+  redisDetail.value=null;redisLoadedKey.value='';redisKey.value=''
   if(navigation==='reset'){
     appliedRedisScan.value={...target,node:next.redisScanNode||target.node}
     redisScanPositions.value=[{cursor:'0'}];redisScanIndex.value=0
@@ -1547,7 +1551,7 @@ function nextRedisBatch(){
  if(next?.nextCursor!==undefined)void scanRedis(next.nextCursor,'next',next.nextOffset)
 }
 function openRedisBatchTtl(){
- if(busy.value||!canWrite.value)return
+ if(busy.value||!canWrite.value||!guardRedisDraft())return
  const keys=checked.value.map(index=>result.value?.rows[index]?.key).filter((key):key is string=>typeof key==='string')
  if(!keys.length)return
  error.value=''
@@ -1573,23 +1577,39 @@ async function closeRedisBatchTtl(){
 }
 async function openRedis(key?: string, cursor?: string, nextOffset?: number) {
   const target = key || redisKey.value
-  if (!target) return
+  if (!target||busy.value||!guardRedisDraft()) return
   selectedRow.value = result.value?.rows.findIndex(row => row.key === target) ?? -1
   redisKey.value = target
   const next = await execute({ action: 'redis.get', key: target, cursor, offset: nextOffset }, false)
   if (next && redisKey.value === target) {
-    redisDetail.value = next
+    redisDetail.value = next;redisLoadedKey.value=target
     const type = next.redisType as RedisValueType | undefined
     if (type && mutationCommands[type]) redisType.value = type
     redisText.value = next.value || ''
     const ttl = next.ttl
-    if (ttl !== undefined) redisTtl.value = ttl === -2 ? -1 : ttl
+    if (ttl !== undefined) redisOriginalTtl.value=redisTtl.value=ttl===-2?-1:ttl
   }
 }
+const redisStringEditable=computed(()=>!!redisDetail.value&&redisLoadedKey.value===redisKey.value&&redisDetail.value.redisType==='string'&&!redisDetail.value.truncated)
 async function saveRedisString() {
-  if (redisDetail.value?.truncated) { error.value = '该 String 超过安全编辑上限，请使用其他工具处理大值。'; return }
-  if (!redisKey.value || !await confirmWrite('保存 Redis String', `${redisKey.value}\nTTL：${redisTtl.value === -1 ? '永久' : redisTtl.value + ' 秒'}`)) return
-  if (await execute({ action: 'redis.set', key: redisKey.value, value: redisText.value, ttl: redisTtl.value, expected: redisDetail.value?.redisType === 'string' ? redisDetail.value.value : undefined, confirmed: true }, false)) await openRedis()
+  if(!redisStringEditable.value||busy.value||!canWrite.value||redisText.value===(redisDetail.value?.value||''))return
+  if(!await confirmWrite('保存 Redis String',redisKey.value))return
+  const submitted=redisText.value
+  const next=await execute({action:'redis.set',key:redisKey.value,value:submitted,expected:redisDetail.value!.value||'',confirmed:true},false)
+  if(next&&redisDetail.value){redisDetail.value={...redisDetail.value,value:submitted};notice.value=t('String 已保存')}
+}
+function openRedisDesigner(key?:string,tab:'properties'|'values'='properties'){
+ if(busy.value||redisDesigner.value||!guardRedisDraft())return
+ redisDesignerChanged.value=false;redisDesigner.value={key,tab}
+}
+async function closeRedisDesigner(){
+ const key=redisDesigner.value?.key,changed=redisDesignerChanged.value
+ redisDesigner.value=undefined;redisDesignerBusy.value=false;redisDesignerDirty.value=false;redisDesignerChanged.value=false
+ if(changed&&key){await scanRedis('0','first');await openRedis(key)}
+}
+async function redisDesignerSaved(key:string){
+ redisDesigner.value=undefined;redisDesignerBusy.value=false;redisDesignerDirty.value=false;redisDesignerChanged.value=false
+ await scanRedis('0','first');await openRedis(key)
 }
 function stringArgs(text: string): string[] {
   const args: unknown = JSON.parse(text)
@@ -1597,6 +1617,7 @@ function stringArgs(text: string): string[] {
   return args
 }
 async function mutateRedis() {
+  if(!guardRedisDraft()||redisLoadedKey.value!==redisKey.value||!redisDetail.value||redisDetail.value.redisType!==redisType.value)return
   try {
     const args = stringArgs(redisArguments.value)
     if (!redisKey.value || !await confirmWrite(`执行 ${redisMutation.value}`, `${redisKey.value}\n参数：${redisArguments.value}`)) return
@@ -1604,12 +1625,12 @@ async function mutateRedis() {
   } catch (reason) { setError(reason) }
 }
 async function setTtl() {
-  if (!redisKey.value || !await confirmWrite('修改 TTL', `${redisKey.value}\n${redisTtl.value === -1 ? '移除过期时间' : `${redisTtl.value} 秒后过期`}`)) return
-  if (await execute({ action: 'redis.ttl', key: redisKey.value, ttl: redisTtl.value, confirmed: true }, false)) await openRedis()
+  if (!redisKey.value||redisLoadedKey.value!==redisKey.value||!redisDetail.value||redisDetail.value.redisType==='none'||!await confirmWrite('修改 TTL', `${redisKey.value}\n${redisTtl.value === -1 ? '移除过期时间' : `${redisTtl.value} 秒后过期`}`)) return
+  if (await execute({ action: 'redis.ttl', key: redisKey.value, ttl: redisTtl.value, confirmed: true }, false)){redisOriginalTtl.value=redisTtl.value;notice.value=t('TTL已更新')}
 }
 async function deleteKeys() {
   const keys = checked.value.map(index => result.value?.rows[index]?.key).filter((key): key is string => typeof key === 'string')
-  if (!keys.length || !await confirmWrite('批量删除 Redis Key', `将删除当前页选中的 ${keys.length} 个 Key：\n${keys.slice(0, 15).join('\n')}${keys.length > 15 ? '\n…' : ''}`)) return
+  if (!keys.length||!guardRedisDraft()||!await confirmWrite('批量删除 Redis Key', `将删除当前页选中的 ${keys.length} 个 Key：\n${keys.slice(0, 15).join('\n')}${keys.length > 15 ? '\n…' : ''}`)) return
   if (await execute({ action: 'redis.delete', keys, confirmed: true }, false)) await scanRedis('0','first')
 }
 async function runRedisCommand() {
@@ -1625,12 +1646,12 @@ function checkRow(index: number) {
 }
 function checkAll() { checked.value = checked.value.length === Math.min(100, result.value?.rows.length || 0) ? [] : (result.value?.rows.slice(0, 100).map((_, index) => index) || []) }
 async function changeTab(value: WorkbenchTab) {
-  if(!guardGridDraft())return
+  if(!guardGridDraft()||!guardRedisDraft())return
   tab.value = validWorkbenchTab(props.session.kind,value,props.node?.readOnly); selectedRow.value = -1
   if (value === 'structure') await loadStructure()
   else if (value === 'data' && hasEntity.value) await loadData()
 }
-watch(redisKey, () => { redisDetail.value = null; redisText.value = ''; redisTtl.value = -1; redisType.value = 'string' })
+watch(redisKey, () => { redisDetail.value=null;redisLoadedKey.value='';redisText.value='';redisOriginalTtl.value=redisTtl.value=-1;redisType.value='string' },{flush:'sync'})
 watch(redisType, type => { redisMutation.value = mutationCommands[type][0] })
 async function refreshSelection(version: number) {
   if (version !== generation || disposed || busy.value) return
@@ -1764,12 +1785,13 @@ onBeforeUnmount(() => { disposed = true; generation++; if (inspectionTimer) clea
       <div v-else class="empty-state"><strong>{{ t('选择表或集合查看结构') }}</strong><span>{{ t('从左侧资源树选择一个对象。') }}</span></div>
     </template>
     <template v-else-if="isRedis && tab === 'data'">
-      <div class="editor-toolbar"><input v-model="redisPattern" :aria-label="t('Redis Key 匹配模式')" placeholder="Key pattern: user:*" :disabled="busy" @keyup.enter="scanRedis()" /><select v-model="redisKeyTypeFilter" :aria-label="t('Key 类型筛选')" :disabled="busy"><option v-for="kind in redisKeyTypes" :key="kind" :value="kind">{{kind==='all'?t('全部 Key 类型'):kind}}</option></select><select v-model="redisExpiryFilter" :aria-label="t('过期状态筛选')" :disabled="busy"><option v-for="state in redisExpiryFilters" :key="state" :value="state">{{t(redisExpiryLabels[state])}}</option></select><select v-if="redisNodes.length > 1" v-model="redisNode" :aria-label="t('Cluster 节点')"><option value="">{{ t('默认节点') }}</option><option v-for="nodeName in redisNodes" :key="nodeName" :value="nodeName">{{ nodeName }}</option></select><button class="btn primary" :disabled="busy" @click="scanRedis()">{{ t('扫描 Key') }}</button><button class="btn secondary" :disabled="busy" @click="redisDesigner={}">{{t('新建 Key')}}</button><button class="btn secondary" :disabled="busy||!(result?.rows[selectedRow]?.key||redisDetail&&redisKey)" @click="redisDesigner={key:result?.rows[selectedRow]?.key||redisKey}">{{t('设计 Key')}}</button><button class="btn danger-text" :disabled="busy || !canWrite || !checked.length" @click="deleteKeys">{{ t('删除选中') }} {{ checked.length || '' }}</button><button class="btn secondary" :disabled="busy||!canWrite||!checked.length" @click="openRedisBatchTtl">{{t('批量 TTL')}} {{checked.length||''}}</button><template v-if="!session.redisMode||session.redisMode==='standalone'"><button class="btn secondary small" :disabled="busy" @click="fileWizard='import'">{{t('导入 Key 存档')}}</button><button class="btn secondary small" :disabled="busy||redisFilteredExport&&!checked.length" :title="redisFilteredExport?t('按类型或过期状态筛选时仅导出明确选中的 Key。'):undefined" @click="fileWizard='export'">{{t('导出 Key 存档')}}</button></template></div>
+      <div class="editor-toolbar"><input v-model="redisPattern" :aria-label="t('Redis Key 匹配模式')" placeholder="Key pattern: user:*" :disabled="busy" @keyup.enter="scanRedis()" /><select v-model="redisKeyTypeFilter" :aria-label="t('Key 类型筛选')" :disabled="busy"><option v-for="kind in redisKeyTypes" :key="kind" :value="kind">{{kind==='all'?t('全部 Key 类型'):kind}}</option></select><select v-model="redisExpiryFilter" :aria-label="t('过期状态筛选')" :disabled="busy"><option v-for="state in redisExpiryFilters" :key="state" :value="state">{{t(redisExpiryLabels[state])}}</option></select><select v-if="redisNodes.length > 1" v-model="redisNode" :aria-label="t('Cluster 节点')"><option value="">{{ t('默认节点') }}</option><option v-for="nodeName in redisNodes" :key="nodeName" :value="nodeName">{{ nodeName }}</option></select><button class="btn primary" :disabled="busy" @click="scanRedis()">{{ t('扫描 Key') }}</button><button class="btn secondary" :disabled="busy" @click="openRedisDesigner()">{{t('新建 Key')}}</button><button class="btn secondary" :disabled="busy||!(result?.rows[selectedRow]?.key||redisDetail&&redisKey)" @click="openRedisDesigner(result?.rows[selectedRow]?.key||redisKey)">{{t('设计 Key')}}</button><button class="btn danger-text" :disabled="busy || !canWrite || !checked.length" @click="deleteKeys">{{ t('删除选中') }} {{ checked.length || '' }}</button><button class="btn secondary" :disabled="busy||!canWrite||!checked.length" @click="openRedisBatchTtl">{{t('批量 TTL')}} {{checked.length||''}}</button><template v-if="!session.redisMode||session.redisMode==='standalone'"><button class="btn secondary small" :disabled="busy" @click="guardRedisDraft()&&(fileWizard='import')">{{t('导入 Key 存档')}}</button><button class="btn secondary small" :disabled="busy||redisFilteredExport&&!checked.length" :title="redisFilteredExport?t('按类型或过期状态筛选时仅导出明确选中的 Key。'):undefined" @click="fileWizard='export'">{{t('导出 Key 存档')}}</button></template></div>
       <p class="compact-help">{{t('当前扫描条件')}}: {{appliedRedisScan.pattern}} · {{appliedRedisScan.keyType==='all'?t('全部 Key 类型'):appliedRedisScan.keyType}} · {{t(redisExpiryLabels[appliedRedisScan.expiry])}}<template v-if="appliedRedisScan.node"> · {{appliedRedisScan.node}}</template> · {{t('SCAN 不是快照；空页不代表结束。')}}</p>
       <div class="redis-split"><div class="redis-key-list"><ResultGrid v-if="result" :columns="result.columns" :rows="result.rows" :redis-row-types="result.redisRowTypes" :active="active!==false" :checked="checked" :selected="selectedRow" selectable @check="checkRow" @check-all="checkAll" @select="selectedRow = $event" @open="openRedis(result.rows[$event].key)" /><div class="result-footer"><span>{{ t('双击 Key 打开 · 当前页') }} {{ result?.rows.length || 0 }} {{ t('个') }}</span><div class="browse-page-buttons"><button type="button" class="browse-icon" :aria-label="t('首批')" :title="t('首批')" :disabled="busy || redisScanIndex === 0" @click="scanRedis('0', 'first')">|‹</button><button type="button" class="browse-icon" :aria-label="t('上一批')" :title="t('上一批')" :disabled="busy || redisScanIndex === 0" @click="previousRedisBatch">‹</button><span>{{ redisScanIndex + 1 }}</span><button type="button" class="browse-icon" :aria-label="t('下一批 →')" :title="t('下一批 →')" :disabled="busy || result?.nextCursor===undefined" @click="nextRedisBatch">›</button></div></div></div>
-        <section class="redis-inspector"><div class="editor-toolbar"><input v-model="redisKey" :aria-label="t('Redis Key 名称')" :placeholder="t('输入 Key 或双击左侧列表')" @keyup.enter="openRedis()" /><button class="btn secondary" :disabled="busy || !redisKey" @click="openRedis()">{{ t('读取') }}</button></div><div class="editor-toolbar"><label class="inline-field">{{ t('类型') }}<select v-model="redisType"><option v-for="kind in Object.keys(mutationCommands)" :key="kind" :value="kind">{{ kind }}</option></select></label><label class="inline-field">{{ t('TTL（秒）') }}<input v-model.number="redisTtl" type="number" min="-1" /></label><button class="btn secondary" :disabled="busy || !canWrite || !redisKey" @click="setTtl">{{ t('保存 TTL') }}</button></div><p class="compact-help">{{ t('TTL = -1 永久，其他值须大于 0。列表与集合按页读取。') }}</p>
-          <template v-if="redisType === 'string'"><div class="redis-value-editor"><CodeEditor v-model="redisText" language="plaintext" /></div><div class="editor-toolbar"><button class="btn primary" :disabled="busy || !canWrite || !redisKey || !!redisDetail?.truncated" @click="saveRedisString">{{ t('保存 String') }}</button></div></template>
-          <template v-else><ResultGrid v-if="redisDetail" :columns="redisDetail.columns" :rows="redisDetail.rows" :redis-row-types="redisDetail.redisRowTypes" /><div v-if="redisDetail?.nextCursor || redisDetail?.nextOffset !== undefined" class="editor-toolbar"><button class="btn secondary" :disabled="busy" @click="openRedis(undefined, redisDetail?.nextCursor, redisDetail?.nextOffset)">{{ t('下一页元素 →') }}</button></div><div class="editor-toolbar"><select v-model="redisMutation" :aria-label="t('Redis 修改命令')"><option v-for="command in mutationCommands[redisType]" :key="command">{{ command }}</option></select><button class="btn primary" :disabled="busy || !canWrite || !redisKey" @click="mutateRedis">{{ t('执行修改') }}</button></div><label class="field mutation-arguments">{{ t('参数（不含命令与 Key）') }}<textarea v-model="redisArguments" rows="3" spellcheck="false" /></label><p class="compact-help">HSET: ["field", "value"] · LPUSH / SADD: ["value"]<br />ZADD: ["1", "member"] · XADD: ["*", "field", "value"]</p></template>
+        <section class="redis-inspector"><div class="editor-toolbar"><input v-model="redisKey" :disabled="busy||redisQuickDirty" :aria-label="t('Redis Key 名称')" :placeholder="t('输入 Key 或双击左侧列表')" @keyup.enter="openRedis()" /><button class="btn secondary" :disabled="busy || !redisKey" @click="openRedis()">{{ t('读取') }}</button></div><div class="editor-toolbar"><label class="inline-field">{{ t('类型') }}<select v-model="redisType" disabled><option v-for="kind in Object.keys(mutationCommands)" :key="kind" :value="kind">{{ kind }}</option></select></label><label class="inline-field">{{ t('TTL（秒）') }}<input v-model.number="redisTtl" type="number" min="-1" :disabled="busy||!redisDetail||redisDetail.redisType==='none'" /></label><button class="btn secondary" :disabled="busy||!canWrite||!redisDetail||redisDetail.redisType==='none'||redisTtl===redisOriginalTtl" @click="setTtl">{{ t('保存 TTL') }}</button></div><p class="compact-help">{{ t('TTL = -1 永久，其他值须大于 0。列表与集合按页读取。') }}</p>
+          <div v-if="redisDetail&&redisDetail.redisType!=='none'" class="editor-toolbar"><button class="btn primary small" :disabled="busy||redisQuickDirty" @click="openRedisDesigner(redisLoadedKey,'values')">{{t('打开原生编辑器')}}</button><span v-if="redisQuickDirty" class="muted-text">{{t('未保存修改')}}</span><button v-if="redisQuickDirty" class="btn secondary small" :disabled="busy" @click="resetRedisQuick">{{t('撤销值与 TTL 修改')}}</button></div>
+          <template v-if="redisType === 'string'"><div class="redis-value-editor"><CodeEditor v-model="redisText" language="plaintext" :readonly="!redisStringEditable||!canWrite||busy" /></div><div class="editor-toolbar"><button class="btn primary" :disabled="busy||!canWrite||!redisStringEditable||redisText===(redisDetail?.value||'')" @click="saveRedisString">{{ t('保存 String') }}</button></div></template>
+          <template v-else><ResultGrid v-if="redisDetail" :columns="redisDetail.columns" :rows="redisDetail.rows" :redis-row-types="redisDetail.redisRowTypes" /><div v-if="redisDetail?.nextCursor || redisDetail?.nextOffset !== undefined" class="editor-toolbar"><button class="btn secondary" :disabled="busy" @click="openRedis(undefined, redisDetail?.nextCursor, redisDetail?.nextOffset)">{{ t('下一页元素 →') }}</button></div><details class="redis-advanced-command"><summary>{{t('高级修改命令')}}</summary><div class="editor-toolbar"><select v-model="redisMutation" :aria-label="t('Redis 修改命令')"><option v-for="command in mutationCommands[redisType]" :key="command">{{ command }}</option></select><button class="btn primary" :disabled="busy || !canWrite || !redisKey" @click="mutateRedis">{{ t('执行修改') }}</button></div><label class="field mutation-arguments">{{ t('参数（不含命令与 Key）') }}<textarea v-model="redisArguments" rows="3" spellcheck="false" /></label><p class="compact-help">HSET: ["field", "value"] · LPUSH / SADD: ["value"]<br />ZADD: ["1", "member"] · XADD: ["*", "field", "value"]</p></details></template>
         </section>
       </div>
     </template>
@@ -1827,7 +1849,7 @@ onBeforeUnmount(() => { disposed = true; generation++; if (inspectionTimer) clea
       <div class="dialog-body" style="max-height:70vh;overflow:auto"><p class="compact-help">{{t('批量 TTL 按 Key 独立执行；失败后请核对，不是跨 Key 事务。')}}</p><template v-if="!redisBatchTtl.report"><label class="field">{{t('TTL（秒）')}}<input v-model="redisBatchTtl.seconds" :aria-label="t('批量 TTL 秒数')" :disabled="busy||redisBatchTtl.attempted" inputmode="numeric"/></label><p class="compact-help">{{t('TTL必须大于0或为-1（永久）')}}</p><label class="field">{{t('TTL 应用范围')}}<select v-model="redisBatchTtl.policy" :aria-label="t('TTL 应用范围')" :disabled="busy||redisBatchTtl.attempted"><option v-for="policy in redisTtlPolicies" :key="policy" :value="policy">{{t(redisPolicyLabels[policy])}}</option></select></label><pre style="white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;max-height:180px;overflow:auto">{{JSON.stringify(redisBatchTtl.keys,null,2)}}</pre></template>
       <template v-else><p>{{t('TTL 已更新')}}: {{redisBatchTtl.report.changed}} · {{t('未变化')}}: {{redisBatchTtl.report.unchanged}} · {{t('Key 不存在')}}: {{redisBatchTtl.report.missing}} · {{t('结果不确定')}}: {{redisBatchTtl.report.uncertain}} · {{t('未执行')}}: {{redisBatchTtl.report.notRun}}</p><p v-if="redisBatchTtl.report.uncertain||redisBatchTtl.report.notRun" class="inline-message error">{{t('REDIS_KEY_MANAGEMENT: 批量 TTL 未全部完成，请刷新核对')}}</p><div style="height:240px;overflow:auto"><ResultGrid :columns="['key','outcome']" :rows="redisBatchTtl.report.rows.map(row=>({key:row.key,outcome:t(redisOutcomeLabels[row.outcome])}))"/></div></template><p v-if="error" class="inline-message error" role="alert">{{localize(error)}}</p></div>
       <footer class="dialog-footer"><button class="btn secondary" :disabled="busy" @click="closeRedisBatchTtl">{{t(redisBatchTtl.attempted?'关闭':'取消')}}</button><button v-if="!redisBatchTtl.attempted" class="btn primary" :disabled="busy||!redisBatchRequest||!canWrite" @click="saveRedisBatchTtl">{{t('审阅并保存')}}</button></footer></section></div></Teleport>
-    <RedisKeyDesignerDialog v-if="redisDesigner&&active!==false" :session="session" :initial-key="redisDesigner.key" @close="redisDesigner=undefined" @session="emit('updateSession',$event)" @created="async key=>{redisDesigner=undefined;await scanRedis();await openRedis(key)}"/>
+    <RedisKeyDesignerDialog v-if="redisDesigner" :active="active!==false" :session="session" :initial-key="redisDesigner.key" :initial-tab="redisDesigner.tab" @close="closeRedisDesigner" @session="emit('updateSession',$event)" @created="redisDesignerSaved" @changed="redisDesignerChanged=true" @busy-change="redisDesignerBusy=$event" @dirty-change="redisDesignerDirty=$event"/>
     <DataFileWizard v-if="fileWizard&&active!==false" :session="session" :database="entity.database" :entity="isRedis?'keyspace':entity.entity" :direction="fileWizard" :fields="isRedis?undefined:result?.columns" :filter="isMysql?appliedMysql:undefined" :mongo-filter="isMongo?appliedMongo.filter:undefined" :redis-pattern="isRedis?appliedRedisScan.pattern:undefined" :redis-selected-only="isRedis&&redisFilteredExport" :redis-keys="isRedis?checked.map(i=>result?.rows[i]?.key).filter((key):key is string=>typeof key==='string'):undefined" @close="fileWizard=undefined" @session="emit('updateSession',$event)" @completed="fileWizard==='import'&&(isRedis?scanRedis():loadData(0))"/>
     <BrowseProfilesDialog v-if="profileDialog&&active!==false" :session-id="session.id" :database="entity.database" :entity="entity.entity" :draft="currentProfile()" @apply="applyBrowseProfile" @close="profileDialog=false"/>
     <ForeignKeyPicker v-if="fkPicker&&active!==false" :references="fkPicker.references" :field="fkPicker.field" :run="runForeignLookup" :busy="busy" :can-select-reference="fkSelectable" @choose="chooseForeignKey" @close="fkPicker=undefined"/>

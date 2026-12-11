@@ -17,3 +17,18 @@
 - Three targeted Playwright cases passed on final code: previous SCAN/String CAS, explicit archive pattern, B6 filtered continuation and conditional batch TTL plus selected-only archive protection. A test-only wrong close-button selector was corrected and the three-case suite passed.
 - Final typecheck and production build succeeded. Comprehensive final-head CI and release remain outstanding. No master merge.
 - Real Cluster/Sentinel integration of the new batch TTL behavior is not claimed; covered by per-key routing design and existing topology code. Future increments: native member editor refinements, memory analysis, command console and topology management.
+
+## Second increment: native value/member editor refinements
+
+- Direct native editor entry from the loaded Key browser. Open directly on the values/members tab; keep raw mutation commands available in a collapsed advanced section.
+- Inline editing for Hash field/value, List value, Set member and ZSet member/score. Double-click or use an explicit row action; edits remain local until reviewed native save. Escape/Cancel restores the exact original row. Reuse the existing native binary CAS operations, not decoded grid text or arbitrary commands. Incomplete members cannot be updated/deleted; List changes carry the observed length and exact indexed bytes.
+- Stream messages expose ordered field/value details, preserving duplicate fields and exact byte encoding; Stream supports append/delete rather than editing existing messages. New-member draft preparation remains separate from reviewed existing members.
+- Member MATCH pagination retains applied scope independently of the unsubmitted pattern. Successful native edits refresh the editor; if the refresh fails, block resubmission until reload. Quick String saves omit TTL and preserve the server expiry; TTL has its own explicit save. Unsaved quick drafts block navigation and can be discarded. Designer state remains mounted across session visibility changes; disconnect guards unsaved Redis drafts and ongoing designer operations.
+- New English and Traditional Chinese labels, existing locale fallback. Local drafts are in-memory, not persistent crash-recovery or multi-row staged transactions.
+
+### Second increment verification
+
+- 41 focused/related unit cases passed, one integration case intentionally skipped in that unit invocation.
+- 16/16 cases passed with an isolated Redis 7.4.12 fixture (existing native integration and B6 Key management tests). Existing advanced real-driver validation passed: exact binary create/read/write for six types, byte-range CAS and TTL, duplicate-safe List edits, no-clobber member rename, multi-field Stream, stale-entry/ACL protection, bounded pagination. New helper tests cover byte-exact inline edits, truncated originals and ordered Stream fields.
+- Seven targeted Playwright cases passed in the initial run; the remaining quick String test had an ambiguous alert selector (Monaco also provides alert elements). Corrected only the selector and reran the eighth case successfully. Typecheck and production build passed.
+- Full candidate CI and installer verification remain outstanding. New editor changes have not been independently verified against Cluster or Sentinel.
