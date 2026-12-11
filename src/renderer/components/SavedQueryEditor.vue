@@ -11,6 +11,7 @@ import QuerySplit,{type QueryLayout} from './QuerySplit.vue'
 import QueryResultPanel from './QueryResultPanel.vue'
 import QueryPlanDialog from './QueryPlanDialog.vue'
 import {supportsQueryPlan,explainStatement,parseQueryPlan,type QueryPlan} from '../../shared/query-plan'
+import {mongoExplainOperation,parseMongoQueryPlan} from '../../shared/mongo-query-plan'
 import {resultTabLabel} from '../../shared/query-result-names'
 import SqlResultEditDialog from './SqlResultEditDialog.vue'
 import {sqlResultTarget,canEditSqlRow,sqlResultFields,stageSqlResultDrafts,type SqlResultTarget} from '../../shared/sql-result-edit'
@@ -56,7 +57,7 @@ const editDialogOpen=computed(()=>!!resultEdit.value||!!sqlEdit.value||sqlGridMo
 const batchResults=ref<QueryBatchResult>(),batchIndex=ref(0),continueReadErrors=ref(false)
 const planDialog=ref<{plan:QueryPlan;sql:string;source:string;durationMs?:number}>()
 const resultPanel=ref<InstanceType<typeof QueryResultPanel>>()
-const canExplain=computed(()=>mode==='sql'&&supportsQueryPlan(executionSession.value.kind)&&!executionSession.value.transaction&&executionAvailable.value&&!busy.value&&loaded.value&&!editDialogOpen.value&&!targetDialog.value)
+const canExplain=computed(()=>(mode==='sql'&&supportsQueryPlan(executionSession.value.kind)||mode!=='sql'&&executionSession.value.kind==='mongodb')&&!executionSession.value.transaction&&executionAvailable.value&&!busy.value&&loaded.value&&!editDialogOpen.value&&!targetDialog.value)
 const result=ref<OperationResult>(),offset=ref(0),limit=ref<number>(pageSizeFor(preferences.value,executionSession.value.kind))
 const disconnectRequired=ref(false),scriptRunning=ref(false),stopRequested=ref(false)
 const busy=ref(false),running=ref(false),loaded=ref(false),error=ref(''),notice=ref('')
@@ -583,16 +584,20 @@ async function execute(paging?:number,selection=false,current=false){
  })
 }
 async function explain(){
- if(!canExplain.value||!supportsQueryPlan(executionSession.value.kind))return
+ if(!canExplain.value)return
  const kind=executionSession.value.kind,source=sourceLabel.value,id=executionSession.value.id
  await task(async()=>{
-  const text=editor.value?.selectedText()||editor.value?.currentStatement()||sql.value
-  const prepared=explainStatement(kind,text,JSON.parse(parameters.value))
+  const text=mode==='sql'?editor.value?.selectedText()||editor.value?.currentStatement()||sql.value:editor.value?.selectedText()||script.value
+  let operation:DatabaseOperation
+  if(mode==='sql'&&supportsQueryPlan(kind))operation={action:'mysql.query',database:database.value,...explainStatement(kind,text,JSON.parse(parameters.value)),limit:500,offset:0}
+  else if(kind==='mongodb')operation=mongoExplainOperation(compileMongoScript(text,database.value,limit.value).operation)
+  else return
   running.value=true;disconnectRequired.value=false
   try{
-   const data=await window.dbex.executeQuery(id,{action:'mysql.query',database:database.value,...prepared,limit:500,offset:0})
+   const data=await window.dbex.executeQuery(id,operation)
    if(disposed||!executionAvailable.value||id!==executionSession.value.id)return
-   planDialog.value={plan:parseQueryPlan(kind,data),sql:text,source,durationMs:data.durationMs}
+   const plan=kind==='mongodb'?parseMongoQueryPlan(data):supportsQueryPlan(kind)?parseQueryPlan(kind,data):undefined
+   if(plan)planDialog.value={plan,sql:text,source,durationMs:data.durationMs}
   }finally{running.value=false;disconnectRequired.value=false}
  })
 }
@@ -635,7 +640,7 @@ async function exportQuery(format:'json'|'sql'){if(!currentId.value)return;await
   <div v-if="recovery.available.value" class="recovery-banner"><span>{{ t('发现未恢复的查询草稿') }}</span><button class="btn secondary small" @click="recovery.restore">{{ t('恢复草稿') }}</button><button class="btn secondary small" @click="recovery.dismiss">{{ t('放弃草稿') }}</button></div>
   <div class="editor-toolbar">
    <button class="btn primary small" :disabled="busy||!loaded||!executionAvailable||sqlGridMode" @click="execute(undefined,true)">{{ t('运行选中 / 全部') }}</button>
-   <button v-if="mode==='sql'" class="btn secondary small" :disabled="busy||!loaded||!executionAvailable||sqlGridMode" @click="execute(undefined,false,true)">{{t('运行当前语句')}}</button><button v-if="mode==='sql'&&supportsQueryPlan(executionSession.kind)" class="btn secondary small" :disabled="!canExplain" @click="explain">{{t('执行计划')}}</button><button v-if="mode==='sql'" class="btn secondary small" :disabled="busy||!loaded||executionSession.transaction||!executionAvailable||sqlGridMode" @click="executeBatch()">{{t('批量查询（只读）')}}</button><label v-if="mode==='sql'" class="inline-field" :title="t('仅在可识别的普通数据库错误后继续；取消、超时和连接错误仍停止。')"><input v-model="continueReadErrors" type="checkbox" :disabled="busy||!loaded||executionSession.transaction"/>{{t('只读批次出错后继续')}}</label><button v-if="mode==='sql'&&!clickhouse" class="btn secondary small" :disabled="busy||!loaded||!executionAvailable||!executionSession.writable||executionSession.transaction||sqlGridMode" @click="executeBatch(true)">{{t('执行读写脚本')}}</button><button v-if="running" class="btn secondary small" :disabled="stopRequested" @click="cancel">{{t(scriptRunning?(stopRequested?'正在等待当前语句结束':'停止后续语句'):disconnectRequired?'取消并断开':'停止查询')}}</button>
+   <button v-if="mode==='sql'" class="btn secondary small" :disabled="busy||!loaded||!executionAvailable||sqlGridMode" @click="execute(undefined,false,true)">{{t('运行当前语句')}}</button><button v-if="mode==='sql'&&supportsQueryPlan(executionSession.kind)||mode!=='sql'&&executionSession.kind==='mongodb'" class="btn secondary small" :disabled="!canExplain" @click="explain">{{t('执行计划')}}</button><button v-if="mode==='sql'" class="btn secondary small" :disabled="busy||!loaded||executionSession.transaction||!executionAvailable||sqlGridMode" @click="executeBatch()">{{t('批量查询（只读）')}}</button><label v-if="mode==='sql'" class="inline-field" :title="t('仅在可识别的普通数据库错误后继续；取消、超时和连接错误仍停止。')"><input v-model="continueReadErrors" type="checkbox" :disabled="busy||!loaded||executionSession.transaction"/>{{t('只读批次出错后继续')}}</label><button v-if="mode==='sql'&&!clickhouse" class="btn secondary small" :disabled="busy||!loaded||!executionAvailable||!executionSession.writable||executionSession.transaction||sqlGridMode" @click="executeBatch(true)">{{t('执行读写脚本')}}</button><button v-if="running" class="btn secondary small" :disabled="stopRequested" @click="cancel">{{t(scriptRunning?(stopRequested?'正在等待当前语句结束':'停止后续语句'):disconnectRequired?'取消并断开':'停止查询')}}</button>
    <label class="inline-field query-page-size"><span>{{ t('每页') }}</span><input v-model.number="limit" type="number" min="1" max="500" :aria-label="t('每页')" :disabled="busy"/></label>
    <span class="toolbar-spacer"></span>
    <template v-if="mode==='sql'&&!clickhouse"><button class="btn secondary small" :disabled="busy||!executionAvailable||!executionSession.writable||executionSession.transaction||sqlGridMode" @click="transaction('mysql.begin')">{{ t('开始事务') }}</button><button class="btn secondary small" :disabled="busy||!executionAvailable||!executionSession.transaction||sqlGridMode" @click="transaction('mysql.commit')">{{ t('提交') }}</button><button class="btn secondary small" :disabled="busy||!executionAvailable||!executionSession.transaction||sqlGridMode" @click="transaction('mysql.rollback')">{{ t('回滚') }}</button></template>

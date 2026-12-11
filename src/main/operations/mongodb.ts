@@ -4,7 +4,7 @@ import {validateMaskTarget} from '../../shared/masked-append'
 import {mongoProfilePipeline,readMongoServerProfile} from '../../shared/mongo-profile'
 import {collectionChanges,normalizeCollectionSettings,collectionDesignError,type CollectionDesignSnapshot,type CollectionSettings} from '../../shared/collection-design'
 import { BSON, MongoBulkWriteError, type AbstractCursor, type CreateIndexesOptions, type Document, type FindOptions, type UpdateFilter, type IndexDirection, type MongoClient, type Sort } from 'mongodb'
-import type { MongoOperation, OperationResult,MongoFindSettings } from '../../shared/types'
+import type { MongoOperation, OperationResult,MongoFindSettings,MongoExplainQuery } from '../../shared/types'
 import type { BsonTypeBranch } from '../../shared/bson-types'
 import { describeBsonDocument, newTypeBudget } from './bson-metadata'
 import { metric, metrics, type ObjectInspection } from '../../shared/object-inspection'
@@ -166,6 +166,21 @@ export function validateMongoDocumentEdit(text: string, original?: string): void
 export function optimisticFilter(original: Document): Document {
   if (!Object.hasOwn(original, '_id')) throw new Error('MISSING_ID: 修改或删除前必须读取包含 _id 的完整文档')
   return { _id: { $eq: original._id }, $expr: { $eq: ['$$ROOT', { $literal: original }] } }
+}
+
+/** Build an estimated native command, never execute the user query or accept a raw command. */
+export function mongoExplainCommand(entity:string,query:MongoExplainQuery):Document{
+ if(!query||typeof query!=='object'||Array.isArray(query))throw Error('MONGO_POLICY: 只支持 find / aggregate 的查询计划')
+ const {limit,offset}=page(query.mode==='find'?query:{limit:query.limit})
+ if(query.mode==='find'){
+  const settings=mongoFindSettings(query.settings)
+  const find:Document={find:resourceName(entity,'集合'),filter:objectEjson(query.filter,'Filter'),projection:projectionEjson(query.projection),sort:sortEjson(query.sort),skip:offset,limit:limit+1}
+  if(settings.hint!==undefined)find.hint=settings.hint
+  if(settings.collation!==undefined)find.collation=settings.collation
+  return {explain:find,verbosity:'queryPlanner',maxTimeMS:Math.min(TIMEOUT_MS,settings.maxTimeMS??TIMEOUT_MS)}
+ }
+ if(query.mode==='aggregate')return {explain:{aggregate:resourceName(entity,'集合'),pipeline:[...parsePipeline(query.pipeline),{$limit:limit+1}],cursor:{},allowDiskUse:false},verbosity:'queryPlanner',maxTimeMS:TIMEOUT_MS}
+ throw Error('MONGO_POLICY: 只支持 find / aggregate 的查询计划')
 }
 
 export class MongoOperations {
@@ -374,6 +389,14 @@ export class MongoOperations {
         const data=await this.readCursor(cursor,1,signal)
         if(data.truncated||!data.documents?.[0])throw Error('LIMIT_EXCEEDED: 数据分析结果不完整')
         return {columns:[],rows:[],queryReadOnly:true,serverProfile:readMongoServerProfile(operation.field,data.documents[0])}
+      }
+      case 'mongo.explain': {
+        const command=mongoExplainCommand(entity,operation.query)
+        const native=await this.client.db(database).command(command,{signal,timeoutMS:TIMEOUT_MS,promoteValues:true,promoteLongs:false})
+        checkAborted(signal)
+        const text=BSON.EJSON.stringify(native,{relaxed:false})
+        if(Buffer.byteLength(text,'utf8')>1024*1024)throw Error('LIMIT_EXCEEDED: 执行计划过大')
+        return {columns:[],rows:[],mongoPlan:text,queryReadOnly:true}
       }
       case 'mongo.aggregate': {
         const { limit } = page(operation)

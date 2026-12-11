@@ -138,6 +138,8 @@ export interface OperationResult extends DataPreview {
   binaryCells?:Record<string,string>[]
   /** Complete nonbinary originals for table browse; binary bytes remain in binaryCells. */
   binaryRowOriginals?:(SqlRow|null)[]
+  /** Native optimizer plan, bounded canonical Extended JSON; not a data row. */
+  mongoPlan?:string
   documents?: string[]
   /** Per-document metadata aligned with rows and canonical Extended JSON. */
   bsonTypes?: BsonTypeBranch[]
@@ -194,6 +196,7 @@ export type MysqlOperation =
   | ({action:'mysql.generateTables';database:string;tables:import('./multi-generation').GenerationTable[]} & Confirmed)
   | ({ action: 'mysql.begin' | 'mysql.commit' | 'mysql.rollback' } & Confirmed)
 export interface MongoFindSettings {hint?:string;collation?:string;batchSize?:number;maxTimeMS?:number}
+export type MongoExplainQuery = {mode:'find';filter?:string;projection?:string;sort?:string;offset?:number;limit?:number;settings?:MongoFindSettings}|{mode:'aggregate';pipeline:string;limit?:number}
 export type MongoScriptWriteMethod='updateOne'|'updateMany'|'replaceOne'|'deleteOne'|'deleteMany'|'findOneAndUpdate'|'findOneAndReplace'|'findOneAndDelete'
 export type MongoOperation =
   | ({ action: 'mongo.createDatabase'; database: string; initialCollection: string } & Confirmed)
@@ -209,6 +212,7 @@ export type MongoOperation =
   | ({ action: 'mongo.estimateCount' } & Entity)
   | ({action:'mongo.scriptWrite';method:MongoScriptWriteMethod;filter:string;value?:string;options?:string} & Entity & Confirmed)
   | ({ action: 'mongo.aggregate'; pipeline: string; limit?: number } & Entity)
+  | ({ action: 'mongo.explain'; query: MongoExplainQuery } & Entity)
   | ({action:'mongo.profile';field:string;filter?:string} & Entity)
   | ({ action: 'mongo.insert'; documents: string[] } & Entity & Confirmed)
   | ({action:'mongo.maskedAppend';sourceDatabase:string;documents:string[]} & Entity & Confirmed)

@@ -6,7 +6,7 @@ import { MongoOperations } from '../../operations/mongodb'
 import { describeMongoConnectionError } from '../mongo-diagnostics'
 import type { DatabaseAdapter,OperationAction } from './types'
 
-const actions=['mongo.find','mongo.createDatabase','mongo.dropDatabase','mongo.createCollection','mongo.collectionDesign','mongo.alterCollection','mongo.renameCollection','mongo.dropCollection','mongo.clearCollection','mongo.objectBatch','mongo.count','mongo.estimateCount','mongo.scriptWrite','mongo.aggregate','mongo.profile','mongo.insert','mongo.maskedAppend','mongo.replace','mongo.replaceBatch','mongo.delete','mongo.indexes','mongo.inspect','mongo.createIndex','mongo.dropIndex'] as const satisfies readonly OperationAction[]
+const actions=['mongo.find','mongo.createDatabase','mongo.dropDatabase','mongo.createCollection','mongo.collectionDesign','mongo.alterCollection','mongo.renameCollection','mongo.dropCollection','mongo.clearCollection','mongo.objectBatch','mongo.count','mongo.estimateCount','mongo.scriptWrite','mongo.aggregate','mongo.explain','mongo.profile','mongo.insert','mongo.maskedAppend','mongo.replace','mongo.replaceBatch','mongo.delete','mongo.indexes','mongo.inspect','mongo.createIndex','mongo.dropIndex'] as const satisfies readonly OperationAction[]
 export const mongoAdapter:DatabaseAdapter={
   kind:'mongodb',actions,connectionError:describeMongoConnectionError,
   writes(input){return ['mongo.createDatabase','mongo.dropDatabase','mongo.createCollection','mongo.alterCollection','mongo.renameCollection','mongo.dropCollection','mongo.clearCollection','mongo.objectBatch','mongo.scriptWrite','mongo.insert','mongo.maskedAppend','mongo.replace','mongo.replaceBatch','mongo.delete','mongo.createIndex','mongo.dropIndex'].includes(input.action)},

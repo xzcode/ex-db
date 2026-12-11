@@ -12,12 +12,12 @@ async function action(exporting:boolean){try{error.value='';if(exporting)await w
 <template>
  <Teleport to="body"><div class="modal-backdrop" @keydown.esc.stop="emit('close')"><section class="dialog query-plan-dialog" role="dialog" aria-modal="true" :aria-label="t('执行计划')">
   <header class="dialog-header"><div><span class="eyebrow">{{source}}</span><h2>{{t('执行计划')}}</h2></div><button class="icon-button" :aria-label="t('关闭')" @click="emit('close')">×</button></header>
-  <p class="compact-help">{{t('仅显示优化器估算计划，不运行 EXPLAIN ANALYZE；行数与成本并非实际执行耗时。')}}<template v-if="durationMs!==undefined"> · {{t('耗时')}} {{durationMs}} ms</template></p>
+  <p class="compact-help">{{t(plan.kind==='mongodb'?'仅显示 MongoDB queryPlanner，不运行 executionStats；计划包含查询的预览行数限制。':'仅显示优化器估算计划，不运行 EXPLAIN ANALYZE；行数与成本并非实际执行耗时。')}}<template v-if="durationMs!==undefined"> · {{t('耗时')}} {{durationMs}} ms</template></p>
   <div class="editor-toolbar"><button class="btn secondary small" :class="{selected:tab==='visual'}" @click="tab='visual'">{{t('可视化计划')}}</button><button class="btn secondary small" :class="{selected:tab==='native'}" @click="tab='native'">{{t('原始执行计划')}}</button><span class="toolbar-spacer"/><button class="btn secondary small" :disabled="!plan.native" @click="action(false)">{{t('复制')}}</button><button class="btn secondary small" :disabled="!plan.native" @click="action(true)">{{t('导出执行计划')}}</button></div>
   <p v-if="plan.truncated" class="inline-message error">{{t('计划过大或格式不受支持；可查看已返回的原始计划。')}}</p><p v-if="error" role="alert" class="inline-message error">{{localize(error)}}</p>
   <div v-if="tab==='visual'" class="plan-body"><div v-for="item in nodes" :key="item.node.id" class="plan-node" :style="{marginInlineStart:Math.min(item.depth,12)*18+'px'}"><header><strong>{{item.node.label}}</strong><span v-if="item.node.warning" class="plan-warning">{{t(item.node.warning==='scan'?'扫描':'排序 / 临时结构')}}</span></header><dl v-if="item.node.details.length"><template v-for="detail in item.node.details" :key="detail.name"><dt>{{detail.name}}</dt><dd>{{detail.value}}</dd></template></dl></div><p v-if="!nodes.length" class="muted-text">{{t('无法解析执行计划，请查看原始计划。')}}</p></div>
   <pre v-else class="plan-native">{{plan.native}}</pre>
-  <details class="plan-source"><summary>SQL</summary><pre>{{sql}}</pre></details>
+  <details class="plan-source"><summary>{{plan.kind==='mongodb'?'MongoDB':'SQL'}}</summary><pre>{{sql}}</pre></details>
   <footer class="dialog-footer"><button class="btn primary" @click="emit('close')">{{t('关闭')}}</button></footer>
  </section></div></Teleport>
 </template>

@@ -279,6 +279,8 @@ async function installBridge(page: Page) {
         }
         if(op.action==='mongo.insert'&&(window as any).__dbexAppendPartial)throw Error('PARTIAL_WRITE: fixture partial batch')
         if(op.action==='mongo.find'&&(window as any).__dbexEmptyMongo)return {columns:[],rows:[],documents:[],bsonTypes:[],queryReadOnly:true}
+        if(op.action==='mongo.explain')return {columns:[],rows:[],queryReadOnly:true,mongoPlan:JSON.stringify({queryPlanner:{winningPlan:{stage:'FETCH',inputStage:{stage:'IXSCAN',indexName:'score_1'}}}})}
+        if(op.action==='mongo.aggregate'&&op.pipeline==='[{"$indexStats":{}}]')return {columns:[],rows:[],queryReadOnly:true,documents:[JSON.stringify({name:'score_1',key:{score:{$numberInt:'1'}},host:'fixture:27017',accesses:{ops:{$numberLong:'9007199254740993'},since:{$date:{$numberLong:'1700000000000'}}}})]}
         if (op.action === 'mongo.find' || op.action === 'mongo.aggregate') return { columns: ['_id', 'name', 'createdAt', 'score', 'nullable', 'nested'], rows: [{ _id: '64b000000000000000000001', name: 'Ada', createdAt: 'date', score: '7', nullable: 'NULL', nested: '{...}' }, { _id: '64b000000000000000000002', name: 'Grace', score: '7', nullable: 'NULL' }, { _id: '64b000000000000000000003', name: 'Lin', score: '7' }], documents: [document, secondDocument, thirdDocument], bsonTypes: mongoMetadata, queryReadOnly:true, durationMs: 3, nextOffset: op.action === 'mongo.find' && (op.offset || 0) < 400 ? (op.offset || 0) + op.limit : undefined }
         if (op.action === 'mysql.inspect') return { columns: [], rows: [], inspection: { kind: 'table', metrics: [{ label: '存储引擎', value: 'InnoDB' }, { label: '记录数（估算）', value: '1234', format: 'estimate' }, { label: '数据大小', value: '32768', format: 'bytes' }], definition: 'CREATE TABLE users (id BIGINT PRIMARY KEY, name VARCHAR(255));' } }
         if (op.action === 'mongo.inspect') return { columns: [], rows: [], inspection: { kind: 'collection', metrics: [{ label: '文档数', value: '3' }, { label: '已固定', value: 'false', format: 'boolean' }, { label: '存储大小', value: '32768', format: 'bytes' }], definition: 'db.getSiblingDB("app").createCollection('+JSON.stringify(op.entity)+');\n\ndb.getSiblingDB("app").getCollection('+JSON.stringify(op.entity)+').createIndex({ "score": Int32("1") }, { "name": "score_1" });' } }
@@ -4246,4 +4248,45 @@ test('B4 SQL current statement shortcut, parameter hints and read-batch continua
  await expect(editor.locator('.read-batch-errors')).toContainText('SELECT * FROM absent')
  const call=await page.evaluate(()=> (window as any).__dbexCalls.find((c:any)=>c.action==='executeReadBatch'))
  expect(call.request.continueOnError).toBe(true)
+})
+
+
+test('B5 MongoDB execution plan preserves the result and uses the read-only native path',async({page})=>{
+ await connect(page,'Mongo Local')
+ await page.locator('.resource-node[data-object-kind="database"]').click()
+ await page.locator('[data-object-category="queries"]').click()
+ await page.locator('.object-list-panel:visible').getByRole('button',{name:/新建查询/}).click()
+ const library=page.locator('.mongo-library:visible')
+ await replaceEditor(page,'.mongo-library:visible .native-mongo-editor .monaco-editor','db.users.find({score:NumberInt(7)})')
+ await library.getByRole('button',{name:'运行选中 / 全部',exact:true}).click()
+ await expect(library.locator('.data-table')).toContainText('Ada')
+ await library.getByRole('button',{name:'执行计划',exact:true}).click()
+ const plan=page.getByRole('dialog',{name:'执行计划',exact:true})
+ await expect(plan.locator('.plan-body')).toContainText('IXSCAN')
+ await expect(plan.locator('.plan-body')).toContainText('score_1')
+ await expect(plan).toContainText('queryPlanner')
+ const op=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mongo.explain').at(-1))
+ expect(op.query.mode).toBe('find')
+ expect(op.confirmed).toBeUndefined()
+ await plan.getByRole('button',{name:'原始执行计划',exact:true}).click()
+ await expect(plan.locator('.plan-native')).toContainText('winningPlan')
+ await plan.locator('.dialog-footer').getByRole('button',{name:'关闭',exact:true}).click()
+ await expect(library.locator('.data-table')).toContainText('Ada')
+})
+
+test('B5 MongoDB index usage statistics show exact counts in read-only sessions',async({page})=>{
+ await connect(page,'Mongo Local')
+ await page.locator('.resource-node[data-object-kind="database"]').click()
+ await page.locator('[data-object-category="indexes"]').click()
+ await page.locator('[data-object-kind="mongo-indexes"]').click()
+ const workbench=page.locator('.workbench:visible')
+ await workbench.getByRole('button',{name:'索引使用统计',exact:true}).click()
+ const stats=page.getByRole('dialog',{name:'索引使用统计',exact:true})
+ await expect(stats).toContainText('score_1')
+ await expect(stats).toContainText('9007199254740993')
+ await expect(stats).toContainText('fixture:27017')
+ await expect(stats).toContainText('2023-11-14T22:13:20.000Z')
+ await expect(stats.getByRole('button',{name:'导出当前页 JSON',exact:true})).toBeEnabled()
+ await stats.locator('.dialog-footer').getByRole('button',{name:'关闭',exact:true}).click()
+ await expect(workbench).toContainText('_id_')
 })

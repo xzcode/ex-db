@@ -2,7 +2,7 @@ import type {DatabaseKind,OperationResult,SqlValue} from './types'
 import {sqlStatements} from './sql-statements'
 export type PlanKind='mysql'|'mariadb'|'sqlite'
 export interface QueryPlanNode{id:string;parent?:string;label:string;details:{name:string;value:string}[];warning?:'scan'|'sort'}
-export interface QueryPlan{kind:PlanKind;native:string;nodes:QueryPlanNode[];truncated:boolean}
+export interface QueryPlan{kind:PlanKind|'mongodb';native:string;nodes:QueryPlanNode[];truncated:boolean}
 export const supportsQueryPlan=(kind:DatabaseKind):kind is PlanKind=>['mysql','mariadb','sqlite'].includes(kind)
 const invalid=(msg='请选择一条可分析的 SELECT 查询')=>Error('QUERY_PLAN: '+msg)
 /** The resulting statement still passes the main-process native SQL policy.

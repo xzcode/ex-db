@@ -1177,5 +1177,11 @@
   "MIGRATION_MAPPING: 自动插入更新需要单字段主键；请手动映射 _id": "MIGRATION_MAPPING: 自動插入或更新需要單欄位主索引鍵；請手動對應 _id",
   "请填写必填字段：{0}": "請填寫必填欄位：{0}",
   "字段不允许 NULL：{0}": "欄位不允許 NULL：{0}",
-  "此字段类型请使用 SQL 编辑器：{0}": "此欄位類型請使用 SQL 編輯器：{0}"
+  "此字段类型请使用 SQL 编辑器：{0}": "此欄位類型請使用 SQL 編輯器：{0}",
+  "仅显示 MongoDB queryPlanner，不运行 executionStats；计划包含查询的预览行数限制。": "僅顯示 MongoDB queryPlanner，不執行 executionStats；計畫包含查詢的預覽列數限制。",
+  "索引使用统计": "索引使用統計",
+  "部分统计结果不完整。": "部分統計結果不完整。",
+  "统计来自服务器返回的各节点及起始时间，不代表索引永久使用次数。隐藏索引仍可能参与约束维护。": "統計來自伺服器回傳的各節點及起始時間，不代表索引永久使用次數。隱藏索引仍可能參與約束維護。",
+  "MONGO_POLICY: 只支持 find / aggregate 的查询计划": "MONGO_POLICY: 僅支援 find / aggregate 的查詢計畫",
+  "LIMIT_EXCEEDED: 执行计划过大": "LIMIT_EXCEEDED: 執行計畫過大"
 }
