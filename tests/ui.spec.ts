@@ -309,6 +309,14 @@ async function installBridge(page: Page) {
         }
         if (op.action === 'mongo.indexes') return grid([{ name: '_id_', key: '{"_id":1}' }])
         if (op.action === 'redis.nodes') return grid([{ id: '127.0.0.1:6379', host: '127.0.0.1', port: '6379', role: 'master' }, { id: '127.0.0.2:6379', host: '127.0.0.2', port: '6379', role: 'master' }])
+        if(op.action==='redis.scan'&&(window as any).__b6RedisFixture){
+          const first=op.cursor==='0'&&op.offset===undefined
+          const keys=first?[{key:'profile:alpha',type:'hash',ttl:'60'},{key:'profile:beta',type:'hash',ttl:'30'}]:[{key:'profile:gamma',type:'hash',ttl:'25'}]
+          return {...grid(keys),redisRowTypes:keys.map(k=>k.type),redisScanNode:'127.0.0.1:6379',...(first?{nextCursor:'0',nextOffset:2}:{})}
+        }
+        if(op.action==='redis.ttlBatch'){
+          return {columns:[],rows:[],redisTtlBatch:{rows:op.keys.map((key:string,i:number)=>({key,outcome:i?'unchanged':'changed'})),changed:1,unchanged:op.keys.length-1,missing:0,uncertain:0,notRun:0},affectedRows:1}
+        }
         if (op.action === 'redis.scan') return { ...grid([{ key: 'profile:1', type: 'string', ttl: '-1' }]), redisRowTypes: ['string'], nextCursor: undefined }
         if (op.action === 'redis.get') return { ...grid([{ value: 'hello' }]), value: 'hello', redisType: 'string', ttl: -1, length: 5, truncated: false }
         return { columns: [], rows: [], affectedRows: 1, message: '操作已完成' }
@@ -4537,4 +4545,52 @@ test('B5 GridFS workbench searches and displays exact metadata, downloads read-o
  const op=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mongo.gridfsDelete').at(-1))
  expect(op.confirmed).toBe(true)
  expect(JSON.parse(op.baseline)._id.$oid).toBe('507f1f77bcf86cd799439011')
+})
+
+
+test('B6 Redis Key filter and native continuation keep the reviewed scope and batch TTL explicit',async({page})=>{
+ await page.evaluate(()=>{(window as any).__b6RedisFixture=true})
+ await connect(page,'Redis Local')
+ const panel=page.locator('.workbench:visible')
+ await panel.getByLabel('Redis Key 匹配模式').fill('profile:*')
+ await panel.getByLabel('Key 类型筛选',{exact:true}).selectOption('hash')
+ await panel.getByLabel('过期状态筛选',{exact:true}).selectOption('expiring')
+ await panel.getByRole('button',{name:'扫描 Key',exact:true}).click()
+ await expect(panel.getByText('profile:alpha',{exact:true})).toBeVisible()
+ await panel.getByLabel('Redis Key 匹配模式').fill('changed:*')
+ await panel.getByRole('button',{name:'下一批 →',exact:true}).click()
+ await expect(panel.getByText('profile:gamma',{exact:true})).toBeVisible()
+ const next=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='redis.scan').at(-1))
+ expect(next).toMatchObject({pattern:'profile:*',keyType:'hash',expiry:'expiring',node:'127.0.0.1:6379',cursor:'0',offset:2})
+ await panel.getByRole('button',{name:'上一批',exact:true}).click()
+ await expect(panel.getByText('profile:alpha',{exact:true})).toBeVisible()
+ await expect(panel.getByRole('button',{name:'导出 Key 存档',exact:true})).toBeDisabled()
+ await panel.locator('.redis-key-list').getByLabel('选择当前页',{exact:true}).check()
+ await panel.getByRole('button',{name:'导出 Key 存档',exact:true}).click()
+ const wizard=page.getByRole('dialog',{name:'流式导出向导',exact:true})
+ await expect(wizard.locator('input[value="pattern"]')).toBeDisabled()
+ await expect(wizard.locator('input[value="selected"]')).toBeChecked()
+ await wizard.locator('.dialog-footer').getByRole('button',{name:'关闭',exact:true}).click()
+ const batch=panel.getByRole('button',{name:/批量 TTL/})
+ await expect(batch).toBeDisabled()
+ await panel.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await batch.click()
+ const dialog=page.getByRole('dialog',{name:'批量 TTL',exact:true})
+ await expect(dialog).toContainText('profile:alpha')
+ await expect(dialog).toContainText('profile:beta')
+ const save=dialog.getByRole('button',{name:'审阅并保存',exact:true})
+ await dialog.getByLabel('批量 TTL 秒数',{exact:true}).fill('0')
+ await expect(save).toBeDisabled()
+ await dialog.getByLabel('批量 TTL 秒数',{exact:true}).fill('120')
+ await dialog.getByLabel('TTL 应用范围',{exact:true}).selectOption('expiring')
+ await save.click()
+ await expect(dialog).toContainText('TTL 已更新')
+ await expect(dialog).toContainText('未变化')
+ const op=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='redis.ttlBatch').at(-1))
+ expect(op).toMatchObject({keys:['profile:alpha','profile:beta'],ttl:120,policy:'expiring',confirmed:true})
+ await dialog.locator('.dialog-footer').getByRole('button',{name:'关闭',exact:true}).click()
+ await expect(dialog).toHaveCount(0)
+ await expect(panel.getByText('profile:alpha',{exact:true})).toBeVisible()
+ const after=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='redis.scan').at(-1))
+ expect(after).toMatchObject({pattern:'profile:*',keyType:'hash',expiry:'expiring'})
 })

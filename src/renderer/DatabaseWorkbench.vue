@@ -48,6 +48,7 @@ import {sqlTemporalKind} from '../shared/sql-temporal'
 import {leafType} from '../shared/bson-tree-edit'
 import DataFileWizard from './components/DataFileWizard.vue'
 import {fileTransferSupported} from '../shared/file-transfer'
+import {redisKeyTypes,redisExpiryFilters,redisTtlPolicies,normalizeRedisTtlBatch,type RedisKeyTypeFilter,type RedisExpiryFilter,type RedisTtlPolicy,type RedisTtlBatchResult} from '../shared/redis-key-management'
 import BrowseProfilesDialog from './components/BrowseProfilesDialog.vue'
 import RecordLocator from './components/RecordLocator.vue'
 import {appendBrowsePage,recordLocator} from '../shared/browse-navigation'
@@ -218,9 +219,16 @@ const redisPattern = ref('*')
 const redisKey = ref('')
 const redisNode = ref('')
 const redisNodes = ref<string[]>([])
-const redisScanCursors = ref<string[]>(['0'])
+const redisKeyTypeFilter=ref<RedisKeyTypeFilter>('all')
+const redisExpiryFilter=ref<RedisExpiryFilter>('all')
+const redisScanPositions=ref<{cursor:string;offset?:number}[]>([{cursor:'0'}])
 const redisScanIndex = ref(0)
-let appliedRedisScan = { pattern: '*', node: '' }
+const appliedRedisScan=ref<{pattern:string;node:string;keyType:RedisKeyTypeFilter;expiry:RedisExpiryFilter}>({pattern:'*',node:'',keyType:'all',expiry:'all'})
+const redisFilteredExport=computed(()=>appliedRedisScan.value.keyType!=='all'||appliedRedisScan.value.expiry!=='all')
+const redisBatchTtl=ref<{keys:string[];seconds:string;policy:RedisTtlPolicy;version:number;report?:RedisTtlBatchResult;attempted:boolean}>()
+const redisExpiryLabels={all:'全部过期状态',persistent:'永久 Key',expiring:'有过期时间的 Key'}
+const redisPolicyLabels={all:'全部选中 Key',persistent:'仅永久 Key',expiring:'仅有过期时间的 Key'}
+const redisOutcomeLabels={changed:'TTL 已更新',unchanged:'未变化',missing:'Key 不存在',uncertain:'结果不确定','not-run':'未执行'}
 const redisDetail = ref<OperationResult | null>(null)
 const redisType = ref<RedisValueType>('string')
 const redisText = ref('')
@@ -1515,17 +1523,53 @@ function useSnippet(item: QuerySnippet) {
   if (isMysql.value) { sql.value = item.text; parameters.value=item.parameters||'[]'; tab.value = 'query' } else { pipeline.value = item.text; tab.value = 'aggregation' }
   historyOpen.value = false
 }
-async function scanRedis(cursor = '0', navigation: 'reset' | 'next' | 'previous' | 'first' = 'reset') {
-  if (busy.value) return
-  const version = generation
-  const target = navigation === 'reset' ? { pattern: redisPattern.value, node: redisNode.value } : { ...appliedRedisScan }
-  const next = await execute({ action: 'redis.scan', cursor, pattern: target.pattern, node: target.node || undefined })
-  if (!next || version !== generation) return
-  redisDetail.value = null; redisKey.value = ''
-  if (navigation === 'reset') { appliedRedisScan = target; redisScanCursors.value = ['0']; redisScanIndex.value = 0 }
-  else if (navigation === 'next') { redisScanCursors.value = [...redisScanCursors.value.slice(0, redisScanIndex.value + 1), cursor]; redisScanIndex.value++ }
-  else if (navigation === 'previous') redisScanIndex.value = Math.max(0, redisScanIndex.value - 1)
-  else redisScanIndex.value = 0
+async function scanRedis(cursor='0',navigation:'reset'|'next'|'previous'|'first'='reset',batchOffset?:number){
+  if(busy.value)return
+  const version=generation
+  const target=navigation==='reset'?{pattern:redisPattern.value,node:redisNode.value,keyType:redisKeyTypeFilter.value,expiry:redisExpiryFilter.value}:{...appliedRedisScan.value}
+  const next=await execute({action:'redis.scan',cursor,offset:batchOffset,pattern:target.pattern,node:target.node||undefined,keyType:target.keyType,expiry:target.expiry})
+  if(!next||version!==generation)return
+  redisDetail.value=null;redisKey.value=''
+  if(navigation==='reset'){
+    appliedRedisScan.value={...target,node:next.redisScanNode||target.node}
+    redisScanPositions.value=[{cursor:'0'}];redisScanIndex.value=0
+  }else if(navigation==='next'){
+    redisScanPositions.value=[...redisScanPositions.value.slice(0,redisScanIndex.value+1),{cursor,offset:batchOffset}];redisScanIndex.value++
+  }else if(navigation==='previous')redisScanIndex.value=Math.max(0,redisScanIndex.value-1)
+  else redisScanIndex.value=0
+}
+function previousRedisBatch(){
+ const position=redisScanPositions.value[redisScanIndex.value-1]
+ if(position)void scanRedis(position.cursor,'previous',position.offset)
+}
+function nextRedisBatch(){
+ const next=result.value
+ if(next?.nextCursor!==undefined)void scanRedis(next.nextCursor,'next',next.nextOffset)
+}
+function openRedisBatchTtl(){
+ if(busy.value||!canWrite.value)return
+ const keys=checked.value.map(index=>result.value?.rows[index]?.key).filter((key):key is string=>typeof key==='string')
+ if(!keys.length)return
+ error.value=''
+ redisBatchTtl.value={keys:[...new Set(keys)],seconds:'3600',policy:'all',version:generation,attempted:false}
+}
+const redisBatchRequest=computed(()=>{
+ const draft=redisBatchTtl.value
+ if(!draft||draft.attempted||!/^(-1|[0-9]+)$/.test(draft.seconds))return undefined
+ try{return normalizeRedisTtlBatch(draft.keys,Number(draft.seconds),draft.policy)}catch{return undefined}
+})
+async function saveRedisBatchTtl(){
+ const draft=redisBatchTtl.value,request=redisBatchRequest.value
+ if(!draft||!request||draft.version!==generation||busy.value||!canWrite.value)return
+ draft.attempted=true
+ const data=await execute({action:'redis.ttlBatch',...request,confirmed:true},false)
+ if(redisBatchTtl.value===draft&&data?.redisTtlBatch)draft.report=data.redisTtlBatch
+}
+async function closeRedisBatchTtl(){
+ if(busy.value)return
+ const attempted=redisBatchTtl.value?.attempted
+ redisBatchTtl.value=undefined
+ if(attempted)await scanRedis('0','first')
 }
 async function openRedis(key?: string, cursor?: string, nextOffset?: number) {
   const target = key || redisKey.value
@@ -1566,7 +1610,7 @@ async function setTtl() {
 async function deleteKeys() {
   const keys = checked.value.map(index => result.value?.rows[index]?.key).filter((key): key is string => typeof key === 'string')
   if (!keys.length || !await confirmWrite('批量删除 Redis Key', `将删除当前页选中的 ${keys.length} 个 Key：\n${keys.slice(0, 15).join('\n')}${keys.length > 15 ? '\n…' : ''}`)) return
-  if (await execute({ action: 'redis.delete', keys, confirmed: true }, false)) await scanRedis()
+  if (await execute({ action: 'redis.delete', keys, confirmed: true }, false)) await scanRedis('0','first')
 }
 async function runRedisCommand() {
   try {
@@ -1623,7 +1667,7 @@ watch(()=>props.node?.id,()=>{
   sql.value=remembered?.sql??(hasEntity.value&&isMysql.value?'SELECT * FROM '+quote(entity.value.database)+'.'+quote(entity.value.entity)+';':'SELECT 1 AS result;')
   parameters.value=remembered?.parameters??'[]';lastQuery=undefined;pipeline.value=remembered?.pipeline??'[\n  { "$limit": 100 }\n]'
   browsePageSize.value=pageSizeFor(preferences.value,props.session.kind);customSize.value=browsePageSize.value;browseVisited.value={1:0};profileDialog.value=false;fileWizard.value=undefined;locatorOpen.value=false;locatorReturn.value=undefined;continuous.value=false;appendError.value=''
-  redisScanCursors.value=['0'];redisScanIndex.value=0
+  redisScanPositions.value=[{cursor:'0'}];redisScanIndex.value=0;redisBatchTtl.value=undefined
   visualFilter.value=newBrowseFilter();sqlWhere.value='';sqlWhereParameters.value='[]';appliedMysql.value=newBrowseFilter();appliedMongo.value={filter:'{}',projection:'{}',sort:'{}'}
   filter.value=remembered?.filter??'{}';projection.value=remembered?.projection??'{}';sort.value=remembered?.sort??'{}';filterMode.value=remembered&&(remembered.filter!=='{}'||remembered.projection!=='{}'||remembered.sort!=='{}')?'text':'builder';filterError.value=''
   totalRows.value=undefined;countLimited.value=false;pageInput.value=1;sqlQuerySummary.value='';sqlQueryParameters.value=[]
@@ -1720,8 +1764,9 @@ onBeforeUnmount(() => { disposed = true; generation++; if (inspectionTimer) clea
       <div v-else class="empty-state"><strong>{{ t('选择表或集合查看结构') }}</strong><span>{{ t('从左侧资源树选择一个对象。') }}</span></div>
     </template>
     <template v-else-if="isRedis && tab === 'data'">
-      <div class="editor-toolbar"><input v-model="redisPattern" :aria-label="t('Redis Key 匹配模式')" placeholder="Key pattern: user:*" @keyup.enter="scanRedis()" /><select v-if="redisNodes.length > 1" v-model="redisNode" :aria-label="t('Cluster 节点')"><option value="">{{ t('默认节点') }}</option><option v-for="nodeName in redisNodes" :key="nodeName" :value="nodeName">{{ nodeName }}</option></select><button class="btn primary" :disabled="busy" @click="scanRedis()">{{ t('扫描 Key') }}</button><button class="btn secondary" :disabled="busy" @click="redisDesigner={}">{{t('新建 Key')}}</button><button class="btn secondary" :disabled="busy||!(result?.rows[selectedRow]?.key||redisDetail&&redisKey)" @click="redisDesigner={key:result?.rows[selectedRow]?.key||redisKey}">{{t('设计 Key')}}</button><button class="btn danger-text" :disabled="busy || !canWrite || !checked.length" @click="deleteKeys">{{ t('删除选中') }} {{ checked.length || '' }}</button><template v-if="!session.redisMode||session.redisMode==='standalone'"><button class="btn secondary small" :disabled="busy" @click="fileWizard='import'">{{t('导入 Key 存档')}}</button><button class="btn secondary small" :disabled="busy" @click="fileWizard='export'">{{t('导出 Key 存档')}}</button></template></div>
-      <div class="redis-split"><div class="redis-key-list"><ResultGrid v-if="result" :columns="result.columns" :rows="result.rows" :redis-row-types="result.redisRowTypes" :active="active!==false" :checked="checked" :selected="selectedRow" selectable @check="checkRow" @check-all="checkAll" @select="selectedRow = $event" @open="openRedis(result.rows[$event].key)" /><div class="result-footer"><span>{{ t('双击 Key 打开 · 当前页') }} {{ result?.rows.length || 0 }} {{ t('个') }}</span><div class="browse-page-buttons"><button type="button" class="browse-icon" :aria-label="t('首批')" :title="t('首批')" :disabled="busy || redisScanIndex === 0" @click="scanRedis('0', 'first')">|‹</button><button type="button" class="browse-icon" :aria-label="t('上一批')" :title="t('上一批')" :disabled="busy || redisScanIndex === 0" @click="scanRedis(redisScanCursors[redisScanIndex - 1], 'previous')">‹</button><span>{{ redisScanIndex + 1 }}</span><button type="button" class="browse-icon" :aria-label="t('下一批 →')" :title="t('下一批 →')" :disabled="busy || !result?.nextCursor" @click="result?.nextCursor && scanRedis(result.nextCursor, 'next')">›</button></div></div></div>
+      <div class="editor-toolbar"><input v-model="redisPattern" :aria-label="t('Redis Key 匹配模式')" placeholder="Key pattern: user:*" :disabled="busy" @keyup.enter="scanRedis()" /><select v-model="redisKeyTypeFilter" :aria-label="t('Key 类型筛选')" :disabled="busy"><option v-for="kind in redisKeyTypes" :key="kind" :value="kind">{{kind==='all'?t('全部 Key 类型'):kind}}</option></select><select v-model="redisExpiryFilter" :aria-label="t('过期状态筛选')" :disabled="busy"><option v-for="state in redisExpiryFilters" :key="state" :value="state">{{t(redisExpiryLabels[state])}}</option></select><select v-if="redisNodes.length > 1" v-model="redisNode" :aria-label="t('Cluster 节点')"><option value="">{{ t('默认节点') }}</option><option v-for="nodeName in redisNodes" :key="nodeName" :value="nodeName">{{ nodeName }}</option></select><button class="btn primary" :disabled="busy" @click="scanRedis()">{{ t('扫描 Key') }}</button><button class="btn secondary" :disabled="busy" @click="redisDesigner={}">{{t('新建 Key')}}</button><button class="btn secondary" :disabled="busy||!(result?.rows[selectedRow]?.key||redisDetail&&redisKey)" @click="redisDesigner={key:result?.rows[selectedRow]?.key||redisKey}">{{t('设计 Key')}}</button><button class="btn danger-text" :disabled="busy || !canWrite || !checked.length" @click="deleteKeys">{{ t('删除选中') }} {{ checked.length || '' }}</button><button class="btn secondary" :disabled="busy||!canWrite||!checked.length" @click="openRedisBatchTtl">{{t('批量 TTL')}} {{checked.length||''}}</button><template v-if="!session.redisMode||session.redisMode==='standalone'"><button class="btn secondary small" :disabled="busy" @click="fileWizard='import'">{{t('导入 Key 存档')}}</button><button class="btn secondary small" :disabled="busy||redisFilteredExport&&!checked.length" :title="redisFilteredExport?t('按类型或过期状态筛选时仅导出明确选中的 Key。'):undefined" @click="fileWizard='export'">{{t('导出 Key 存档')}}</button></template></div>
+      <p class="compact-help">{{t('当前扫描条件')}}: {{appliedRedisScan.pattern}} · {{appliedRedisScan.keyType==='all'?t('全部 Key 类型'):appliedRedisScan.keyType}} · {{t(redisExpiryLabels[appliedRedisScan.expiry])}}<template v-if="appliedRedisScan.node"> · {{appliedRedisScan.node}}</template> · {{t('SCAN 不是快照；空页不代表结束。')}}</p>
+      <div class="redis-split"><div class="redis-key-list"><ResultGrid v-if="result" :columns="result.columns" :rows="result.rows" :redis-row-types="result.redisRowTypes" :active="active!==false" :checked="checked" :selected="selectedRow" selectable @check="checkRow" @check-all="checkAll" @select="selectedRow = $event" @open="openRedis(result.rows[$event].key)" /><div class="result-footer"><span>{{ t('双击 Key 打开 · 当前页') }} {{ result?.rows.length || 0 }} {{ t('个') }}</span><div class="browse-page-buttons"><button type="button" class="browse-icon" :aria-label="t('首批')" :title="t('首批')" :disabled="busy || redisScanIndex === 0" @click="scanRedis('0', 'first')">|‹</button><button type="button" class="browse-icon" :aria-label="t('上一批')" :title="t('上一批')" :disabled="busy || redisScanIndex === 0" @click="previousRedisBatch">‹</button><span>{{ redisScanIndex + 1 }}</span><button type="button" class="browse-icon" :aria-label="t('下一批 →')" :title="t('下一批 →')" :disabled="busy || result?.nextCursor===undefined" @click="nextRedisBatch">›</button></div></div></div>
         <section class="redis-inspector"><div class="editor-toolbar"><input v-model="redisKey" :aria-label="t('Redis Key 名称')" :placeholder="t('输入 Key 或双击左侧列表')" @keyup.enter="openRedis()" /><button class="btn secondary" :disabled="busy || !redisKey" @click="openRedis()">{{ t('读取') }}</button></div><div class="editor-toolbar"><label class="inline-field">{{ t('类型') }}<select v-model="redisType"><option v-for="kind in Object.keys(mutationCommands)" :key="kind" :value="kind">{{ kind }}</option></select></label><label class="inline-field">{{ t('TTL（秒）') }}<input v-model.number="redisTtl" type="number" min="-1" /></label><button class="btn secondary" :disabled="busy || !canWrite || !redisKey" @click="setTtl">{{ t('保存 TTL') }}</button></div><p class="compact-help">{{ t('TTL = -1 永久，其他值须大于 0。列表与集合按页读取。') }}</p>
           <template v-if="redisType === 'string'"><div class="redis-value-editor"><CodeEditor v-model="redisText" language="plaintext" /></div><div class="editor-toolbar"><button class="btn primary" :disabled="busy || !canWrite || !redisKey || !!redisDetail?.truncated" @click="saveRedisString">{{ t('保存 String') }}</button></div></template>
           <template v-else><ResultGrid v-if="redisDetail" :columns="redisDetail.columns" :rows="redisDetail.rows" :redis-row-types="redisDetail.redisRowTypes" /><div v-if="redisDetail?.nextCursor || redisDetail?.nextOffset !== undefined" class="editor-toolbar"><button class="btn secondary" :disabled="busy" @click="openRedis(undefined, redisDetail?.nextCursor, redisDetail?.nextOffset)">{{ t('下一页元素 →') }}</button></div><div class="editor-toolbar"><select v-model="redisMutation" :aria-label="t('Redis 修改命令')"><option v-for="command in mutationCommands[redisType]" :key="command">{{ command }}</option></select><button class="btn primary" :disabled="busy || !canWrite || !redisKey" @click="mutateRedis">{{ t('执行修改') }}</button></div><label class="field mutation-arguments">{{ t('参数（不含命令与 Key）') }}<textarea v-model="redisArguments" rows="3" spellcheck="false" /></label><p class="compact-help">HSET: ["field", "value"] · LPUSH / SADD: ["value"]<br />ZADD: ["1", "member"] · XADD: ["*", "field", "value"]</p></template>
@@ -1778,8 +1823,12 @@ onBeforeUnmount(() => { disposed = true; generation++; if (inspectionTimer) clea
     </template>
 
     <RecordLocator v-if="locatorOpen&&active!==false" :kind="session.kind" :database="entity.database" :entity="entity.entity" :keys="locatorKeys" :structure="structure" @locate="locateRecord" @close="locatorOpen=false"/>
+    <Teleport to="body"><div v-if="redisBatchTtl&&active!==false" class="modal-backdrop"><section class="dialog" role="dialog" aria-modal="true" :aria-label="t('批量 TTL')" style="width:min(820px,94vw)"><header class="dialog-header"><div><span class="eyebrow">{{session.name}} / {{entity.database}}</span><h2>{{t('批量 TTL')}} · {{redisBatchTtl.keys.length}}</h2></div><button class="icon-button" :disabled="busy" :aria-label="t('关闭')" @click="closeRedisBatchTtl">×</button></header>
+      <div class="dialog-body" style="max-height:70vh;overflow:auto"><p class="compact-help">{{t('批量 TTL 按 Key 独立执行；失败后请核对，不是跨 Key 事务。')}}</p><template v-if="!redisBatchTtl.report"><label class="field">{{t('TTL（秒）')}}<input v-model="redisBatchTtl.seconds" :aria-label="t('批量 TTL 秒数')" :disabled="busy||redisBatchTtl.attempted" inputmode="numeric"/></label><p class="compact-help">{{t('TTL必须大于0或为-1（永久）')}}</p><label class="field">{{t('TTL 应用范围')}}<select v-model="redisBatchTtl.policy" :aria-label="t('TTL 应用范围')" :disabled="busy||redisBatchTtl.attempted"><option v-for="policy in redisTtlPolicies" :key="policy" :value="policy">{{t(redisPolicyLabels[policy])}}</option></select></label><pre style="white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;max-height:180px;overflow:auto">{{JSON.stringify(redisBatchTtl.keys,null,2)}}</pre></template>
+      <template v-else><p>{{t('TTL 已更新')}}: {{redisBatchTtl.report.changed}} · {{t('未变化')}}: {{redisBatchTtl.report.unchanged}} · {{t('Key 不存在')}}: {{redisBatchTtl.report.missing}} · {{t('结果不确定')}}: {{redisBatchTtl.report.uncertain}} · {{t('未执行')}}: {{redisBatchTtl.report.notRun}}</p><p v-if="redisBatchTtl.report.uncertain||redisBatchTtl.report.notRun" class="inline-message error">{{t('REDIS_KEY_MANAGEMENT: 批量 TTL 未全部完成，请刷新核对')}}</p><div style="height:240px;overflow:auto"><ResultGrid :columns="['key','outcome']" :rows="redisBatchTtl.report.rows.map(row=>({key:row.key,outcome:t(redisOutcomeLabels[row.outcome])}))"/></div></template><p v-if="error" class="inline-message error" role="alert">{{localize(error)}}</p></div>
+      <footer class="dialog-footer"><button class="btn secondary" :disabled="busy" @click="closeRedisBatchTtl">{{t(redisBatchTtl.attempted?'关闭':'取消')}}</button><button v-if="!redisBatchTtl.attempted" class="btn primary" :disabled="busy||!redisBatchRequest||!canWrite" @click="saveRedisBatchTtl">{{t('审阅并保存')}}</button></footer></section></div></Teleport>
     <RedisKeyDesignerDialog v-if="redisDesigner&&active!==false" :session="session" :initial-key="redisDesigner.key" @close="redisDesigner=undefined" @session="emit('updateSession',$event)" @created="async key=>{redisDesigner=undefined;await scanRedis();await openRedis(key)}"/>
-    <DataFileWizard v-if="fileWizard&&active!==false" :session="session" :database="entity.database" :entity="isRedis?'keyspace':entity.entity" :direction="fileWizard" :fields="isRedis?undefined:result?.columns" :filter="isMysql?appliedMysql:undefined" :mongo-filter="isMongo?appliedMongo.filter:undefined" :redis-pattern="isRedis?appliedRedisScan.pattern:undefined" :redis-keys="isRedis?checked.map(i=>result?.rows[i]?.key).filter((key):key is string=>typeof key==='string'):undefined" @close="fileWizard=undefined" @session="emit('updateSession',$event)" @completed="fileWizard==='import'&&(isRedis?scanRedis():loadData(0))"/>
+    <DataFileWizard v-if="fileWizard&&active!==false" :session="session" :database="entity.database" :entity="isRedis?'keyspace':entity.entity" :direction="fileWizard" :fields="isRedis?undefined:result?.columns" :filter="isMysql?appliedMysql:undefined" :mongo-filter="isMongo?appliedMongo.filter:undefined" :redis-pattern="isRedis?appliedRedisScan.pattern:undefined" :redis-selected-only="isRedis&&redisFilteredExport" :redis-keys="isRedis?checked.map(i=>result?.rows[i]?.key).filter((key):key is string=>typeof key==='string'):undefined" @close="fileWizard=undefined" @session="emit('updateSession',$event)" @completed="fileWizard==='import'&&(isRedis?scanRedis():loadData(0))"/>
     <BrowseProfilesDialog v-if="profileDialog&&active!==false" :session-id="session.id" :database="entity.database" :entity="entity.entity" :draft="currentProfile()" @apply="applyBrowseProfile" @close="profileDialog=false"/>
     <ForeignKeyPicker v-if="fkPicker&&active!==false" :references="fkPicker.references" :field="fkPicker.field" :run="runForeignLookup" :busy="busy" :can-select-reference="fkSelectable" @choose="chooseForeignKey" @close="fkPicker=undefined"/>
     <DataProfileDialog v-if="dataProfile&&active!==false" :result="dataProfile.result" :mongo="isMongo" :types="columnDetails" :initial-field="dataProfile.field" :offset="dataProfile.offset" :server-run="inlineSqlInsert||isMongo?runServerProfile:undefined" :busy="busy" @close="dataProfile=undefined"/>

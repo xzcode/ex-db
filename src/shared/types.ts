@@ -131,6 +131,9 @@ export interface OperationResult extends DataPreview {
   sqliteTypes?: string[][]
   nullCells?: number[][]
   redisRowTypes?: string[]
+  /** Exact node used for the current SCAN batch. */
+  redisScanNode?:string
+  redisTtlBatch?:import('./redis-key-management').RedisTtlBatchResult
   redisType?: string
   ttl?: number
   length?: number
@@ -238,12 +241,13 @@ export type RedisOperation =
   | ({action:'redis.createKey';definition:import('./redis-design').RedisCreateDraft} & Confirmed)
   | ({action:'redis.editMember';edit:import('./redis-design').RedisMemberEdit} & Confirmed)
   | ({action:'redis.designKey';key:string;next:string;type:RedisValueType;ttl?:number} & Confirmed)
-  | { action: 'redis.scan'; cursor?: string; pattern?: string; node?: string }
+  | { action: 'redis.scan'; cursor?: string; offset?:number; pattern?: string; node?: string; keyType?:import('./redis-key-management').RedisKeyTypeFilter; expiry?:import('./redis-key-management').RedisExpiryFilter }
   | { action: 'redis.get'; key: string; cursor?: string; offset?: number }
   | { action: 'redis.inspect'; key: string }
   | ({ action: 'redis.set'; key: string; value: string; ttl?: number; expected?: string } & Confirmed)
   | ({ action: 'redis.mutate'; key: string; type: RedisValueType; command: string; args: string[] } & Confirmed)
   | ({ action: 'redis.ttl'; key: string; ttl: number } & Confirmed)
+  | ({action:'redis.ttlBatch';keys:string[];ttl:number;policy:import('./redis-key-management').RedisTtlPolicy} & Confirmed)
   | ({ action: 'redis.delete'; keys: string[] } & Confirmed)
   | ({ action: 'redis.command'; args: string[] } & Confirmed)
   | { action: 'redis.nodes' }

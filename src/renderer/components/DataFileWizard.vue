@@ -6,11 +6,11 @@ import type {SessionInfo,ExplorerNode,OperationResult} from '../../shared/types'
 import {fileTransferSupported,dataFileEncodings,type DataFileEncoding,type FileTransferPreset,type DataFileFormat,type DataFilePolicy,type FieldMapping,type FieldConversion,type FilePreview,type FileTransferJob,type FileTransferRequest} from '../../shared/file-transfer'
 import type {BrowseFilter} from '../../shared/browse-filter'
 import ResultGrid from './ResultGrid.vue'
-const props=defineProps<{session:SessionInfo;database:string;entity:string;direction:'import'|'export';fields?:string[];filter?:BrowseFilter;mongoFilter?:string;redisPattern?:string;redisKeys?:string[]}>()
+const props=defineProps<{session:SessionInfo;database:string;entity:string;direction:'import'|'export';fields?:string[];filter?:BrowseFilter;mongoFilter?:string;redisPattern?:string;redisKeys?:string[];redisSelectedOnly?:boolean}>()
 const emit=defineEmits<{close:[];session:[SessionInfo];completed:[]}>()
 const mongo=computed(()=>props.session.kind==='mongodb')
 const redis=computed(()=>props.session.kind==='redis')
-const redisScope=ref<'pattern'|'selected'>(props.redisKeys?.length?'selected':'pattern')
+const redisScope=ref<'pattern'|'selected'>(props.redisSelectedOnly||props.redisKeys?.length?'selected':'pattern')
 const redisMatch=ref(props.redisPattern||'*')
 const format=ref<DataFileFormat>('jsonl'),encoding=ref<DataFileEncoding>('utf-8'),delimiter=ref(','),preview=ref<FilePreview>(),mapping=ref<FieldMapping[]>([]),policy=ref<DataFilePolicy>('append')
 const preserve=ref(true),skipInvalid=ref(false),filterEnabled=ref(false),allFields=ref(true),exportFields=ref<string[]>([]),fieldText=ref('')
@@ -25,7 +25,7 @@ const autoFields=computed(()=>redis.value||mongo.value&&format.value==='jsonl'&&
 const selectedFields=computed(()=>mongo.value?fieldText.value.split(/\r?\n/).map(v=>v.trim()).filter(Boolean):exportFields.value)
 const effectiveMapping=computed(()=>mapping.value.filter(m=>m.target.trim()))
 const textFormat=computed(()=>!['xlsx','parquet'].includes(format.value))
-const canStart=computed(()=>!busy.value&&!running.value&&fileTransferSupported(props.session.kind)&&(props.direction==='import'?!!preview.value&&!preview.value.previewError&&writable.value&&(autoFields.value||effectiveMapping.value.length>0&&new Set(effectiveMapping.value.map(m=>m.target)).size===effectiveMapping.value.length):redis.value?(redisScope.value==='selected'?!!props.redisKeys?.length:!!redisMatch.value.trim()):format.value==='jsonl'&&allFields.value||selectedFields.value.length>0))
+const canStart=computed(()=>!busy.value&&!running.value&&fileTransferSupported(props.session.kind)&&(props.direction==='import'?!!preview.value&&!preview.value.previewError&&writable.value&&(autoFields.value||effectiveMapping.value.length>0&&new Set(effectiveMapping.value.map(m=>m.target)).size===effectiveMapping.value.length):redis.value?(redisScope.value==='selected'?!!props.redisKeys?.length:!props.redisSelectedOnly&&!!redisMatch.value.trim()):format.value==='jsonl'&&allFields.value||selectedFields.value.length>0))
 const sampleRows=computed(()=>preview.value?.sample.map(row=>Object.fromEntries(Object.entries(row).map(([key,v])=>[key,v===null?null:typeof v==='string'?v:JSON.stringify(v)])))||[])
 const canFilter=computed(()=>!!props.filter||!!props.mongoFilter&&props.mongoFilter!=='{}')
 async function act(fn:()=>Promise<void>){if(busy.value||running.value)return;busy.value=true;error.value='';try{await fn()}catch(e){error.value=displayOperationError(e)}finally{busy.value=false}}
@@ -78,6 +78,7 @@ function request():FileTransferRequest{
  const base={direction:props.direction,database:props.database,entity:props.entity,format:format.value,delimiter:delimiter.value,encoding:props.direction==='import'?encoding.value:'utf-8' as const}
  if(redis.value){
   if(props.direction==='import')return {...base,token:preview.value!.token,policy:policy.value}
+  if(props.redisSelectedOnly&&redisScope.value!=='selected')throw Error('REDIS_KEY_MANAGEMENT: 参数无效')
   return {...base,...(redisScope.value==='selected'?{redisKeys:[...(props.redisKeys||[])]}:{redisPattern:redisMatch.value})}
  }
  if(props.direction==='import')return {...base,token:preview.value!.token,...(preview.value?.worksheet?{worksheet:preview.value.worksheet}:{}),policy:policy.value,preserveDocuments:autoFields.value,mapping:autoFields.value?undefined:effectiveMapping.value,skipInvalid:skipInvalid.value}
@@ -121,8 +122,9 @@ onBeforeUnmount(()=>{disposed=true;if(timer)clearInterval(timer);if(running.valu
     <div v-if="!autoFields" class="file-mapping"><table><thead><tr><th>{{t('源字段')}}</th><th>{{t('目标字段')}}</th><th>{{t('类型转换')}}</th></tr></thead><tbody><tr v-for="item in mapping" :key="item.source"><td>{{item.source}}</td><td><input v-if="mongo" v-model="item.target"/><select v-else v-model="item.target"><option value="">{{t('不导入')}}</option><option v-for="f in targetFields" :key="f" :value="f">{{f}}</option></select></td><td><select v-model="item.conversion"><option v-for="c in conversions" :key="c" :value="c">{{c}}</option></select></td></tr></tbody></table></div>
    </template>
    <template v-else-if="direction==='export'&&redis">
-    <div class="file-wizard-options"><label><input v-model="redisScope" type="radio" value="pattern"/>{{t('导出匹配的 Key')}}</label><label><input v-model="redisScope" type="radio" value="selected" :disabled="!redisKeys?.length"/>{{t('导出选中 Key')}} · {{redisKeys?.length||0}}</label></div>
+    <div class="file-wizard-options"><label><input v-model="redisScope" type="radio" value="pattern" :disabled="redisSelectedOnly"/>{{t('导出匹配的 Key')}}</label><label><input v-model="redisScope" type="radio" value="selected" :disabled="!redisKeys?.length"/>{{t('导出选中 Key')}} · {{redisKeys?.length||0}}</label></div>
     <label v-if="redisScope==='pattern'" class="field">{{t('Redis Key 匹配模式')}}<input v-model="redisMatch" maxlength="1024" :aria-label="t('Redis Key 匹配模式')" spellcheck="false"/></label>
+    <p v-if="redisSelectedOnly" class="compact-help">{{t('按类型或过期状态筛选时仅导出明确选中的 Key。')}}</p>
     <p class="compact-help">{{t('SCAN 不是数据库快照；扫描期间发生的修改可能影响存档内容。')}}</p>
    </template>
    <template v-else-if="direction==='export'">

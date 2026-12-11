@@ -1,3 +1,4 @@
+import {redisKeyFilters,matchesRedisKey,normalizeRedisTtlBatch,summarizeRedisTtlBatch,type RedisTtlBatchResult} from '../../shared/redis-key-management'
 import {redisKeyDefinition,redisRenameDefinition,redisMemberDefinition} from '../../shared/redis-design'
 import {redisStringChange, type RedisBinaryPage} from '../../shared/redis-binary'
 import {randomBytes} from 'node:crypto'
@@ -153,30 +154,44 @@ export class RedisOperations {
       case 'redis.nodes': return result(this.nodes().map(x => ({ id: `${x.options.host}:${x.options.port}`, host: x.options.host || '', port: String(x.options.port), role: 'master', status: x.status })))
       case 'redis.scan': {
         const client = this.node(op.node)
+        const current=cursor(op.cursor),start=number(op.offset??0,'SCAN 偏移',0,1000000)
         const pattern = op.pattern === undefined ? '*' : string(op.pattern, 'Key匹配', 1024)
-        const [nextBuffer, encodedKeys] = await client.scanBuffer(cursor(op.cursor), 'MATCH', pattern, 'COUNT', PAGE)
+        const filters=redisKeyFilters(op.keyType,op.expiry)
+        const [nextBuffer, encodedKeys] = await client.scanBuffer(current, 'MATCH', pattern, 'COUNT', PAGE)
         const next = nextBuffer.toString('ascii')
         const keys: string[] = []
         let skippedKeys = 0
         for (const bytes of encodedKeys) {
           try {
             const decoded = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
-            key(decoded)
-            keys.push(decoded)
+            key(decoded);keys.push(decoded)
           } catch { skippedKeys++ }
         }
         const unique = [...new Set(keys)]
-        // SCAN COUNT is a hint. A large compact result is shown in a bounded page.
-        const visible = unique.slice(0, 500)
+        // COUNT is a hint. Replay the same native batch with a consumed-key
+        // offset; filtering counts examined keys, not visible result rows.
+        // Like native SCAN, this is a live traversal, never a snapshot.
         const rows: Record<string, string>[] = []
-        for (let i = 0; i < visible.length; i += 20) {
-          const chunk = await Promise.all(visible.slice(i, i + 20).map(async item => {
-            const [type, ttl] = await Promise.all([client.type(item), client.ttl(item)])
-            return { key: item, type, ttl: String(ttl) }
+        let consumed=Math.min(start,unique.length)
+        const end=Math.min(unique.length,consumed+500)
+        while(consumed<end&&rows.length<PAGE){
+          if(ctx.signal?.aborted)throw Error('CANCELLED: 操作已取消')
+          const chunk=unique.slice(consumed,Math.min(end,consumed+20))
+          const metadata=await Promise.all(chunk.map(async item=>{
+            const [type,ttl]=await Promise.all([client.type(item),client.ttl(item)])
+            return {key:item,type,ttl}
           }))
-          rows.push(...chunk)
+          for(const item of metadata){
+            consumed++
+            if(matchesRedisKey(item.type,item.ttl,filters))rows.push({...item,ttl:String(item.ttl)})
+            if(rows.length>=PAGE)break
+          }
         }
-        return result(rows, { redisRowTypes: rows.map(row => redisTypeName(row.type)), nextCursor: next === '0' ? undefined : next, truncated: unique.length > 500, message: `${unique.length > 500 ? 'SCAN 单次返回超过500项，已截断；请缩小匹配条件后重查' : `节点 ${client.options.host}:${client.options.port}；SCAN 可能重复或暂时返回空页`}${skippedKeys ? `；跳过 ${skippedKeys} 个非UTF-8、含NUL或超长Key，防止错误解码后操作另一Key` : ''}` })
+        const hasRemainder=consumed<unique.length
+        return result(rows,{redisRowTypes:rows.map(row=>redisTypeName(row.type)),redisScanNode:`${client.options.host}:${client.options.port}`,
+          nextCursor:hasRemainder?current:next==='0'?undefined:next,
+          nextOffset:hasRemainder?consumed:undefined,
+          message:`节点 ${client.options.host}:${client.options.port}；SCAN 可能重复或暂时返回空页${skippedKeys?`；跳过 ${skippedKeys} 个非UTF-8、含NUL或超长Key，防止错误解码后操作另一Key`:''}`})
       }
       case 'redis.inspect': {
         const name = key(op.key)
@@ -337,6 +352,25 @@ return 0`
         if (ttl === 0) throw new Error('删除Key请使用删除操作；TTL必须大于0或为-1')
         const changed = ttl === -1 ? await this.client.persist(name) : await this.client.expire(name, ttl)
         return result([], { affectedRows: changed, message: changed ? 'TTL已更新' : 'Key不存在或TTL未变化' })
+      }
+      case 'redis.ttlBatch': {
+        writable(ctx)
+        const {keys,ttl,policy}=normalizeRedisTtlBatch(op.keys,op.ttl,op.policy)
+        const rows:RedisTtlBatchResult['rows']=[]
+        // One fixed, internal script per explicit key; works across cluster
+        // slots and classifies missing/persistent/expiring atomically per key.
+        const script=`local old=redis.call('PTTL',KEYS[1]);if old==-2 then return 2 end;if ARGV[2]=='persistent' and old~=-1 or ARGV[2]=='expiring' and old<0 then return 0 end;if ARGV[1]=='-1' then return redis.call('PERSIST',KEYS[1]) end;return redis.call('EXPIRE',KEYS[1],tonumber(ARGV[1]))`
+        let stopped=false
+        for(const item of keys){
+          if(stopped||ctx.signal?.aborted){rows.push({key:item,outcome:'not-run'});stopped=true;continue}
+          try{
+            const reply=await this.client.eval(script,1,item,String(ttl),policy)
+            if(reply!==0&&reply!==1&&reply!==2)throw Error('unexpected reply')
+            rows.push({key:item,outcome:reply===1?'changed':reply===2?'missing':'unchanged'})
+          }catch{rows.push({key:item,outcome:'uncertain'});stopped=true}
+        }
+        const batch=summarizeRedisTtlBatch(rows)
+        return result([],{redisTtlBatch:batch,affectedRows:batch.changed,message:batch.uncertain||batch.notRun?'REDIS_KEY_MANAGEMENT: 批量 TTL 未全部完成，请刷新核对':'批量 TTL 操作已完成'})
       }
       case 'redis.delete': {
         writable(ctx)
