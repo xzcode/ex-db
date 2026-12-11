@@ -101,6 +101,10 @@
   index prefixes/types/comments/visibility and rename, cross-schema FK
   metadata and mapping, InnoDB options, HASH/KEY creation and partition
   metadata, and DDL copy/export. See [B3 designer](B3_TABLE_DESIGNER.md).
+- B4 query workspace adds native estimated plans, SQL function hints and
+  shortcuts, selection formatting, result names/rename, bounded immutable
+  pins, loaded-result profiling, and opt-in read-batch error continuation.
+  See [B4 query editor](B4_QUERY_EDITOR.md).
 - See [grid editing reference and scope](GRID_EDITING.md).
   SQLite and ClickHouse insertion interfaces are unchanged.
 - The macOS native output must pass CI and visual inspection before

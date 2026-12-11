@@ -254,6 +254,7 @@ async function installBridge(page: Page) {
         }
         if (op.action === 'mysql.structure' && (window as any).__dbexTemporalFixture) return { ...grid([{name:'id',type:'bigint',key:'PRI'},{name:'name',type:'varchar(255)',key:''},{name:'stamp',type:'DATETIME(6)',key:''}]),primaryKeys:['id']}
         if (op.action === 'mysql.browse' && !op.countOnly && (window as any).__dbexTemporalFixture) {const values=[{id:'1',name:'Ada',stamp:'2024-02-29 12:34:56.123456'}];return {...grid(values),rawRows:values,columnTypes:['BIGINT','VARCHAR','DATETIME'],nullCells:[[]]}}
+        if(op.action==='mysql.query'&&op.sql?.startsWith('EXPLAIN FORMAT=JSON ')){const native=JSON.stringify({query_block:{select_id:1,table:{table_name:'users',access_type:'ALL',rows_examined_per_scan:500,possible_keys:['ix_name'],attached_condition:'name = ?'}}});return {columns:['EXPLAIN'],rows:[{EXPLAIN:native}],rawRows:[{EXPLAIN:native}],queryReadOnly:true,durationMs:3}}
         if(op.action==='mysql.query'&&op.sql?.includes('history_failure'))throw new Error('SQL_POLICY: fixture failure')
         if(op.action==='mysql.query'&&op.sql?.includes('blob_preview'))return {columns:['payload'],rows:[{payload:'base64:AP8B'}],columnTypes:['BLOB'],binaryCells:[{payload:'AP8B'}],queryReadOnly:true,durationMs:3}
         if (op.action === 'mysql.structure') return { ...grid([{ name: 'id', type: 'int', key: 'PRI' }, { name: 'name', type: 'varchar', key: '' }]), primaryKeys: ['id'] }
@@ -295,7 +296,7 @@ async function installBridge(page: Page) {
         await new Promise(resolve=>setTimeout(resolve,350))
         return {script:true,total:3,items:[{sql:'INSERT INTO users VALUES (1)',write:true,result:{columns:[],rows:[],affectedRows:1,message:'操作已完成'}},{sql:'SELECT * FROM users',write:false,result:{...grid([{id:'1',name:'Ada'}]),queryReadOnly:true}}],failedAt:3,error:'DATABASE_ERROR: fixture duplicate',writeFailure:true}
       },
-      async executeReadBatch(id:string,request:any){calls.push({action:'executeReadBatch',id,request});return {total:2,items:[{sql:'SELECT 1',result:grid([{n:'1'}])},{sql:'SELECT 2',result:grid([{n:'2'}])}]}},
+      async executeReadBatch(id:string,request:any){calls.push({action:'executeReadBatch',id,request});if(request.continueOnError)return {total:3,items:[{statement:1,sql:'-- NAME: First\\nSELECT 1',result:grid([{n:'1'}])},{statement:3,sql:'/*NAME: Third*/ SELECT 3',result:grid([{n:'3'}])}],errors:[{statement:2,sql:'SELECT * FROM absent',error:'DATABASE_ERROR: 数据库操作失败（ER_NO_SUCH_TABLE）。'}]};return {total:2,items:[{sql:'SELECT 1',result:grid([{n:'1'}])},{sql:'SELECT 2',result:grid([{n:'2'}])}]}},
       async listFilePresets(id:string,database:string,entity:string,direction:string){return JSON.parse(localStorage.getItem('mock.file-presets')||'[]').filter((p:any)=>p.connectionId===id&&p.database===database&&p.entity===entity&&p.direction===direction)},
       async saveFilePreset(id:string,database:string,entity:string,direction:string,draft:any,presetId?:string){const all=JSON.parse(localStorage.getItem('mock.file-presets')||'[]');const item={...draft,id:presetId||crypto.randomUUID(),connectionId:id,database,entity,direction,kind:sessions[id].kind,updatedAt:new Date().toISOString()};localStorage.setItem('mock.file-presets',JSON.stringify([item,...all.filter((x:any)=>x.id!==item.id)]));return item},
       async removeFilePreset(id:string,database:string,entity:string,direction:string,presetId:string){const all=JSON.parse(localStorage.getItem('mock.file-presets')||'[]');localStorage.setItem('mock.file-presets',JSON.stringify(all.filter((p:any)=>p.id!==presetId||p.connectionId!==id||p.database!==database||p.entity!==entity||p.direction!==direction)))},
@@ -4176,4 +4177,73 @@ test('B3 existing table index rename, native visibility and FK metadata do not e
  await expect(d).toHaveCount(0)
  const op=await page.evaluate(()=> (window as any).__dbexCalls.find((c:any)=>c.action==='mysql.alterTable'))
  expect(op.changes).toMatchObject([{kind:'rename-index',name:'ix_name',next:'ix_renamed'},{kind:'add-foreign',foreign:{name:'fk_ref',parentDatabase:'other',parent:'users',columns:['name'],parentColumns:['name'],onDelete:'SET NULL'}}])
+})
+
+test('B4 SQL explain preserves the current result and displays native optimizer estimates',async({page})=>{
+ await connect(page,'MySQL Local')
+ await page.locator('.resource-node[data-object-kind="database"]').first().click()
+ await page.locator('[data-object-kind="query-folder"]').click()
+ await page.locator('.object-list-panel:visible').getByRole('button',{name:/新建查询/}).click()
+ const editor=page.locator('.saved-query-editor:visible'),input='.saved-query-editor:visible .query-editor .monaco-editor',panel=editor.locator('.query-result-panel')
+ await replaceEditor(page,input,'/*NAME: Users*/ SELECT * FROM users')
+ await editor.getByRole('button',{name:'运行选中 / 全部',exact:true}).click()
+ await expect(panel.locator('.data-table tbody')).toContainText('Ada')
+ await expect(panel.locator('.query-result-tabs').getByRole('button',{name:'Users',exact:true})).toBeVisible()
+ await panel.getByRole('button',{name:'固定结果',exact:true}).click()
+ await expect(panel.locator('.result-tab').first()).toContainText('Users')
+ await panel.locator('.result-tab button').first().dblclick()
+ const rename=page.getByRole('dialog',{name:'结果标签名称',exact:true})
+ await rename.getByLabel('结果标签名称',{exact:true}).fill('Baseline')
+ await rename.getByRole('button',{name:'确认',exact:true}).click()
+ await expect(panel.locator('.result-tab').first()).toContainText('Baseline')
+ await replaceEditor(page,input,'SELECT * FROM users WHERE name = ?')
+ await editor.getByLabel('SQL 参数 JSON 数组',{exact:true}).fill('["Ada"]')
+ await editor.getByRole('button',{name:'执行计划',exact:true}).click()
+ const plan=page.getByRole('dialog',{name:'执行计划',exact:true})
+ await expect(plan.locator('.plan-body')).toContainText('users')
+ await expect(plan.locator('.plan-body')).toContainText('rows_examined_per_scan')
+ await expect(plan.locator('.plan-body')).toContainText('500')
+ await plan.getByRole('button',{name:'原始执行计划',exact:true}).click()
+ await expect(plan.locator('.plan-native')).toContainText('attached_condition')
+ await plan.getByRole('button',{name:'复制',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='copyText').at(-1)?.value)).toContain('query_block')
+ const op=await page.evaluate(()=> (window as any).__dbexCalls.find((c:any)=>c.action==='mysql.query'&&c.sql.startsWith('EXPLAIN FORMAT=JSON')))
+ expect(op.parameters).toEqual(['Ada'])
+ expect(op.confirmed).toBeUndefined()
+ await plan.locator('.dialog-footer').getByRole('button',{name:'关闭',exact:true}).click()
+ await expect(panel.locator('.data-table tbody')).toContainText('Ada')
+ await panel.getByRole('button',{name:'数据分析',exact:true}).click()
+ const profile=page.getByRole('dialog',{name:'数据分析',exact:true})
+ await profile.getByLabel('分析字段',{exact:true}).selectOption('name')
+ await expect(profile.locator('.profile-frequency')).toContainText('Ada')
+ await profile.locator('.dialog-footer').getByRole('button',{name:'关闭',exact:true}).click()
+ await expect(panel.getByRole('button',{name:'编辑',exact:true})).toBeDisabled()
+})
+test('B4 SQL current statement shortcut, parameter hints and read-batch continuation preserve result ordinals',async({page})=>{
+ await connect(page,'MySQL Local')
+ await page.locator('.resource-node[data-object-kind="database"]').first().click()
+ await page.locator('[data-object-kind="query-folder"]').click()
+ await page.locator('.object-list-panel:visible').getByRole('button',{name:/新建查询/}).click()
+ const editor=page.locator('.saved-query-editor:visible'),input='.saved-query-editor:visible .query-editor .monaco-editor'
+ await replaceEditor(page,input,'SELECT ROUND(ABS(1), 2)')
+ await page.keyboard.press('ArrowLeft')
+ await page.keyboard.press('ArrowLeft')
+ await page.keyboard.press('Control+Shift+Space')
+ await expect(page.locator('.parameter-hints-widget.visible')).toContainText('ROUND')
+ await page.keyboard.press('Escape')
+ await replaceEditor(page,input,'SELECT 1; SELECT 3')
+ await page.keyboard.press('Control+Shift+R')
+ await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mysql.query').at(-1)?.sql)).toBe('SELECT 3')
+ await replaceEditor(page,input,'/*NAME: First*/ SELECT 1; SELECT * FROM absent; /*NAME: Third*/ SELECT 3')
+ await editor.getByRole('checkbox',{name:'只读批次出错后继续',exact:true}).check()
+ await editor.getByRole('button',{name:'批量查询（只读）',exact:true}).click()
+ await expect(editor.locator('.batch-results-strip')).toContainText('First')
+ await expect(editor.locator('.batch-results-strip')).toContainText('Third')
+ await expect(editor.locator('.batch-results-strip')).toContainText('1 条语句失败')
+ await editor.getByRole('button',{name:'Third',exact:true}).first().click()
+ await expect(editor.locator('.query-result-panel .data-table tbody')).toContainText('3')
+ await editor.locator('.read-batch-errors summary').click()
+ await expect(editor.locator('.read-batch-errors')).toContainText('SELECT * FROM absent')
+ const call=await page.evaluate(()=> (window as any).__dbexCalls.find((c:any)=>c.action==='executeReadBatch'))
+ expect(call.request.continueOnError).toBe(true)
 })

@@ -13,7 +13,7 @@ import type { SqliteProcessFactory } from '../operations/sqlite-client'
 import { databaseError, resourceName, type OperationContext } from '../operations/common'
 import { databaseAdapter, isKnownDatabaseAction, adapterAllowsAction } from './adapters'
 import type { AdapterSession } from './adapters/types'
-import {planReadBatch,planScriptBatch,sessionSensitiveSql} from '../operations/query-batch'
+import {planReadBatch,recoverableReadBatchError,planScriptBatch,sessionSensitiveSql} from '../operations/query-batch'
 import type {QueryBatchResult} from '../../shared/query-batch'
 
 interface LiveSession {
@@ -189,6 +189,7 @@ export class SessionManager {
     const session=this.session(id)
     if(session.info.transaction||session.controller)throw new Error('SESSION_BUSY: 请先提交或回滚当前事务')
     const operations=planReadBatch(session.info.kind,request),batch:QueryBatchResult={items:[],total:operations.length}
+    const continued=(request as {continueOnError?:boolean}).continueOnError===true
     let bytes=0
     for(const [index,operation] of operations.entries()){
       try{
@@ -196,11 +197,19 @@ export class SessionManager {
         // of a write transaction. Preserve successfully completed results.
         if(this.session(id).info.transaction)throw new Error('SESSION_BUSY: 请先提交或回滚当前事务')
         const result=await this.executeQuery(id,operation)
-        const entry={sql:'sql'in operation?operation.sql:'',result}
+        const entry={sql:'sql'in operation?operation.sql:'',result,...(continued?{statement:index+1}:{})}
         const size=Buffer.byteLength(JSON.stringify(entry))
         if(bytes+size>32*1024*1024)throw new Error('LIMIT_EXCEEDED: 批量结果预览超过32 MiB，请分批运行查询或使用流式导出')
         bytes+=size;batch.items.push(entry)
-      }catch(e){batch.failedAt=index+1;batch.error=this.redact(databaseError(e).message);break}
+      }catch(e){
+        const error=this.redact(databaseError(e).message)
+        if(continued&&recoverableReadBatchError(error)&&this.sessions.has(id)&&!session.info.transaction){
+          const failure={statement:index+1,sql:'sql'in operation?operation.sql:'',error}
+          const size=Buffer.byteLength(JSON.stringify(failure))
+          if(bytes+size<=32*1024*1024){bytes+=size;(batch.errors??=[]).push(failure);continue}
+        }
+        batch.failedAt=index+1;batch.error=error;break
+      }
     }
     return batch
   }
