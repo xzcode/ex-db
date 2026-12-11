@@ -8,6 +8,7 @@ import { MongoOperations } from '../src/main/operations/mongodb'
 import {prepareGridEdits} from '../src/shared/grid-edit'
 import {newBrowseFilter} from '../src/shared/browse-filter'
 import {compileMongoScript} from '../src/shared/mongo-query-script'
+import {verifyNativeQueryPlan} from './native-query-plan-fixture'
 
 const enabled = process.env.DB_EX_INTEGRATION === '1'
 const read = { writable: false, confirmed: false }
@@ -46,6 +47,7 @@ test('MySQL real database: pagination, prepared CRUD, conflicts, transactions an
     await assert.rejects(operations.execute({action:'mysql.insert',...autoTarget,values:{computed:1}},write),/生成列/)
 
     await operations.execute({ action: 'mysql.insert', ...target, values: { id: '9007199254740993', name: 'original', amount: '123456789012345.12345' } }, write)
+    await verifyNativeQueryPlan('mysql',(sql,parameters)=>operations.execute({action:'mysql.query',database,sql,parameters},read),'records','9007199254740993')
     const result = await operations.execute({ action: 'mysql.query', database, sql: 'SELECT * FROM records' }, read)
     assert.equal(result.rawRows?.[0].id, '9007199254740993')
     assert.equal(result.rawRows?.[0].amount, '123456789012345.12345')

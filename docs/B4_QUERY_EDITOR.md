@@ -57,7 +57,11 @@ Playwright scenarios are the targeted B4 checks. The initial two new UI
 cases required test-input corrections for the existing single-line Monaco
 helper and automatic bracket behavior; final targeted rerun passed.
 The initial locale coverage and read-policy assertion failures were
-corrected and the 40-case suite passed. The attempted additional real MySQL
-fixture change was blocked by a tool safety check and is not in this
-candidate. MySQL/MariaDB native plan verification is still required;
-fresh comprehensive CI and package checks remain release gates.
+corrected and the 40-case suite passed. 
+On 2026-12-11, disposable loopback-only Docker fixtures on MySQL 8.4.13
+and MariaDB 11.4.13 passed the actual SessionManager query path: parameter
+binding, native JSON, PRIMARY index recognition, exact BIGINT values,
+and unchanged data. The B4 focused test file also passed all five cases.
+The shared native plan assertions are now wired into the existing MySQL
+integration and MariaDB fixture entry points. The updated full CI and
+package checks, including MariaDB 10.11, remain release gates.
