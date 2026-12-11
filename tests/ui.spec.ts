@@ -309,6 +309,11 @@ async function installBridge(page: Page) {
         }
         if (op.action === 'mongo.indexes') return grid([{ name: '_id_', key: '{"_id":1}' }])
         if (op.action === 'redis.nodes') return grid([{ id: '127.0.0.1:6379', host: '127.0.0.1', port: '6379', role: 'master' }, { id: '127.0.0.2:6379', host: '127.0.0.2', port: '6379', role: 'master' }])
+        if(op.action==='redis.memoryScan'){
+          const first=op.cursor==='0'&&op.offset===undefined
+          const rows=first?[{key:'profile:tiny',type:'string',ttl:'-1',memoryBytes:'64'},{key:'profile:large',type:'hash',ttl:'600',memoryBytes:'1048576'}]:[{key:'profile:tiny',type:'string',ttl:'-1',memoryBytes:'64'},{key:'profile:unknown',type:'list',ttl:'86400',memoryBytes:''}]
+          return {...grid(rows),redisScanNode:'127.0.0.1:6379',redisMemorySkippedUnsupported:!first,...(first?{nextCursor:'0',nextOffset:2}:{})}
+        }
         if(op.action==='redis.scan'&&(window as any).__b6RedisFixture){
           const first=op.cursor==='0'&&op.offset===undefined
           const keys=first?[{key:'profile:alpha',type:'hash',ttl:'60'},{key:'profile:beta',type:'hash',ttl:'30'}]:[{key:'profile:gamma',type:'hash',ttl:'25'}]
@@ -4644,4 +4649,32 @@ test('B6 Redis quick String drafts block navigation and save without resetting T
  expect(operation).toMatchObject({key:'profile:1',value:'pending value',expected:'hello',confirmed:true})
  expect(operation.ttl).toBeUndefined()
  await expect(page.getByText('未保存修改',{exact:true})).toHaveCount(0)
+})
+
+
+test('B6 Redis memory report retains scope, ranks deduplicated keys and exports partial metadata',async({page})=>{
+ await connect(page,'Redis Local')
+ const panel=page.locator('.workbench:visible')
+ await panel.getByLabel('Redis Key 匹配模式').fill('profile:*')
+ await panel.getByRole('button',{name:'扫描 Key',exact:true}).click()
+ await panel.getByLabel('Redis Key 匹配模式').fill('unapplied:*')
+ await panel.getByRole('button',{name:'内存分析',exact:true}).click()
+ const dialog=page.getByRole('dialog',{name:'Redis 内存分析',exact:true})
+ await expect(dialog.locator('.memory-scope')).toContainText('profile:*')
+ await dialog.getByLabel('分析 Key 数量',{exact:true}).selectOption('100')
+ await dialog.getByRole('button',{name:'开始分析',exact:true}).click()
+ await expect(dialog).toContainText('已遍历匹配范围')
+ await expect(dialog.locator('.memory-ranking .data-table tbody tr').first()).toContainText('profile:large')
+ await expect(dialog.locator('.memory-metrics')).toContainText('1.00 MiB')
+ await expect(dialog).toContainText('报告不包含这些 Key')
+ const calls=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='redis.memoryScan'))
+ expect(calls).toHaveLength(2)
+ expect(calls[1]).toMatchObject({pattern:'profile:*',node:'127.0.0.1:6379',cursor:'0',offset:2,limit:98})
+ await dialog.getByRole('button',{name:'导出分析报告',exact:true}).click()
+ const exportCall=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='export'&&c.name==='redis-memory-analysis.json').at(-1))
+ const report=JSON.parse(exportCall.content)
+ expect(report).toMatchObject({status:'complete',sampleLimit:100,sampled:3,known:2,unknown:1,duplicates:1,estimatedBytes:'1048640',unsupportedKeysEncountered:true})
+ expect(report.topKeys.map((r:any)=>r.key)).toEqual(['profile:large','profile:tiny'])
+ await dialog.locator('.dialog-footer').getByRole('button',{name:'关闭',exact:true}).click()
+ await expect(panel.getByText('profile:1',{exact:true})).toBeVisible()
 })

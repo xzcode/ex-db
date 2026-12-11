@@ -32,3 +32,20 @@
 - 16/16 cases passed with an isolated Redis 7.4.12 fixture (existing native integration and B6 Key management tests). Existing advanced real-driver validation passed: exact binary create/read/write for six types, byte-range CAS and TTL, duplicate-safe List edits, no-clobber member rename, multi-field Stream, stale-entry/ACL protection, bounded pagination. New helper tests cover byte-exact inline edits, truncated originals and ordered Stream fields.
 - Seven targeted Playwright cases passed in the initial run; the remaining quick String test had an ambiguous alert selector (Monaco also provides alert elements). Corrected only the selector and reran the eighth case successfully. Typecheck and production build passed.
 - Full candidate CI and installer verification remain outstanding. New editor changes have not been independently verified against Cluster or Sentinel.
+
+## Third increment: Redis memory analysis
+
+- Dedicated read-only analysis of the applied pattern, type/expiry filters and one pinned master node. Reuses the bounded native SCAN continuation, including in-batch offset. Requests MEMORY USAGE with SAMPLES 5 only for matching keys, in groups of ten; never fetches entire values or uses KEYS.
+- Choose a sample limit of 100, 500, 1000 or 5000 keys. Deduplicate matching key names within one run. Stop between page requests, or when the traversal finishes, the sample limit is reached, 250 page requests are reached or 120 seconds elapse between requests. These are operation budgets, not stored-key limits. A native request already in flight must finish before cancellation can take effect.
+- Top 100 keys by reported memory usage, type counts and known-memory subtotals, TTL buckets (persistent, under one hour, one to 24 hours, 24 hours or longer), exact byte sum of known values, duplicate count and explicit unavailable-memory count. ACL denial/unsupported MEMORY USAGE and keys that disappear are marked unavailable rather than zero; unsupported key encodings are excluded and flagged. A failed request leaves the last collected results available for export.
+- Report JSON includes applied scope/node, timestamps, sample limit, nested sample count, page count, terminal state, aggregates and ranked top 100 (not an exhaustive export of all sampled names). Open a selected ranked key in the native editor. The result is a live traversal, not a snapshot, random sample or total database/server memory figure. MEMORY USAGE is a native estimate for nested types. No extrapolation across cluster masters.
+- New English and Traditional Chinese labels with existing locale fallback.
+
+### Third increment verification
+
+- 39 focused/related unit cases passed, two real-engine cases intentionally skipped in the unit invocation.
+- 19/19 cases passed with an isolated Redis 7.4.12 fixture, including native MEMORY USAGE comparison for String, Hash, List, Set, ZSet and Stream, large-key ranking and preservation of values/TTL. Mocked oversized scan tests verify filter scope, bounds, unsupported encoding flag, ACL denial and null reply.
+- Four B6 Playwright cases passed, including the new memory report (deduplication, ranking, pinned node, applied filters and JSON export), existing Key filtering/TTL, inline editor and quick String workflow. Typecheck and production build passed.
+- Previous candidate's full Verify EX DB failed only in Linux real Electron smoke: the Playwright main-process clipboard object did not expose readText. Windows/macOS packages and comprehensive typecheck/security/integration/UI job passed. Adjusted the smoke assertion to call the existing application clipboard-read bridge, retaining the actual clipboard-content assertion. Node syntax check passed; Linux real Electron smoke itself requires CI re-verification.
+- Fresh comprehensive final-head CI and Cluster/Sentinel real-engine memory analysis verification remain outstanding.
+- References: https://redis.io/docs/latest/commands/memory-usage/ and https://redis.io/docs/latest/commands/scan/.

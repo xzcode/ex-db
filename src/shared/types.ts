@@ -133,6 +133,7 @@ export interface OperationResult extends DataPreview {
   redisRowTypes?: string[]
   /** Exact node used for the current SCAN batch. */
   redisScanNode?:string
+  redisMemorySkippedUnsupported?:boolean
   redisTtlBatch?:import('./redis-key-management').RedisTtlBatchResult
   redisType?: string
   ttl?: number
@@ -242,6 +243,7 @@ export type RedisOperation =
   | ({action:'redis.editMember';edit:import('./redis-design').RedisMemberEdit} & Confirmed)
   | ({action:'redis.designKey';key:string;next:string;type:RedisValueType;ttl?:number} & Confirmed)
   | { action: 'redis.scan'; cursor?: string; offset?:number; pattern?: string; node?: string; keyType?:import('./redis-key-management').RedisKeyTypeFilter; expiry?:import('./redis-key-management').RedisExpiryFilter }
+  | {action:'redis.memoryScan';cursor?:string;offset?:number;pattern?:string;node?:string;keyType?:import('./redis-key-management').RedisKeyTypeFilter;expiry?:import('./redis-key-management').RedisExpiryFilter;limit?:number}
   | { action: 'redis.get'; key: string; cursor?: string; offset?: number }
   | { action: 'redis.inspect'; key: string }
   | ({ action: 'redis.set'; key: string; value: string; ttl?: number; expected?: string } & Confirmed)

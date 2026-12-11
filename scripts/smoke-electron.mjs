@@ -187,7 +187,7 @@ try {
     const copyDeadline=Date.now()+5000
     let copied=''
     do{
-      copied=await application.evaluate(({clipboard})=>clipboard.readText())
+      copied=await page.evaluate(()=>window.dbex.readClipboardText())
       if(copied===sql)break
       await new Promise(resolve=>setTimeout(resolve,50))
     }while(Date.now()<copyDeadline)

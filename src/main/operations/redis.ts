@@ -1,3 +1,4 @@
+import {REDIS_MEMORY_SAMPLES,redisMemoryBytes} from '../../shared/redis-memory-analysis'
 import {redisKeyFilters,matchesRedisKey,normalizeRedisTtlBatch,summarizeRedisTtlBatch,type RedisTtlBatchResult} from '../../shared/redis-key-management'
 import {redisKeyDefinition,redisRenameDefinition,redisMemberDefinition} from '../../shared/redis-design'
 import {redisStringChange, type RedisBinaryPage} from '../../shared/redis-binary'
@@ -152,7 +153,10 @@ export class RedisOperations {
   private async run(op: RedisOperation, ctx: Context): Promise<OperationResult> {
     switch (op.action) {
       case 'redis.nodes': return result(this.nodes().map(x => ({ id: `${x.options.host}:${x.options.port}`, host: x.options.host || '', port: String(x.options.port), role: 'master', status: x.status })))
+      case 'redis.memoryScan':
       case 'redis.scan': {
+        const memory=op.action==='redis.memoryScan'
+        const limit=memory?number(op.limit??PAGE,'Key limit',1,PAGE):PAGE
         const client = this.node(op.node)
         const current=cursor(op.cursor),start=number(op.offset??0,'SCAN 偏移',0,1000000)
         const pattern = op.pattern === undefined ? '*' : string(op.pattern, 'Key匹配', 1024)
@@ -174,7 +178,7 @@ export class RedisOperations {
         const rows: Record<string, string>[] = []
         let consumed=Math.min(start,unique.length)
         const end=Math.min(unique.length,consumed+500)
-        while(consumed<end&&rows.length<PAGE){
+        while(consumed<end&&rows.length<limit){
           if(ctx.signal?.aborted)throw Error('CANCELLED: 操作已取消')
           const chunk=unique.slice(consumed,Math.min(end,consumed+20))
           const metadata=await Promise.all(chunk.map(async item=>{
@@ -184,11 +188,26 @@ export class RedisOperations {
           for(const item of metadata){
             consumed++
             if(matchesRedisKey(item.type,item.ttl,filters))rows.push({...item,ttl:String(item.ttl)})
-            if(rows.length>=PAGE)break
+            if(rows.length>=limit)break
+          }
+        }
+        if(memory){
+          for(let i=0;i<rows.length;i+=10){
+            if(ctx.signal?.aborted)throw Error('CANCELLED: 操作已取消')
+            await Promise.all(rows.slice(i,i+10).map(async row=>{
+              try{
+                const bytes=redisMemoryBytes(await client.call('MEMORY','USAGE',row.key,'SAMPLES',String(REDIS_MEMORY_SAMPLES)))
+                row.memoryBytes=bytes===null?'':String(bytes)
+              }catch(e){
+                const message=e instanceof Error?e.message:''
+                if(!/NOPERM|unknown command|unknown subcommand/i.test(message))throw e
+                row.memoryBytes=''
+              }
+            }))
           }
         }
         const hasRemainder=consumed<unique.length
-        return result(rows,{redisRowTypes:rows.map(row=>redisTypeName(row.type)),redisScanNode:`${client.options.host}:${client.options.port}`,
+        return result(rows,{...(memory?{redisMemorySkippedUnsupported:skippedKeys>0}:{}),redisRowTypes:rows.map(row=>redisTypeName(row.type)),redisScanNode:`${client.options.host}:${client.options.port}`,
           nextCursor:hasRemainder?current:next==='0'?undefined:next,
           nextOffset:hasRemainder?consumed:undefined,
           message:`节点 ${client.options.host}:${client.options.port}；SCAN 可能重复或暂时返回空页${skippedKeys?`；跳过 ${skippedKeys} 个非UTF-8、含NUL或超长Key，防止错误解码后操作另一Key`:''}`})
