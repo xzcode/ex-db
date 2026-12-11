@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto'
 import {mongoReadStages} from '../../shared/mongo-read-stages'
+import {parseIndexDraft,indexObjectEntries,indexAlterChanges,readIndexBaseline} from '../../shared/mongo-index-design'
 import {normalizeObjectBatch,objectBatchError,type ObjectBatchResult} from '../../shared/object-batch'
 import {validateMaskTarget} from '../../shared/masked-append'
 import {mongoProfilePipeline,readMongoServerProfile} from '../../shared/mongo-profile'
@@ -490,14 +491,16 @@ export class MongoOperations {
       }
       case 'mongo.createIndex': {
         requireWrite(context)
+        parseIndexDraft(operation.keys,operation.options||'{}')
         const keys = objectEjson(operation.keys, '索引字段')
         if (Object.keys(keys).length < 1 || Object.keys(keys).length > 32) throw new Error('INVALID_INDEX: 索引需要 1 至 32 个字段')
-        const index: Record<string, IndexDirection> = Object.create(null) as Record<string, IndexDirection>
-        for (const [name, direction] of Object.entries(keys)) {
+        const index = new Map<string,IndexDirection>()
+        for (const [name] of indexObjectEntries(operation.keys)) {
+          const direction=keys[name]
           resourceName(name, '索引字段')
           const numeric = scalarNumber(direction)
-          if (numeric === 1 || numeric === -1) index[name] = numeric
-          else if (direction === 'text' || direction === 'hashed' || direction === '2d' || direction === '2dsphere') index[name] = direction
+          if (numeric === 1 || numeric === -1) index.set(name,numeric)
+          else if (direction === 'text' || direction === 'hashed' || direction === '2d' || direction === '2dsphere') index.set(name,direction)
           else throw new Error('INVALID_INDEX: 索引方向必须是 1、-1、text、hashed、2d 或 2dsphere')
         }
         const rawOptions = objectEjson(operation.options, '索引选项')
@@ -512,10 +515,22 @@ export class MongoOperations {
             if (seconds === undefined || !Number.isSafeInteger(seconds) || seconds < 0 || seconds > 2147483647) throw new Error('INVALID_INDEX: TTL 秒数无效')
             indexOptions.expireAfterSeconds = seconds
           } else if (key === 'partialFilterExpression') indexOptions.partialFilterExpression = plainObject(value, '部分索引条件')
+          else if (key === 'collation') indexOptions.collation=mongoFindSettings({collation:BSON.EJSON.stringify(value,{relaxed:false})}).collation
           else throw new Error('INVALID_INDEX: 不支持的索引选项')
         }
         const name = await collection.createIndex(index, indexOptions)
         return emptyResult(`索引已创建：${name}`, 1)
+      }
+      case 'mongo.alterIndex': {
+        requireWrite(context)
+        validateDatabaseName('mongodb',database)
+        validateManagedCollection(entity)
+        const baseline=boundedText(operation.baseline,'索引快照',MAX_VALUE_BYTES)
+        const old=readIndexBaseline(baseline),changes=indexAlterChanges(baseline,operation.changes)
+        const data=await this.readCursor(collection.listIndexes({...options,batchSize:50,raw:true}),MAX_ROWS,signal)
+        if(data.truncated||!data.documents?.includes(baseline))throw Error('EDIT_CONFLICT: 索引定义已变更，请刷新后重试')
+        await this.client.db(database).command({collMod:entity,index:{name:old.name,...changes}},{signal,timeoutMS:TIMEOUT_MS})
+        return emptyResult('索引属性已更新',1)
       }
       case 'mongo.dropIndex': {
         requireWrite(context)

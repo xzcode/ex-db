@@ -22,6 +22,8 @@ import MariaObjectDialog from './components/MariaObjectDialog.vue'
 import ResultGrid from './components/ResultGrid.vue'
 import {mongoIndexStatsTable} from '../shared/mongo-index-stats'
 import MongoPipelineDesigner from './components/MongoPipelineDesigner.vue'
+import MongoIndexForm from './components/MongoIndexForm.vue'
+import {parseIndexDraft,readIndexBaseline,indexAlterChanges,type MongoIndexChanges} from '../shared/mongo-index-design'
 import {splitPipeline} from '../shared/mongo-pipeline-designer'
 import FieldValueDialog from './components/FieldValueDialog.vue'
 import ForeignKeyPicker from './components/ForeignKeyPicker.vue'
@@ -188,11 +190,14 @@ const editNotice = ref('')
 const validatingEdit = ref(false)
 watch(() => edit.value?.text, () => { editNotice.value = ''; editError.value = '' })
 const indexDialog = ref(false)
+const indexEditorMode=ref<'visual'|'json'>('visual')
+const indexForm=ref<InstanceType<typeof MongoIndexForm>>()
+const indexAlter=ref<{baseline:string;name:string;hidden:boolean;ttl?:number;newHidden:boolean;newTtl:string;version:number}>()
 const indexStats=ref<{source:string;data:OperationResult}>()
 const indexStatsTable=computed(()=>indexStats.value?mongoIndexStatsTable(indexStats.value.data):undefined)
 const indexHelpOpen=ref(false)
 watch(indexDialog,open=>{if(!open)indexHelpOpen.value=false})
-function applyIndexExample(example:{keys:string;options:string}){indexKeys.value=example.keys;indexOptions.value=example.options;indexHelpOpen.value=false}
+function applyIndexExample(example:{keys:string;options:string}){indexKeys.value=example.keys;indexOptions.value=example.options;indexEditorMode.value='json';indexHelpOpen.value=false}
 const inspectorTab = globalInspectorTab
 const inspection = ref<ObjectInspection>()
 const inspectionError = ref('')
@@ -202,7 +207,12 @@ let inspectionTimer: ReturnType<typeof setTimeout> | undefined
 const documentView = ref<{ document: string; metadata?: BsonTypeBranch }>()
 const documentViewMode = ref<'tree' | 'raw'>('tree')
 const indexKeys = ref('{ "field": 1 }')
-const indexOptions = ref('{ "name": "field_1" }')
+const indexOptions = ref('{}')
+const selectedIndexBaseline=computed(()=>{
+ const doc=structure.value?.documents?.[selectedRow.value]
+ if(!doc||structure.value?.truncated)return undefined
+ try{return {document:doc,...readIndexBaseline(doc)}}catch{return undefined}
+})
 const redisDesigner=ref<{key?:string}>()
 const redisPattern = ref('*')
 const redisKey = ref('')
@@ -1417,7 +1427,53 @@ async function exportData(format: 'csv' | 'json') {
     if (await window.dbex.exportFile(`${entity.value.entity || 'query'}-page.${format}`, content, format)) notice.value = `已导出当前页 ${result.value.rows.length} 条记录`
   } catch (reason) { setError(reason) }
 }
+function openIndexCreation(){
+ if(busy.value||!canWrite.value)return
+ indexKeys.value='{"field":1}';indexOptions.value='{}';indexEditorMode.value='visual';indexHelpOpen.value=false;error.value='';indexDialog.value=true
+}
+function switchIndexEditor(mode:'visual'|'json'){
+ if(busy.value||mode===indexEditorMode.value)return
+ try{
+  if(mode==='json'){
+   const data=indexForm.value?.definition()
+   if(!data)return
+   indexKeys.value=data.keys;indexOptions.value=data.options
+  }else parseIndexDraft(indexKeys.value,indexOptions.value)
+  indexEditorMode.value=mode;error.value=''
+ }catch(e){setError(e)}
+}
+function openIndexAlter(){
+ const old=selectedIndexBaseline.value
+ if(!old||busy.value||!canWrite.value)return
+ error.value=''
+ indexAlter.value={baseline:old.document,name:old.name,hidden:old.hidden,ttl:old.ttl,newHidden:old.hidden,newTtl:old.ttl===undefined?'':String(old.ttl),version:generation}
+}
+const indexAlterDelta=computed(()=>{
+ const draft=indexAlter.value
+ if(!draft)return undefined
+ try{
+  const changes:MongoIndexChanges={hidden:draft.newHidden}
+  if(draft.ttl!==undefined){if(!/^\d+$/.test(draft.newTtl))return undefined;changes.expireAfterSeconds=Number(draft.newTtl)}
+  return indexAlterChanges(draft.baseline,changes)
+ }catch{return undefined}
+})
+async function saveIndexAlter(){
+ const draft=indexAlter.value,changes=indexAlterDelta.value
+ if(!draft||!changes||busy.value||draft.version!==generation||!canWrite.value)return
+ if(!await confirmWrite('修改索引属性',entityTitle()+' / '+draft.name))return
+ if(await execute({action:'mongo.alterIndex',...entity.value,baseline:draft.baseline,changes,confirmed:true},false)){
+  indexAlter.value=undefined;await loadStructure()
+ }
+}
 async function createIndex() {
+  if(busy.value||!canWrite.value)return
+  try{
+    if(indexEditorMode.value==='visual'){
+      const data=indexForm.value?.definition()
+      if(!data)return
+      indexKeys.value=data.keys;indexOptions.value=data.options
+    }else parseIndexDraft(indexKeys.value,indexOptions.value)
+  }catch(e){setError(e);return}
   if (!await confirmWrite('创建索引', `${entityTitle()}\n索引定义：${indexKeys.value}\n选项：${indexOptions.value}`)) return
   const next = await execute({ action: 'mongo.createIndex', ...entity.value, keys: indexKeys.value, options: indexOptions.value, confirmed: true }, false)
   if (next) { indexDialog.value = false; await loadStructure() }
@@ -1572,7 +1628,7 @@ watch(()=>props.node?.id,()=>{
   filter.value=remembered?.filter??'{}';projection.value=remembered?.projection??'{}';sort.value=remembered?.sort??'{}';filterMode.value=remembered&&(remembered.filter!=='{}'||remembered.projection!=='{}'||remembered.sort!=='{}')?'text':'builder';filterError.value=''
   totalRows.value=undefined;countLimited.value=false;pageInput.value=1;sqlQuerySummary.value='';sqlQueryParameters.value=[]
   gridDrafts.value=[];generator.value=undefined;masking.value=undefined;multiGeneration.value=false;committedGridRows.value=[];fkPicker.value=undefined;dataProfile.value=undefined;gridHistory.value=[];gridHistoryOpen.value=false;clipboardAppend.value=undefined;sqlInsertFields.value=undefined;bsonCellDialog.value=undefined;inlineCell.value=undefined;columnDraft.value=undefined;fieldDialog.value=undefined;gridLayout.value=undefined;lastGridLayout=undefined;gridUncertain.value=false;gridNeedsRefresh.value=false;gridScope.value={kind:'row',row:-1};
-  edit.value=null;documentView.value=undefined;mongoQuery.value='';result.value=null;structure.value=null;indexStats.value=undefined;pipelineDesigner.value=undefined;primaryKeys.value=[];selectedRow.value=-1;checked.value=[];offset.value=0;editableRows.value=false
+  edit.value=null;documentView.value=undefined;mongoQuery.value='';result.value=null;structure.value=null;indexStats.value=undefined;pipelineDesigner.value=undefined;indexDialog.value=false;indexAlter.value=undefined;primaryKeys.value=[];selectedRow.value=-1;checked.value=[];offset.value=0;editableRows.value=false
   if(busy.value){pendingSelection=true;return}
   void refreshSelection(generation)
 },{immediate:true})
@@ -1659,7 +1715,7 @@ onBeforeUnmount(() => { disposed = true; generation++; if (inspectionTimer) clea
       <p v-if="redisRecovery.error.value" class="compact-help">{{ t(redisRecovery.error.value) }}</p><div v-if="redisRecovery.available.value" class="recovery-banner"><span>{{ t('发现未恢复的查询草稿') }}</span><button class="btn secondary small" @click="redisRecovery.restore">{{ t('恢复草稿') }}</button><button class="btn secondary small" @click="redisRecovery.dismiss">{{ t('放弃草稿') }}</button></div><div class="query-editor"><CodeEditor v-model="redisCommand" completion-kind="redis" language="json" @execute="runRedisCommand" /></div>
     </template>
     <template v-if="tab === 'structure'">
-      <div class="editor-toolbar"><button v-if="canDesignObject(session.kind,node)" class="btn primary" :disabled="busy||session.transaction||gridDirty" @click="emit('designObject')">{{t(isMongo?'设计集合':'设计表')}}</button><button class="btn secondary" :disabled="busy || !hasEntity" @click="loadStructure">{{ t('刷新结构') }}</button><template v-if="capabilities.graphicalIndexes"><button class="btn secondary" :disabled="busy || !hasEntity || !canWrite" @click="indexDialog = true">{{ t('新建索引') }}</button><button class="btn danger-text" :disabled="busy || !canWrite || selectedRow < 0" @click="dropIndex">{{ t('删除选中索引') }}</button><button v-if="isMongo" class="btn secondary" :disabled="busy||!hasEntity||!!node?.readOnly" @click="loadIndexStats">{{t('索引使用统计')}}</button></template><span v-if="isMysql" class="muted-text">{{ t('主键：') }}{{ primaryKeys.join(', ') || t('无（记录修改已禁用）') }}</span></div>
+      <div class="editor-toolbar"><button v-if="canDesignObject(session.kind,node)" class="btn primary" :disabled="busy||session.transaction||gridDirty" @click="emit('designObject')">{{t(isMongo?'设计集合':'设计表')}}</button><button class="btn secondary" :disabled="busy || !hasEntity" @click="loadStructure">{{ t('刷新结构') }}</button><template v-if="capabilities.graphicalIndexes"><button class="btn secondary" :disabled="busy || !hasEntity || !canWrite" @click="openIndexCreation">{{ t('新建索引') }}</button><button v-if="isMongo" class="btn secondary" :disabled="busy||!canWrite||!selectedIndexBaseline" @click="openIndexAlter">{{t('修改索引属性')}}</button><button class="btn danger-text" :disabled="busy || !canWrite || selectedRow < 0" @click="dropIndex">{{ t('删除选中索引') }}</button><button v-if="isMongo" class="btn secondary" :disabled="busy||!hasEntity||!!node?.readOnly" @click="loadIndexStats">{{t('索引使用统计')}}</button></template><span v-if="isMysql" class="muted-text">{{ t('主键：') }}{{ primaryKeys.join(', ') || t('无（记录修改已禁用）') }}</span></div>
       <ResultGrid v-if="structure" :columns="structure.columns" :rows="structure.rows" :selected="selectedRow" :bson-types="isMongo ? structure.bsonTypes : undefined" :documents="isMongo ? structure.documents : undefined" @select="selectedRow = $event" />
       <div v-else class="empty-state"><strong>{{ t('选择表或集合查看结构') }}</strong><span>{{ t('从左侧资源树选择一个对象。') }}</span></div>
     </template>
@@ -1760,13 +1816,22 @@ onBeforeUnmount(() => { disposed = true; generation++; if (inspectionTimer) clea
     </div>
     <Teleport to="body"><div v-if="indexStats&&active!==false" class="modal-backdrop" @keydown.esc.stop="indexStats=undefined"><section class="dialog mongo-index-dialog" style="width:min(1000px,94vw);height:min(680px,90vh);display:flex;flex-direction:column" role="dialog" aria-modal="true" :aria-label="t('索引使用统计')"><header class="dialog-header"><div><span class="eyebrow">{{indexStats.source}}</span><h2>{{t('索引使用统计')}}</h2></div><button class="icon-button" :aria-label="t('关闭')" @click="indexStats=undefined">×</button></header><p class="compact-help">{{t('统计来自服务器返回的各节点及起始时间，不代表索引永久使用次数。隐藏索引仍可能参与约束维护。')}}</p><p v-if="indexStatsTable?.incomplete" class="inline-message error">{{t('部分统计结果不完整。')}}</p><div style="flex:1;min-height:0;overflow:auto"><ResultGrid :columns="indexStatsTable?.columns||[]" :rows="indexStatsTable?.rows||[]"/></div><footer class="dialog-footer"><button class="btn secondary" :disabled="!indexStats.data.documents||indexStatsTable?.incomplete" @click="exportIndexStats">{{t('导出当前页 JSON')}}</button><button class="btn primary" @click="indexStats=undefined">{{t('关闭')}}</button></footer></section></div></Teleport>
     <MongoPipelineDesigner v-if="pipelineDesigner&&active!==false" :source="entityTitle()" :pipeline="pipelineDesigner.text" :busy="busy" :preview="previewPipeline" @apply="applyPipeline" @close="pipelineDesigner=undefined"/>
-    <div v-if="indexDialog" class="modal-backdrop">
+    <Teleport to="body"><div v-if="indexAlter&&active!==false" class="modal-backdrop"><section class="dialog" role="dialog" aria-modal="true" :aria-label="t('修改索引属性')">
+     <header class="dialog-header"><div><span class="eyebrow">{{entityTitle()}} / {{indexAlter.name}}</span><h2>{{t('修改索引属性')}}</h2></div><button class="icon-button" :disabled="busy" :aria-label="t('关闭')" @click="indexAlter=undefined">×</button></header>
+     <div class="dialog-body"><p class="compact-help">{{t('仅修改隐藏状态与已有 TTL；不会删除或重建索引。')}}</p><label class="checkbox-row"><input type="checkbox" v-model="indexAlter.newHidden" :disabled="busy"/>{{t('隐藏索引')}}</label><label v-if="indexAlter.ttl!==undefined" class="field">{{t('TTL（秒）')}}<input v-model="indexAlter.newTtl" type="text" inputmode="numeric" :disabled="busy" :aria-label="t('TTL（秒）')"/></label><p v-if="indexAlter.ttl!==undefined" class="inline-message error">{{t('TTL 索引会自动删除过期文档；请核对日期字段及过期时间。')}}</p><p v-if="error" class="inline-message error" role="alert">{{localize(error)}}</p><pre v-if="indexAlterDelta" style="user-select:text;white-space:pre-wrap">{{JSON.stringify(indexAlterDelta,null,2)}}</pre></div>
+     <footer class="dialog-footer"><button class="btn secondary" :disabled="busy" @click="indexAlter=undefined">{{t('取消')}}</button><button class="btn primary" :disabled="busy||!indexAlterDelta" @click="saveIndexAlter">{{t('审阅并保存')}}</button></footer>
+    </section></div></Teleport>
+    <div v-if="indexDialog&&active!==false" class="modal-backdrop">
       <section class="dialog mongo-index-dialog" role="dialog" aria-modal="true" aria-labelledby="index-title">
         <header class="dialog-header"><h2 id="index-title">{{ t('创建 MongoDB 索引') }}</h2><div class="index-dialog-actions"><button type="button" class="btn secondary small" :disabled="busy" :aria-expanded="indexHelpOpen" @click="indexHelpOpen=!indexHelpOpen"><span aria-hidden="true">ⓘ</span> {{ t('语法帮助') }}</button><button class="icon-button" :disabled="busy" :aria-label="t('关闭')" @click="indexDialog=false">×</button></div></header>
         <div v-if="error" class="inline-message error">{{ localize(error) }}</div>
         <div v-show="!indexHelpOpen" class="dialog-body index-edit-body">
+          <nav class="subtabs"><button :class="{active:indexEditorMode==='visual'}" :disabled="busy" @click="switchIndexEditor('visual')">{{t('可视化索引设计')}}</button><button :class="{active:indexEditorMode==='json'}" :disabled="busy" @click="switchIndexEditor('json')">{{t('原始 EJSON')}}</button></nav>
+          <MongoIndexForm v-if="indexEditorMode==='visual'" ref="indexForm" :keys="indexKeys" :options="indexOptions" :busy="busy" :fields="result?.columns"/>
+          <template v-else>
           <label class="field field-wide">{{ t('索引字段 JSON') }}<textarea v-model="indexKeys" data-index-keys rows="4" :disabled="busy" spellcheck="false" dir="ltr" /></label>
           <label class="field field-wide">{{ t('索引选项') }} JSON<textarea v-model="indexOptions" data-index-options rows="4" :disabled="busy" spellcheck="false" dir="ltr" /></label>
+          </template>
         </div>
         <div v-if="indexHelpOpen" class="dialog-body index-help-body"><MongoIndexHelp @apply="applyIndexExample" /></div>
         <footer class="dialog-footer"><button v-if="indexHelpOpen" class="btn primary" @click="indexHelpOpen=false">{{ t('返回') }}</button><template v-else><button class="btn secondary" :disabled="busy" @click="indexDialog=false">{{ t('取消') }}</button><button class="btn primary" :disabled="busy" @click="createIndex">{{ t('审阅并创建') }}</button></template></footer>

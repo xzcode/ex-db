@@ -285,6 +285,10 @@ async function installBridge(page: Page) {
         if (op.action === 'mysql.inspect') return { columns: [], rows: [], inspection: { kind: 'table', metrics: [{ label: '存储引擎', value: 'InnoDB' }, { label: '记录数（估算）', value: '1234', format: 'estimate' }, { label: '数据大小', value: '32768', format: 'bytes' }], definition: 'CREATE TABLE users (id BIGINT PRIMARY KEY, name VARCHAR(255));' } }
         if (op.action === 'mongo.inspect') return { columns: [], rows: [], inspection: { kind: 'collection', metrics: [{ label: '文档数', value: '3' }, { label: '已固定', value: 'false', format: 'boolean' }, { label: '存储大小', value: '32768', format: 'bytes' }], definition: 'db.getSiblingDB("app").createCollection('+JSON.stringify(op.entity)+');\n\ndb.getSiblingDB("app").getCollection('+JSON.stringify(op.entity)+').createIndex({ "score": Int32("1") }, { "name": "score_1" });' } }
         if (op.action === 'redis.inspect') return { columns: [], rows: [], inspection: { kind: 'key', metrics: [{ label: '类型', value: 'string' }, { label: 'TTL（秒）', value: '-1' }, { label: '内存占用', value: '72', format: 'bytes' }], definition: JSON.stringify(['TYPE', op.key]) + '\n' + JSON.stringify(['TTL', op.key]), definitionNote: 'Redis 没有 DDL；以下是只读 Key 检查命令，不是数据备份。' } }
+        if (op.action === 'mongo.indexes'&&(window as any).__dbexIndexAlterFixture){
+          const docs=[{name:'_id_',key:{_id:{$numberInt:'1'}}},{name:'expires_ttl',key:{expires:{$numberInt:'1'}},expireAfterSeconds:{$numberInt:'3600'},hidden:false}]
+          return {columns:['name','key','hidden','expireAfterSeconds'],rows:docs.map(doc=>({name:doc.name,key:JSON.stringify(doc.key),hidden:doc.hidden===undefined?'':String(doc.hidden),expireAfterSeconds:doc.expireAfterSeconds?.$numberInt||''})),documents:docs.map(d=>JSON.stringify(d)),queryReadOnly:true}
+        }
         if (op.action === 'mongo.indexes') return grid([{ name: '_id_', key: '{"_id":1}' }])
         if (op.action === 'redis.nodes') return grid([{ id: '127.0.0.1:6379', host: '127.0.0.1', port: '6379', role: 'master' }, { id: '127.0.0.2:6379', host: '127.0.0.2', port: '6379', role: 'master' }])
         if (op.action === 'redis.scan') return { ...grid([{ key: 'profile:1', type: 'string', ttl: '-1' }]), redisRowTypes: ['string'], nextCursor: undefined }
@@ -1575,6 +1579,7 @@ test('MongoDB index syntax help preserves the draft and inserts examples without
  await workbench.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
  await workbench.getByRole('button',{name:'新建索引',exact:true}).click()
  const dialog=page.getByRole('dialog',{name:'创建 MongoDB 索引',exact:true})
+ await dialog.getByRole('button',{name:'原始 EJSON',exact:true}).click()
  const keys=dialog.locator('[data-index-keys]'),options=dialog.locator('[data-index-options]')
  await keys.fill('{"custom":-1}')
  await options.fill('{"name":"custom_index"}')
@@ -4346,4 +4351,62 @@ test('B5 pipeline designer stage editing and discard preserve the existing colle
  await workbench.getByRole('button',{name:'运行 Aggregation',exact:true}).click()
  const applied=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mongo.aggregate').at(-1))
  expect(JSON.parse(applied.pipeline)).toEqual([{$limit:100}])
+})
+
+
+test('B5 visual MongoDB index designer preserves compound order and advanced options',async({page})=>{
+ await connect(page,'Mongo Local')
+ await page.locator('.resource-node[data-object-kind="database"]').click()
+ await page.locator('[data-object-category="indexes"]').click()
+ await page.locator('[data-object-kind="mongo-indexes"]').click()
+ const workbench=page.locator('.workbench:visible')
+ await workbench.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await workbench.getByRole('button',{name:'新建索引',exact:true}).click()
+ const dialog=page.getByRole('dialog',{name:'创建 MongoDB 索引',exact:true})
+ await dialog.getByLabel('索引字段 1',{exact:true}).fill('name')
+ await dialog.getByLabel('索引方向 1',{exact:true}).selectOption('-1')
+ await dialog.getByRole('button',{name:'添加索引字段',exact:true}).click()
+ await dialog.getByLabel('索引字段 2',{exact:true}).fill('tenant')
+ await dialog.getByRole('button',{name:'上移索引字段',exact:true}).click()
+ await dialog.getByLabel('索引名称（可选）',{exact:true}).fill('tenant_name')
+ await dialog.getByLabel('隐藏索引',{exact:true}).selectOption('true')
+ await dialog.getByLabel('partialFilterExpression',{exact:true}).fill('{"active":true}')
+ await dialog.getByLabel('Collation locale',{exact:true}).fill('en')
+ await dialog.getByLabel('Collation strength',{exact:true}).selectOption('2')
+ await dialog.getByRole('button',{name:'原始 EJSON',exact:true}).click()
+ expect(await dialog.locator('[data-index-keys]').inputValue()).toBe('{"tenant":1,"name":-1}')
+ expect(JSON.parse(await dialog.locator('[data-index-options]').inputValue())).toMatchObject({name:'tenant_name',hidden:true,partialFilterExpression:{active:true},collation:{locale:'en',strength:2}})
+ await dialog.getByRole('button',{name:'可视化索引设计',exact:true}).click()
+ await expect(dialog.getByLabel('索引字段 1',{exact:true})).toHaveValue('tenant')
+ await dialog.getByRole('button',{name:'审阅并创建',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mongo.createIndex').at(-1))).toMatchObject({keys:'{"tenant":1,"name":-1}',confirmed:true})
+ await expect(dialog).toHaveCount(0)
+})
+
+test('B5 MongoDB existing TTL and hidden properties use native modify with a reviewed snapshot',async({page})=>{
+ await connect(page,'Mongo Local')
+ await page.evaluate(()=>{(window as any).__dbexIndexAlterFixture=true})
+ await page.locator('.resource-node[data-object-kind="database"]').click()
+ await page.locator('[data-object-category="indexes"]').click()
+ await page.locator('[data-object-kind="mongo-indexes"]').click()
+ const workbench=page.locator('.workbench:visible')
+ await workbench.getByText('expires_ttl',{exact:true}).click()
+ const alter=workbench.getByRole('button',{name:'修改索引属性',exact:true})
+ await expect(alter).toBeDisabled()
+ await workbench.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await workbench.getByText('_id_',{exact:true}).click()
+ await expect(alter).toBeDisabled()
+ await workbench.getByText('expires_ttl',{exact:true}).click()
+ await alter.click()
+ const dialog=page.getByRole('dialog',{name:'修改索引属性',exact:true})
+ const save=dialog.getByRole('button',{name:'审阅并保存',exact:true})
+ await expect(save).toBeDisabled()
+ await dialog.getByLabel('隐藏索引',{exact:true}).check()
+ await dialog.getByLabel('TTL（秒）',{exact:true}).fill('7200')
+ await save.click()
+ await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mongo.alterIndex').at(-1))).toMatchObject({changes:{hidden:true,expireAfterSeconds:7200},confirmed:true})
+ const op=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mongo.alterIndex').at(-1))
+ expect(JSON.parse(op.baseline).name).toBe('expires_ttl')
+ await expect(dialog).toHaveCount(0)
+ expect(await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mongo.dropIndex').length)).toBe(0)
 })

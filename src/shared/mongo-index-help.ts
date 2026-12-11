@@ -13,7 +13,8 @@ export const mongoIndexOptionHelp = [
  {name:'sparse',type:'boolean',description:'稀疏索引：仅索引存在索引字段的文档（单字段）。'},
  {name:'hidden',type:'boolean',description:'对查询优化器隐藏索引，但仍维护索引。'},
  {name:'expireAfterSeconds',type:'integer',description:'TTL 秒数（0–2147483647）；使用单个日期字段，过期删除可能延迟。'},
- {name:'partialFilterExpression',type:'object',description:'仅索引符合条件的文档；不能与 sparse 同时使用。'}
+ {name:'partialFilterExpression',type:'object',description:'仅索引符合条件的文档；不能与 sparse 同时使用。'},
+ {name:'collation',type:'object',description:'指定字符串比较的语言及强度等排序规则。'}
 ] as const
 export const mongoIndexExamples = [
  {id:'ascending',label:'升序',keys:{createdAt:1},options:{name:'createdAt_1'}},
@@ -27,7 +28,8 @@ export const mongoIndexExamples = [
  {id:'text',label:'文本索引',keys:{title:'text',description:'text'},options:{name:'title_description_text'}},
  {id:'hashed',label:'哈希索引',keys:{userId:'hashed'},options:{name:'userId_hashed'}},
  {id:'2d',label:'二维地理索引',keys:{coordinates:'2d'},options:{name:'coordinates_2d'}},
- {id:'2dsphere',label:'球面地理索引',keys:{location:'2dsphere'},options:{name:'location_2dsphere'}}
+ {id:'2dsphere',label:'球面地理索引',keys:{location:'2dsphere'},options:{name:'location_2dsphere'}},
+ {id:'collation',label:'排序规则',keys:{name:1},options:{name:'name_ci',collation:{locale:'en',strength:2}}}
 ] as const
 export function mongoIndexExampleText(id:string):{keys:string;options:string}|undefined{
  const example=mongoIndexExamples.find(item=>item.id===id)

@@ -12,7 +12,7 @@
 - Three focused unit cases and a real isolated MongoDB 8.0.15 integration case passed: exact Int64 filter, index scan, aggregation plan, native index statistics and rejected write stages; fixture documents remained unchanged.
 - Application typecheck completed and production assets were generated. Two targeted Playwright B5 UI cases passed, preserving the query result and displaying exact per-node statistics in a read-only session.
 - Full candidate CI and release packaging remain outstanding. No master merge or release.
-- Advanced index option design, view administration, GridFS and other management capabilities remain separate work.
+- View administration, GridFS and other management capabilities remain separate work.
 
 
 ## Second increment — visual aggregation pipeline designer
@@ -30,3 +30,18 @@
 - Nine focused tests passed with isolated MongoDB 8.0.15 enabled, covering both B5 increments, real stage-prefix/full previews, unchanged source documents, exact typed filters, optimizer plans and index usage.
 - Four targeted B5 Playwright cases passed, including blank-query creation, exact BSON preview, stage ordering/duplication/removal, disabling, applying and discarding changes.
 - Application typecheck and production build succeeded. Local UI dev server emitted a Monaco font allow-list warning because the working directory reuses a symlinked dependency directory; all four functional UI cases passed. Full candidate CI with native dependency installation and packaging remain outstanding.
+
+
+## Third increment — native index designer
+
+- Create indexes using an ordered field list (1–32 fields), add/remove/reorder, six existing native directions, optional name and explicit default/true/false values for unique, sparse and hidden. TTL, partial filter and collation are editable; common collation locale/strength controls coexist with raw EJSON for advanced options. Existing syntax help and examples remain.
+- Preserve compound-key order by constructing a driver Map from the parsed source order. Validate strict JSON with bounded AST traversal, duplicate-key detection, unsafe numeric-token rejection and typed EJSON preservation. Reject unsupported options, unique hashed indexes, combined sparse/partial indexes and invalid TTL definitions. Server-specific restrictions and compatibility remain authoritative.
+- Review existing indexes using a complete listIndexes snapshot. The native collMod operation only changes hidden or an already configured TTL interval, rejects _id indexes and no-op/unsupported property changes, uses the existing main-owned write confirmation and checks the snapshot immediately before execution. This is a preflight stale check, not an atomic server-side compare-and-swap. No automatic index drop/rebuild, unique conversion or TTL enable/disable conversion. TTL changes and creation warn about server-driven expiration.
+- New labels include English and Traditional Chinese; existing fallback applies to other languages.
+
+### Third increment verification
+
+- 23 focused and related unit tests passed, one real-engine test intentionally skipped in the unit invocation. The existing index-help expectation was updated to include the newly supported collation option.
+- 13/13 focused tests passed with isolated MongoDB 8.0.15, including native compound order, collation, partial EJSON Int64, sparse and TTL, hidden/TTL collMod, stale snapshot rejection and write permission/confirmation. Only disposable fixture data was used; its document count and index identities were retained.
+- Typecheck and production build succeeded. Four targeted Playwright cases passed (syntax help, index statistics, ordered visual/raw creation and guarded native property changes). Full final-head CI and release packaging remain outstanding.
+- References: https://www.mongodb.com/docs/manual/reference/command/collmod/ and https://www.mongodb.com/docs/manual/reference/method/db.collection.createIndex/.

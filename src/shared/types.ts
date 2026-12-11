@@ -221,6 +221,7 @@ export type MongoOperation =
   | ({ action: 'mongo.delete'; original: string } & Entity & Confirmed)
   | ({ action: 'mongo.indexes' | 'mongo.inspect' } & Entity)
   | ({ action: 'mongo.createIndex'; keys: string; options?: string } & Entity & Confirmed)
+  | ({ action: 'mongo.alterIndex'; baseline:string;changes:import('./mongo-index-design').MongoIndexChanges } & Entity & Confirmed)
   | ({ action: 'mongo.dropIndex'; name: string } & Entity & Confirmed)
 export type RedisValueType = 'string' | 'hash' | 'list' | 'set' | 'zset' | 'stream'
 export type RedisOperation =
