@@ -49,3 +49,20 @@
 - Previous candidate's full Verify EX DB failed only in Linux real Electron smoke: the Playwright main-process clipboard object did not expose readText. Windows/macOS packages and comprehensive typecheck/security/integration/UI job passed. Adjusted the smoke assertion to call the existing application clipboard-read bridge, retaining the actual clipboard-content assertion. Node syntax check passed; Linux real Electron smoke itself requires CI re-verification.
 - Fresh comprehensive final-head CI and Cluster/Sentinel real-engine memory analysis verification remain outstanding.
 - References: https://redis.io/docs/latest/commands/memory-usage/ and https://redis.io/docs/latest/commands/scan/.
+
+## Fourth increment: native Redis command console
+
+- Native single-command CLI-style text input with quoted arguments and supported escapes; retains JSON argv mode and conversion between both formats. This is a controlled argv parser, not a shell or arbitrary redis-cli interpreter. Multi-command input, arbitrary scripts, administrative/transaction/blocking commands and unbounded reads remain prohibited.
+- Shared command policy drives both renderer completion and the main-process allowlist. Native command syntax hints and context-aware keyword suggestions; adds bounded HGET/HSTRLEN/HEXISTS/SISMEMBER/ZSCORE reads. Existing legacy command API and its structured previews remain compatible.
+- Native reply mode distinguishes text, binary (Base64), safe integers, nil and nested arrays. Reply preview has bounded depth, nodes and bytes; truncated results and integers unavailable at exact precision are explicitly marked. SCAN returns a native cursor/array preview and the default master node identity; this is not a merged Cluster scan or a full redis-cli RESP implementation.
+- Console result is independent of the Key browser. Supports text/JSON display, copy and JSON export. Up to 30 recent commands in memory per session, each at most 16 KiB, with recall and clear. History is not written to disk; existing opt-in query-draft recovery remains separate. No automatic retry on writes.
+- Read-only commands execute without write confirmation. Write commands require explicit write access and main-owned confirmation of the normalized full argv; SET and destructive commands have visible warnings. Refresh the Key browser after attempting writes. No permission expansion to administrative or arbitrary Lua commands.
+- English and Traditional Chinese labels with existing locale fallback.
+
+### Fourth increment verification
+
+- 30 focused/related unit cases passed; three real-engine cases intentionally skipped in the unit invocation.
+- 23/23 tests passed with an isolated Redis 7.4.12 fixture, including native quoting, binary/empty/integer/array replies, write gating, bounded previews and prior B6 regressions.
+- Five targeted B6 Playwright cases passed: native/JSON conversion, command history and export, guarded write request, Key browser preservation, and prior Key/TTL/editor/memory workflows. Main native dialog argument review is implemented but not re-tested by the mocked browser bridge.
+- Final typecheck and production build passed.
+- Fresh comprehensive CI and real Cluster/Sentinel console verification remain required. Next: B6 topology/node management.

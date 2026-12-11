@@ -309,6 +309,10 @@ async function installBridge(page: Page) {
         }
         if (op.action === 'mongo.indexes') return grid([{ name: '_id_', key: '{"_id":1}' }])
         if (op.action === 'redis.nodes') return grid([{ id: '127.0.0.1:6379', host: '127.0.0.1', port: '6379', role: 'master' }, { id: '127.0.0.2:6379', host: '127.0.0.2', port: '6379', role: 'master' }])
+        if(op.action==='redis.command'&&op.nativeReply){
+          const [command,...args]=op.args
+          return {columns:[],rows:[],durationMs:4,redisConsoleReply:{value:command==='GET'?{kind:'binary',value:'/wA=',bytes:2}:command==='TTL'?{kind:'integer',value:'-1'}:command==='HGET'?{kind:'null'}:{kind:'text',value:command==='PING'?'PONG':'OK'},truncated:false}}
+        }
         if(op.action==='redis.memoryScan'){
           const first=op.cursor==='0'&&op.offset===undefined
           const rows=first?[{key:'profile:tiny',type:'string',ttl:'-1',memoryBytes:'64'},{key:'profile:large',type:'hash',ttl:'600',memoryBytes:'1048576'}]:[{key:'profile:tiny',type:'string',ttl:'-1',memoryBytes:'64'},{key:'profile:unknown',type:'list',ttl:'86400',memoryBytes:''}]
@@ -4677,4 +4681,46 @@ test('B6 Redis memory report retains scope, ranks deduplicated keys and exports 
  expect(report.topKeys.map((r:any)=>r.key)).toEqual(['profile:large','profile:tiny'])
  await dialog.locator('.dialog-footer').getByRole('button',{name:'关闭',exact:true}).click()
  await expect(panel.getByText('profile:1',{exact:true})).toBeVisible()
+})
+
+
+test('B6 Redis console native quoting JSON conversion history and guarded writes preserve the key browser',async({page})=>{
+ await connect(page,'Redis Local')
+ const panel=page.locator('.workbench:visible')
+ await expect(panel.getByText('profile:1',{exact:true})).toBeVisible()
+ await panel.getByRole('button',{name:'命令台',exact:true}).click()
+ const console=panel.locator('.redis-command-console:visible')
+ await expect(console.getByRole('button',{name:'原生命令',exact:true})).toHaveAttribute('aria-pressed','true')
+ const editor='.redis-command-console:visible .monaco-editor'
+ await replaceEditor(page,editor,'GET "profile:1"')
+ await console.getByRole('button',{name:'执行命令',exact:true}).click()
+ await expect(console.locator('.console-reply')).toContainText('(base64) /wA=')
+ const read=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='redis.command').at(-1))
+ expect(read).toMatchObject({args:['GET','profile:1'],nativeReply:true,confirmed:false})
+ await console.locator('.console-mode').getByRole('button',{name:'JSON',exact:true}).click()
+ await expect(console.locator('.view-lines')).toContainText('"GET"')
+ await console.locator('.console-mode').getByRole('button',{name:'原生命令',exact:true}).click()
+ await replaceEditor(page,editor,'SET "key with spaces" "quoted value"')
+ await expect(console).toContainText('SET 会覆盖原值并移除原 TTL。')
+ await console.getByRole('button',{name:'执行命令',exact:true}).click()
+ await expect(console.locator('.inline-message.error').filter({hasText:'WRITE_CONFIRMATION_REQUIRED'})).toBeVisible()
+ expect(await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='redis.command'&&c.args[0]==='SET').length)).toBe(0)
+ await panel.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await console.getByRole('button',{name:'执行命令',exact:true}).click()
+ await expect(console.locator('.console-reply')).toContainText('"OK"')
+ const write=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='redis.command').at(-1))
+ expect(write).toMatchObject({args:['SET','key with spaces','quoted value'],nativeReply:true,confirmed:true})
+ await console.getByRole('button',{name:/命令历史 ·/}).click()
+ await expect(console.locator('.history-row')).toHaveCount(2)
+ await console.locator('.history-row').last().click()
+ await expect(console.locator('.view-lines')).toContainText('GET')
+ await console.getByRole('button',{name:'导出结果',exact:true}).click()
+ const report=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='export'&&c.name==='redis-command-result.json').at(-1))
+ expect(JSON.parse(report.content)).toMatchObject({command:'SET',reply:{value:{kind:'text',value:'OK'},truncated:false}})
+ await panel.getByRole('button',{name:'Key 浏览器',exact:true}).click()
+ await expect(panel.getByText('profile:1',{exact:true})).toBeVisible()
+ await panel.getByRole('button',{name:'命令台',exact:true}).click()
+ await expect(console.locator('.history-row')).toHaveCount(2)
+ await console.getByRole('button',{name:'清空历史',exact:true}).click()
+ await expect(console.locator('.history-row')).toHaveCount(0)
 })

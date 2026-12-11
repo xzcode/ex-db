@@ -4,6 +4,7 @@ import { t } from '../i18n'
 import { currentSqlStatement,sqlStatements } from '../../shared/sql-statements'
 import {sqlFunctionContext} from '../../shared/sql-function-context'
 import { sqlContext,sqlKeywords,dialectFunctions,sqlFunctionArgs,mongoSuggestions,redisSuggestions } from '../../shared/editor-completion'
+import {redisConsoleSuggestions,redisConsoleSignature} from '../../shared/redis-console'
 import {mongoConstructors} from '../../shared/mongo-query-script'
 import {mongoCollectionSignatures,mongoCursorSignatures,type MongoSignature} from '../../shared/mongo-completion'
 import { preferences } from '../preferences'
@@ -88,6 +89,10 @@ if (!monaco.languages.getLanguages().some(language=>language.id==='dbex-mongo-sc
   ],comment:[[/[^*/]+/,'comment'],[/\*\//,'comment','@pop'],[/[*/]/,'comment']]}})
  monaco.languages.setLanguageConfiguration('dbex-mongo-script',{comments:{lineComment:'//',blockComment:['/*','*/']},brackets:[['{','}'],['[',']'],['(',')']],autoClosingPairs:[{open:'{',close:'}'},{open:'[',close:']'},{open:'(',close:')'},{open:'"',close:'"'},{open:"'",close:"'"}]})
 }
+if(!monaco.languages.getLanguages().some(language=>language.id==='dbex-redis-command')){
+ monaco.languages.register({id:'dbex-redis-command'})
+ monaco.languages.setMonarchTokensProvider('dbex-redis-command',{tokenizer:{root:[[/^\s*[A-Za-z]+/,'keyword'],[/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/,'string'],[/-?\d+(?:\.\d+)?/,'number']]}})
+}
 function applyTheme() {
   const theme=document.documentElement.dataset.theme||'dark'
   const light=theme==='light'||theme==='soft-light'||theme==='classic-light'
@@ -141,7 +146,7 @@ onMounted(() => {
   }
   function provider(language:string){
     return monaco.languages.registerCompletionItemProvider(language,{
-      triggerCharacters:language==='sql'?['.',' ']:language==='dbex-mongo-script'?['.','$','"',"'"]:['$','"'],
+      triggerCharacters:language==='sql'?['.',' ']:language==='dbex-mongo-script'?['.','$','"',"'"]:language==='dbex-redis-command'?[' ']:['$','"'],
       provideCompletionItems(model,position){
         if(model!==editor?.getModel()||!preferences.value.completion||activeLanguage()==='plaintext'||props.readonly)return {suggestions:[]}
         const word=model.getWordUntilPosition(position)
@@ -201,7 +206,11 @@ onMounted(() => {
         }else if(props.completionKind==='mongodb'){
           add(mongoSuggestions,kinds.Keyword,'1')
           add(props.suggestions||[],kinds.Field,'2')
-        }else if(props.completionKind==='redis')add(redisSuggestions,kinds.Keyword,'1')
+        }else if(language==='dbex-redis-command'){
+          for(const name of redisConsoleSuggestions(prefix))entries.push({label:name,kind:kinds.Keyword,detail:redisConsoleSignature(name)||undefined,insertText:name,range,sortText:'0'+name})
+        }else if(props.completionKind==='redis'){
+          add(redisSuggestions,kinds.Keyword,'1')
+        }
         return {suggestions:entries}
       }
     })
@@ -241,7 +250,7 @@ onMounted(() => {
     return {value:{signatures:[{label:call.name+'('+call.args.join(', ')+')',parameters:call.args.map(label=>({label}))}],activeSignature:0,activeParameter:call.activeParameter},dispose(){}}
    }
   })
-  completion=[provider('sql'),provider('json'),provider('dbex-mongo-script'),hints,sqlHints]
+  completion=[provider('sql'),provider('json'),provider('dbex-mongo-script'),provider('dbex-redis-command'),hints,sqlHints]
   observer = new MutationObserver(applyTheme)
   observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
 })

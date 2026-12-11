@@ -17,6 +17,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { DatabaseOperation, ExplorerNode, OperationResult, QuerySnippet, RedisValueType, SessionInfo, SqlRow, SqlValue } from '../shared/types'
 import RedisKeyDesignerDialog from './components/RedisKeyDesignerDialog.vue'
 import RedisMemoryAnalysis from './components/RedisMemoryAnalysis.vue'
+import RedisCommandConsole from './components/RedisCommandConsole.vue'
 import {canDesignObject} from '../shared/database-admin'
 import CodeEditor from './components/CodeEditor.vue'
 import MariaObjectDialog from './components/MariaObjectDialog.vue'
@@ -239,7 +240,8 @@ const redisTtl = ref(-1)
 const redisLoadedKey=ref(''),redisOriginalTtl=ref(-1),redisQuickDirty=computed(()=>!!redisDetail.value&&redisLoadedKey.value===redisKey.value&&(redisDetail.value.redisType==='string'&&!redisDetail.value.truncated&&redisText.value!==(redisDetail.value.value||'')||redisTtl.value!==redisOriginalTtl.value))
 function guardRedisDraft(){if(!redisQuickDirty.value)return true;error.value='请先保存或撤销 Redis 值与 TTL 修改。';return false}
 function resetRedisQuick(){if(redisDetail.value){redisText.value=redisDetail.value.value||'';redisTtl.value=redisOriginalTtl.value}error.value=''}
-const redisCommand = ref('["PING"]')
+const redisCommand = ref('PING')
+const redisConsoleNeedsRefresh=ref(false)
 const redisMutation = ref('HSET')
 const redisArguments = ref('["field", "value"]')
 let generation = 0
@@ -1637,12 +1639,11 @@ async function deleteKeys() {
   if (!keys.length||!guardRedisDraft()||!await confirmWrite('批量删除 Redis Key', `将删除当前页选中的 ${keys.length} 个 Key：\n${keys.slice(0, 15).join('\n')}${keys.length > 15 ? '\n…' : ''}`)) return
   if (await execute({ action: 'redis.delete', keys, confirmed: true }, false)) await scanRedis('0','first')
 }
-async function runRedisCommand() {
-  try {
-    const args = stringArgs(redisCommand.value)
-    if (props.session.writable && !await confirmWrite('执行 Redis 命令', redisCommand.value)) return
-    await execute({ action: 'redis.command', args, confirmed: props.session.writable })
-  } catch (reason) { setError(reason) }
+async function runRedisCommand(args:string[],write:boolean){
+ if(busy.value||!guardRedisDraft())return null
+ if(write&&!canWrite.value)return null
+ if(write)redisConsoleNeedsRefresh.value=true
+ return await execute({action:'redis.command',args,nativeReply:true,confirmed:write},false)
 }
 function checkRow(index: number) {
   if (!checked.value.includes(index) && checked.value.length >= 100) { error.value = '每批最多选择 100 个明确 Key'; return }
@@ -1653,6 +1654,7 @@ async function changeTab(value: WorkbenchTab) {
   if(!guardGridDraft()||!guardRedisDraft())return
   tab.value = validWorkbenchTab(props.session.kind,value,props.node?.readOnly); selectedRow.value = -1
   if (value === 'structure') await loadStructure()
+  else if(value==='data'&&isRedis.value&&redisConsoleNeedsRefresh.value){redisConsoleNeedsRefresh.value=false;await scanRedis('0','first')}
   else if (value === 'data' && hasEntity.value) await loadData()
 }
 watch(redisKey, () => { redisDetail.value=null;redisLoadedKey.value='';redisText.value='';redisOriginalTtl.value=redisTtl.value=-1;redisType.value='string' },{flush:'sync'})
@@ -1779,15 +1781,14 @@ onBeforeUnmount(() => { disposed = true; generation++; if (inspectionTimer) clea
       <div class="editor-toolbar"><button class="btn primary" :disabled="busy || !hasEntity" @click="runAggregation">{{ t('运行 Aggregation') }}</button><button class="btn secondary" :disabled="busy||!hasEntity||gridDirty" @click="openPipelineDesigner">{{t('聚合管道设计器')}}</button><span class="muted-text">{{ t('EJSON 管道 · 禁止 $out / $merge · 最多') }} {{ limit }} {{ t('条') }}</span></div>
       <p v-if="mongoRecovery.error.value && tab==='aggregation'" class="compact-help">{{ t(mongoRecovery.error.value) }}</p><div v-if="mongoRecovery.available.value && tab==='aggregation'" class="recovery-banner"><span>{{ t('发现未恢复的查询草稿') }}</span><button class="btn secondary small" @click="mongoRecovery.restore">{{ t('恢复草稿') }}</button><button class="btn secondary small" @click="mongoRecovery.dismiss">{{ t('放弃草稿') }}</button></div><div class="query-editor"><CodeEditor v-model="pipeline" language="json" completion-kind="mongodb" :suggestions="result?.columns || []" @execute="runAggregation" /></div>
     </template>
-    <template v-if="isRedis && tab === 'console'">
-      <div class="editor-toolbar"><button class="btn primary" :disabled="busy" @click="runRedisCommand">{{ t('执行命令') }}</button><span class="muted-text">{{ t('JSON 参数数组 · 只读状态仅允许受控读取命令') }}</span></div>
-      <p v-if="redisRecovery.error.value" class="compact-help">{{ t(redisRecovery.error.value) }}</p><div v-if="redisRecovery.available.value" class="recovery-banner"><span>{{ t('发现未恢复的查询草稿') }}</span><button class="btn secondary small" @click="redisRecovery.restore">{{ t('恢复草稿') }}</button><button class="btn secondary small" @click="redisRecovery.dismiss">{{ t('放弃草稿') }}</button></div><div class="query-editor"><CodeEditor v-model="redisCommand" completion-kind="redis" language="json" @execute="runRedisCommand" /></div>
-    </template>
+    <template v-if="isRedis&&tab==='console'"><p v-if="redisRecovery.error.value" class="compact-help">{{t(redisRecovery.error.value)}}</p><div v-if="redisRecovery.available.value" class="recovery-banner"><span>{{t('发现未恢复的查询草稿')}}</span><button class="btn secondary small" @click="redisRecovery.restore">{{t('恢复草稿')}}</button><button class="btn secondary small" @click="redisRecovery.dismiss">{{t('放弃草稿')}}</button></div></template>
+    <RedisCommandConsole v-if="isRedis" v-show="tab==='console'" v-model="redisCommand" :busy="busy" :writable="canWrite" :run="runRedisCommand"/>
     <template v-if="tab === 'structure'">
       <div class="editor-toolbar"><button v-if="canDesignObject(session.kind,node)" class="btn primary" :disabled="busy||session.transaction||gridDirty" @click="emit('designObject')">{{t(isMongo?'设计集合':'设计表')}}</button><button class="btn secondary" :disabled="busy || !hasEntity" @click="loadStructure">{{ t('刷新结构') }}</button><template v-if="capabilities.graphicalIndexes"><button class="btn secondary" :disabled="busy || !hasEntity || !canWrite" @click="openIndexCreation">{{ t('新建索引') }}</button><button v-if="isMongo" class="btn secondary" :disabled="busy||!canWrite||!selectedIndexBaseline" @click="openIndexAlter">{{t('修改索引属性')}}</button><button class="btn danger-text" :disabled="busy || !canWrite || selectedRow < 0" @click="dropIndex">{{ t('删除选中索引') }}</button><button v-if="isMongo" class="btn secondary" :disabled="busy||!hasEntity||!!node?.readOnly" @click="loadIndexStats">{{t('索引使用统计')}}</button></template><span v-if="isMysql" class="muted-text">{{ t('主键：') }}{{ primaryKeys.join(', ') || t('无（记录修改已禁用）') }}</span></div>
       <ResultGrid v-if="structure" :columns="structure.columns" :rows="structure.rows" :selected="selectedRow" :bson-types="isMongo ? structure.bsonTypes : undefined" :documents="isMongo ? structure.documents : undefined" @select="selectedRow = $event" />
       <div v-else class="empty-state"><strong>{{ t('选择表或集合查看结构') }}</strong><span>{{ t('从左侧资源树选择一个对象。') }}</span></div>
     </template>
+    <template v-else-if="isRedis && tab === 'console'"></template>
     <template v-else-if="isRedis && tab === 'data'">
       <div class="editor-toolbar"><input v-model="redisPattern" :aria-label="t('Redis Key 匹配模式')" placeholder="Key pattern: user:*" :disabled="busy" @keyup.enter="scanRedis()" /><select v-model="redisKeyTypeFilter" :aria-label="t('Key 类型筛选')" :disabled="busy"><option v-for="kind in redisKeyTypes" :key="kind" :value="kind">{{kind==='all'?t('全部 Key 类型'):kind}}</option></select><select v-model="redisExpiryFilter" :aria-label="t('过期状态筛选')" :disabled="busy"><option v-for="state in redisExpiryFilters" :key="state" :value="state">{{t(redisExpiryLabels[state])}}</option></select><select v-if="redisNodes.length > 1" v-model="redisNode" :aria-label="t('Cluster 节点')"><option value="">{{ t('默认节点') }}</option><option v-for="nodeName in redisNodes" :key="nodeName" :value="nodeName">{{ nodeName }}</option></select><button class="btn primary" :disabled="busy" @click="scanRedis()">{{ t('扫描 Key') }}</button><button class="btn secondary" :disabled="busy||redisMemoryBusy" @click="openRedisMemory">{{t('内存分析')}}</button><button class="btn secondary" :disabled="busy" @click="openRedisDesigner()">{{t('新建 Key')}}</button><button class="btn secondary" :disabled="busy||!(result?.rows[selectedRow]?.key||redisDetail&&redisKey)" @click="openRedisDesigner(result?.rows[selectedRow]?.key||redisKey)">{{t('设计 Key')}}</button><button class="btn danger-text" :disabled="busy || !canWrite || !checked.length" @click="deleteKeys">{{ t('删除选中') }} {{ checked.length || '' }}</button><button class="btn secondary" :disabled="busy||!canWrite||!checked.length" @click="openRedisBatchTtl">{{t('批量 TTL')}} {{checked.length||''}}</button><template v-if="!session.redisMode||session.redisMode==='standalone'"><button class="btn secondary small" :disabled="busy" @click="guardRedisDraft()&&(fileWizard='import')">{{t('导入 Key 存档')}}</button><button class="btn secondary small" :disabled="busy||redisFilteredExport&&!checked.length" :title="redisFilteredExport?t('按类型或过期状态筛选时仅导出明确选中的 Key。'):undefined" @click="fileWizard='export'">{{t('导出 Key 存档')}}</button></template></div>
       <p class="compact-help">{{t('当前扫描条件')}}: {{appliedRedisScan.pattern}} · {{appliedRedisScan.keyType==='all'?t('全部 Key 类型'):appliedRedisScan.keyType}} · {{t(redisExpiryLabels[appliedRedisScan.expiry])}}<template v-if="appliedRedisScan.node"> · {{appliedRedisScan.node}}</template> · {{t('SCAN 不是快照；空页不代表结束。')}}</p>
