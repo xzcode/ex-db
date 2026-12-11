@@ -8,7 +8,7 @@ import {isMysqlFamily} from './relational-capabilities'
 import {programKinds} from './program-design'
 import {canBatchObject,type ObjectBatchMode} from './object-batch'
 import type {NativeToolTask} from './preferences'
-export type ObjectMenuAction='programs'|'design-program'|'open'|'inspect'|'ddl'|'structure'|'query'|'refresh'|'copy-name'|'copy-qualified'|'schema'|'import'|'export'|'design-table'|'design-collection'|'create-table'|'create-collection'|'rename-table'|'rename-collection'|'drop-collection'|'clear-collection'|'query-copy'|'query-delete'|'query-rename'|'query-import'|'query-export'|'query-export-sql'|'index-target'|'sync-structure'|'transfer-data'|'batch-drop'|'batch-clear'|'batch-truncate'|'batch-copy-structure'|'batch-copy-data'|'group-objects'|NativeToolTask
+export type ObjectMenuAction='programs'|'design-program'|'open'|'inspect'|'ddl'|'structure'|'query'|'refresh'|'copy-name'|'copy-qualified'|'schema'|'import'|'export'|'design-table'|'design-collection'|'create-table'|'create-collection'|'create-view'|'design-view'|'drop-view'|'rename-table'|'rename-collection'|'drop-collection'|'clear-collection'|'query-copy'|'query-delete'|'query-rename'|'query-import'|'query-export'|'query-export-sql'|'index-target'|'sync-structure'|'transfer-data'|'batch-drop'|'batch-clear'|'batch-truncate'|'batch-copy-structure'|'batch-copy-data'|'group-objects'|NativeToolTask
 export const batchMenuModes:Record<string,ObjectBatchMode>={'batch-drop':'drop','batch-clear':'clear','batch-truncate':'truncate','batch-copy-structure':'copy-structure','batch-copy-data':'copy-data'}
 export const batchMenuLabels:Record<ObjectBatchMode,string>={'drop':'删除选中对象','clear':'清空选中对象','truncate':'截断选中表','copy-structure':'复制表（仅结构）','copy-data':'复制表（结构和数据）'}
 export const batchOpenSupported=(n:ExplorerNode)=>['table','collection','view','saved-query','mongo-indexes','mongo-function','gridfs-bucket','clickhouse-dictionary'].includes(n.kind)
@@ -59,10 +59,9 @@ export function objectMenu(kind:DatabaseKind,node:ExplorerNode,saved:boolean,tra
   if(node.category==='collections'){
    add('create-collection','新建集合',{disabled:system||transaction});if(saved&&!system){add('sync-structure','结构同步…',{divider:true});add('transfer-data','数据传输…')}add('import','导入数据',{disabled:system||transaction,divider:true});add('export','导出数据');add('schema','导出结构脚本')
    add('mongo-backup','MongoDump…',{divider:true,disabled:transaction});add('mongo-restore','MongoRestore…',{disabled:system||transaction});add('mongo-import','MongoImport…',{disabled:system||transaction});add('mongo-export','MongoExport…',{disabled:transaction})
-  }else if(node.category==='views'){add('schema','导出结构脚本',{divider:true});add('export','导出数据')}
+  }else if(node.category==='views'){add('create-view','新建视图',{disabled:system||transaction});add('schema','导出结构脚本',{divider:true});add('export','导出数据')}
   else if(node.category==='indexes'){add('index-target','选择集合并管理索引…',{divider:true})}
-  // Server-side JavaScript, arbitrary view DDL and GridFS maintenance
-  // are not offered as fake actions.
+  // Server-side JavaScript and unsupported GridFS maintenance remain unavailable.
   add('refresh','刷新',{divider:true});return items
  }
  if(!catalogInspection(kind,node)){if(mongo&&['mongo-function','gridfs-bucket'].includes(node.kind)){add('open','打开');add('copy-name','复制名称');add('refresh','刷新',{divider:true})}return items}
@@ -80,9 +79,15 @@ export function objectMenu(kind:DatabaseKind,node:ExplorerNode,saved:boolean,tra
   add('batch-drop','删除表',{disabled:transaction,danger:true})
  }
  if(!mongo&&['table','view'].includes(node.kind))add('create-table','新建表',{divider:true,disabled:!canCreateObject(kind,node)||transaction})
+ if(mongo&&node.kind==='view'){
+  const managed=!system&&ordinaryMongoCollection(node.entity||'')
+  add('design-view','设计视图',{disabled:!managed||transaction})
+  add('create-view','新建视图',{disabled:system||transaction})
+  add('drop-view','删除视图',{disabled:!managed||transaction,danger:true})
+ }
  if(mongo&&node.kind==='collection'){
   const managed=!system&&!node.readOnly&&!node.maintenanceRestricted&&!node.metrics?.some(m=>m.label==='已固定'&&m.value==='true')&&ordinaryMongoCollection(node.entity||'')
-  add('create-collection','新建集合',{divider:true,disabled:system||transaction})
+  add('create-collection','新建集合',{divider:true,disabled:system||transaction});add('create-view','新建视图',{disabled:!managed||transaction})
   add('rename-collection','重命名集合',{disabled:!managed||transaction});add('clear-collection','清空集合',{disabled:!managed||transaction,danger:true});add('drop-collection','删除集合',{disabled:!managed||transaction,danger:true})
  }
  if(['table','collection','view'].includes(node.kind)){

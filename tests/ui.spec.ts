@@ -13,6 +13,9 @@ async function installBridge(page: Page) {
     const additionalDbs: Record<string,string[]> = {}
     const createdObjects: Record<string,string[]> = {}
     const renamedObjects: Record<string,string> = {}
+    const mongoViews:Record<string,Record<string,{source:string;pipeline:string;collation:string}>>={}
+    const viewsFor=(database:string)=>mongoViews[database]||(mongoViews[database]={users_view:{source:'users',pipeline:'[{"$match":{"active":true}}]',collation:'{"locale":"simple"}'}})
+
     const rows = [{ id: '1', name: 'Ada', email: 'ada@example.test' }]
     const document = '{"_id":{"$oid":"64b000000000000000000001"},"name":"Ada","createdAt":{"$date":{"$numberLong":"1700000000000"}},"score":{"$numberInt":"7"},"nullable":null,"nested":{"values":[{"$numberLong":"99"},"99"]}}'
     const secondDocument = '{"_id":{"$oid":"64b000000000000000000002"},"name":"Grace","score":"7","nullable":"NULL"}'
@@ -146,7 +149,7 @@ async function installBridge(page: Page) {
         if(id!=='mongo'){const name=renamedObjects[id+':'+database+':users']||'users';return [{ id: database + '-'+name, label: name, database, entity: name, kind: 'table' },...((window as any).__dbexMultiFixture?[{id:database+'-owners',label:'owners',database,entity:'owners',kind:'table'}]:[]),...additions]}
         if(!category)return [['collections','集合'],['views','视图'],['functions','函数'],['indexes','索引'],['pipelines','聚合管道'],['gridfs','GridFS 存储桶'],['queries','查询']].map(([key,label])=>({id:database+'-'+key,label,database,kind:'mongo-category',category:key}))
         if(category==='collections')return [...additions,{id:database+'-users',label:'users',database,entity:'users',kind:'collection',metrics:[{label:'文档数',value:'10'},{label:'数据大小',value:'2048',format:'bytes'}]},...((window as any).__dbexCatalogFixture?[{id:database+'-audit',label:'audit',database,entity:'audit',kind:'collection',metrics:[{label:'文档数',value:'2'},{label:'数据大小',value:'100',format:'bytes'}]}]:[])]
-        if(category==='views')return [{id:database+'-users-view',label:'users_view',database,entity:'users_view',kind:'view',readOnly:true}]
+        if(category==='views')return Object.keys(viewsFor(database)).map(name=>({id:database+'-view-'+name,label:name,database,entity:name,kind:'view',readOnly:true}))
         if(category==='indexes')return [{id:database+'-users-indexes',label:'users',database,entity:'users',kind:'mongo-indexes'}]
         if(category==='gridfs')return [{id:database+'-fs',label:'fs',database,entity:'fs.files',kind:'gridfs-bucket',readOnly:true}]
         if(category==='functions')return [{id:database+'-system.js',label:'system.js',database,entity:'system.js',kind:'mongo-function',readOnly:true}]
@@ -161,6 +164,16 @@ async function installBridge(page: Page) {
         }
         if(op.action==='mysql.partitionInfo')return {columns:['name','method','expression','estimatedRows'],rows:[{name:'p0',method:'HASH',expression:'id',estimatedRows:'9007199254740993'}]}
         if(op.action==='mysql.alterTable'||op.action==='clickhouse.alterTable')return {columns:[],rows:[],message:'表结构已保存'}
+        if(op.action==='mongo.viewDesign'){
+          const definition=viewsFor(op.database)[op.entity]
+          if(!definition)throw Error('MONGO_VIEW: 目标不是视图')
+          return {columns:[],rows:[],mongoView:{database:op.database,entity:op.entity,definition:{...definition},revision:JSON.stringify(definition),editable:true,raw:JSON.stringify({name:op.entity,type:'view',options:{viewOn:definition.source,pipeline:JSON.parse(definition.pipeline),collation:JSON.parse(definition.collation)}})}}
+        }
+        if(op.action==='mongo.previewView')return {...grid([{name:'Ada',score:'9007199254740993'}]),queryReadOnly:true}
+        if(op.action==='mongo.createView'||op.action==='mongo.alterView'){
+          viewsFor(op.database)[op.entity]={...op.definition};return {columns:[],rows:[],message:'视图定义已保存'}
+        }
+        if(op.action==='mongo.dropView'){delete viewsFor(op.database)[op.entity];return {columns:[],rows:[],message:'视图已删除'}}
         if(op.action==='mongo.collectionDesign')return {columns:[],rows:[],collectionDesign:{database:op.database,entity:op.entity,revision:'fixture-collection',identity:'fixture-id',settings:{validator:'{}',validationLevel:'strict',validationAction:'error'},options:'{}',indexes:['{"name":"_id_","key":{"_id":1}}'],writable:true}}
         if(op.action==='mongo.alterCollection')return {columns:[],rows:[],message:'集合结构已保存'}
         if(op.action==='redis.createKey'||op.action==='redis.designKey'||op.action==='redis.editMember')return {columns:[],rows:[],message:'操作已完成'}
@@ -4409,4 +4422,68 @@ test('B5 MongoDB existing TTL and hidden properties use native modify with a rev
  expect(JSON.parse(op.baseline).name).toBe('expires_ttl')
  await expect(dialog).toHaveCount(0)
  expect(await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mongo.dropIndex').length)).toBe(0)
+})
+
+
+test('B5 MongoDB view creation uses the visual pipeline and read-only unsaved preview',async({page})=>{
+ await connect(page,'Mongo Local')
+ await page.locator('.resource-node[data-object-kind="database"]').click()
+ await page.locator('[data-object-category="views"]').click()
+ const list=page.locator('.object-list-panel:visible')
+ await list.getByRole('button',{name:/新建视图/}).click()
+ const dialog=page.getByRole('dialog',{name:'新建视图',exact:true})
+ await dialog.getByLabel('视图名称',{exact:true}).fill('active_view')
+ await dialog.getByLabel('来源集合或视图',{exact:true}).selectOption('users')
+ await dialog.getByRole('button',{name:'聚合管道设计器',exact:true}).click()
+ const designer=page.getByRole('dialog',{name:'聚合管道设计器',exact:true})
+ await designer.getByRole('button',{name:'添加阶段',exact:true}).click()
+ await designer.getByLabel('当前阶段 EJSON',{exact:true}).fill('{"$match":{"score":{"$gte":{"$numberLong":"9007199254740993"}}}}')
+ await designer.getByRole('button',{name:'应用到查询编辑器',exact:true}).click()
+ await dialog.getByRole('button',{name:'预览视图数据',exact:true}).click()
+ await expect(dialog.locator('.view-result')).toContainText('9007199254740993')
+ expect(await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mongo.createView').length)).toBe(0)
+ const preview=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mongo.previewView').at(-1))
+ expect(preview.definition.source).toBe('users')
+ expect(JSON.parse(preview.definition.pipeline)[0].$match.score.$gte.$numberLong).toBe('9007199254740993')
+ const save=dialog.getByRole('button',{name:'审阅并创建',exact:true})
+ await expect(save).toBeDisabled()
+ await dialog.getByRole('button',{name:'启用写入',exact:true}).click()
+ await save.click()
+ await expect(dialog).toHaveCount(0)
+ await expect(list).toContainText('active_view')
+ const created=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mongo.createView').at(-1))
+ expect(created).toMatchObject({database:'app',entity:'active_view',confirmed:true})
+})
+
+test('B5 MongoDB view edit and typed-name drop refresh only the view catalog',async({page})=>{
+ await connect(page,'Mongo Local')
+ await page.locator('.resource-node[data-object-kind="database"]').click()
+ await page.locator('[data-object-category="views"]').click()
+ const list=page.locator('.object-list-panel:visible')
+ await list.getByText('users_view',{exact:true}).click()
+ await list.getByRole('button',{name:'设计视图',exact:true}).click()
+ const editor=page.getByRole('dialog',{name:'设计视图',exact:true})
+ await expect(editor.getByLabel('来源集合或视图',{exact:true})).toHaveValue('users')
+ await expect(editor.getByLabel('视图排序规则',{exact:true})).toBeDisabled()
+ await editor.getByRole('button',{name:'启用写入',exact:true}).click()
+ const save=editor.getByRole('button',{name:'审阅并保存',exact:true})
+ await expect(save).toBeDisabled()
+ await editor.getByLabel('视图聚合管道',{exact:true}).fill('[{"$limit":2}]')
+ await save.click()
+ await expect(editor).toHaveCount(0)
+ const modified=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mongo.alterView').at(-1))
+ expect(modified.baseline.entity).toBe('users_view')
+ expect(JSON.parse(modified.definition.pipeline)).toEqual([{$limit:2}])
+ await list.getByText('users_view',{exact:true}).click()
+ await list.getByRole('button',{name:'删除视图',exact:true}).click()
+ const drop=page.getByRole('dialog',{name:'删除视图',exact:true})
+ const remove=drop.getByRole('button',{name:'删除视图',exact:true})
+ await expect(remove).toBeDisabled()
+ await drop.getByLabel('输入视图名称以确认删除',{exact:true}).fill('users_view')
+ await remove.click()
+ await expect(drop).toHaveCount(0)
+ await expect(list.getByText('users_view',{exact:true})).toHaveCount(0)
+ const calls=await page.evaluate(()=> (window as any).__dbexCalls)
+ expect(calls.filter((c:any)=>c.action==='mongo.dropView').at(-1)).toMatchObject({entity:'users_view',confirmed:true})
+ expect(calls.filter((c:any)=>c.action==='mongo.dropCollection'||c.action==='mongo.clearCollection').length).toBe(0)
 })

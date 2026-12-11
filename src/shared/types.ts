@@ -121,6 +121,7 @@ export interface OperationResult extends DataPreview {
   programObjects?:import('./program-design').ProgramSummary[]
   tableDesign?:import('./object-design').TableDesignSnapshot
   collectionDesign?:import('./collection-design').CollectionDesignSnapshot
+  mongoView?:import('./mongo-view-design').MongoViewSnapshot
   redisBinary?:import('./redis-binary').RedisBinaryPage
   databaseOptions?: import('./database-admin').DatabaseCreationOptions
   inspection?: ObjectInspection
@@ -202,6 +203,11 @@ export type MongoOperation =
   | ({ action: 'mongo.createDatabase'; database: string; initialCollection: string } & Confirmed)
   | ({ action: 'mongo.dropDatabase'; database: string } & Confirmed)
   | ({ action: 'mongo.createCollection';settings?:import('./collection-design').CollectionSettings } & Entity & Confirmed)
+  | ({ action: 'mongo.viewDesign' } & Entity)
+  | ({ action: 'mongo.previewView';definition:import('./mongo-view-design').MongoViewDraft } & Entity)
+  | ({ action: 'mongo.createView';definition:import('./mongo-view-design').MongoViewDraft } & Entity & Confirmed)
+  | ({ action: 'mongo.alterView';definition:import('./mongo-view-design').MongoViewDraft;baseline:import('./mongo-view-design').MongoViewSnapshot } & Entity & Confirmed)
+  | ({ action: 'mongo.dropView';baseline:import('./mongo-view-design').MongoViewSnapshot } & Entity & Confirmed)
   | ({ action: 'mongo.dropCollection' | 'mongo.clearCollection' } & Entity & Confirmed)
   | ({action:'mongo.objectBatch';database:string;mode:import('./object-batch').ObjectBatchMode;items:import('./object-batch').ObjectBatchTarget[]} & Confirmed)
   | ({ action:'mongo.collectionDesign' } & Entity)

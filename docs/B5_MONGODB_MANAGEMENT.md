@@ -12,7 +12,7 @@
 - Three focused unit cases and a real isolated MongoDB 8.0.15 integration case passed: exact Int64 filter, index scan, aggregation plan, native index statistics and rejected write stages; fixture documents remained unchanged.
 - Application typecheck completed and production assets were generated. Two targeted Playwright B5 UI cases passed, preserving the query result and displaying exact per-node statistics in a read-only session.
 - Full candidate CI and release packaging remain outstanding. No master merge or release.
-- View administration, GridFS and other management capabilities remain separate work.
+- GridFS and other management capabilities remain separate work.
 
 
 ## Second increment — visual aggregation pipeline designer
@@ -45,3 +45,20 @@
 - 13/13 focused tests passed with isolated MongoDB 8.0.15, including native compound order, collation, partial EJSON Int64, sparse and TTL, hidden/TTL collMod, stale snapshot rejection and write permission/confirmation. Only disposable fixture data was used; its document count and index identities were retained.
 - Typecheck and production build succeeded. Four targeted Playwright cases passed (syntax help, index statistics, ordered visual/raw creation and guarded native property changes). Full final-head CI and release packaging remain outstanding.
 - References: https://www.mongodb.com/docs/manual/reference/command/collmod/ and https://www.mongodb.com/docs/manual/reference/method/db.collection.createIndex/.
+
+
+## Fourth increment — MongoDB view management
+
+- Native create, inspect, modify and drop operations, with same-database collection/view sources. New views can be opened from database/category/object menus and the view catalog toolbar. Existing view data stays read-only.
+- Reuse the visual aggregation stage designer, raw EJSON editor and bounded isolated preview (50 rows). Preview does not create or modify the view. New views default to simple collation; existing view collation cannot be changed. Native create and collMod preserve exact supported BSON values, with main-process command review and write authorization.
+- Existing view mutations verify the complete original metadata snapshot before executing. Drop requires a typed view name in the renderer, native confirmation, an actual view target, and a preflight check for direct viewOn dependents. The snapshot check is not atomic, and indirect dependencies in arbitrary nested pipelines are not enumerated. MongoDB validates native stage parameters, source relationships and cycles.
+- Unsupported definitions remain inspectable as raw EJSON. No automatic drop/recreate, view rename, materialized views, or write-producing aggregation stages.
+- English and Traditional Chinese labels with the existing fallback architecture.
+
+### Fourth increment verification
+
+- 22 focused/related unit cases passed, one integration case intentionally skipped in that unit run.
+- 17/17 B5 focused cases passed with isolated MongoDB 8.0.15: real preview, create, collMod and drop, exact Int64, write authorization, stale definition and source/dependent-view protection; fixture source document count remained unchanged.
+- Three targeted Playwright cases passed, including existing catalog/read-only view browsing, visual creation and unsaved preview, and native definition edit/typed-name deletion. The local Vite dev server emitted the existing symlink-related Monaco font warning.
+- References: https://www.mongodb.com/docs/manual/core/views/create-view/ and https://www.mongodb.com/docs/manual/core/views/update-view/.
+- Application typecheck and production build succeeded. Full final-head CI and release packaging remain outstanding.

@@ -9,14 +9,14 @@ import type {DatabaseKind,ExplorerNode} from '../../shared/types'
 import {formatBytes} from '../../shared/object-inspection'
 import {programKinds} from '../../shared/program-design'
 import {batchOpenSupported} from '../../shared/object-menu'
-import {canCreateObject,canDesignObject} from '../../shared/database-admin'
+import {canCreateObject,canDesignObject,protectedDatabase} from '../../shared/database-admin'
 import {isQueryFolder,folderQueryMode} from '../../shared/saved-query'
 import {editOrganization,normalizeOrganization,objectIdentity,organizationScope,groupedObjects,selectCatalogRows,type CatalogOrganization} from '../../shared/catalog-organization'
 import {displayOperationError} from '../../shared/confirmation-cancel'
 import {localize} from '../i18n'
 import {collectionColumns,tableColumns,queryColumns,nameColumn,objectMetric,sortedObjects,type CatalogColumn} from '../../shared/object-list'
 const props=defineProps<{kind:DatabaseKind;node?:ExplorerNode;nodes:ExplorerNode[];busy?:boolean;canSaveQueries?:boolean;selectedId?:string;inspectorAvailable?:boolean;transaction?:boolean;connectionId?:string;groupRequest?:{id:number;nodes:ExplorerNode[]}}>()
-const emit=defineEmits<{select:[node?:ExplorerNode];menu:[event:MouseEvent|KeyboardEvent,node:ExplorerNode,nodes?:ExplorerNode[]];open:[node:ExplorerNode];openBatch:[nodes:ExplorerNode[]];refresh:[];query:[];createObject:[];programs:[node?:ExplorerNode];designObject:[node:ExplorerNode];queryAction:[action:'copy'|'delete'|'export'|'export-sql'|'import'|'rename',node?:ExplorerNode,name?:string]}>()
+const emit=defineEmits<{select:[node?:ExplorerNode];menu:[event:MouseEvent|KeyboardEvent,node:ExplorerNode,nodes?:ExplorerNode[]];open:[node:ExplorerNode];openBatch:[nodes:ExplorerNode[]];refresh:[];query:[];createObject:[];createView:[];designView:[node:ExplorerNode];dropView:[node:ExplorerNode];programs:[node?:ExplorerNode];designObject:[node:ExplorerNode];queryAction:[action:'copy'|'delete'|'export'|'export-sql'|'import'|'rename',node?:ExplorerNode,name?:string]}>()
 const query=ref(''),selected=computed(()=>props.selectedId||''),selection=ref<string[]>([]),anchor=ref(''),sortKey=ref('name'),direction=ref<1|-1>(1)
 const scope=computed(()=>[props.kind,props.node?.category||props.node?.kind||'root'].join(':'))
 const scrollHost=ref<HTMLElement>(),viewport=ref(0),draftWidth=ref<{key:string;width:number}>()
@@ -130,6 +130,7 @@ function applyRename(){if(!selectedNode.value||!renameValue.value.trim())return;
   <div class="object-list-toolbar">
    <button class="btn secondary small" type="button" :disabled="busy||!selectedNodes.length||selectedNodes.length>1&&!selectedNodes.every(batchOpenSupported)" @click="selectedNodes.length>1?emit('openBatch',selectedNodes):open(selectedNode)"><span aria-hidden="true">▱</span>{{ t('打开') }}</button>
    <button v-if="canCreateObject(kind,node)" class="btn secondary small" type="button" :disabled="busy||transaction" @click="emit('createObject')"><span aria-hidden="true">＋</span>{{t(kind==='mongodb'?'新建集合':'新建表')}}</button>
+   <template v-if="kind==='mongodb'&&node?.category==='views'&&!protectedDatabase(kind,node.database||'')"><button class="btn secondary small" :disabled="busy||transaction" @click="emit('createView')">＋ {{t('新建视图')}}</button><button class="btn secondary small" :disabled="busy||transaction||selectedNode?.kind!=='view'" @click="selectedNode&&emit('designView',selectedNode)">{{t('设计视图')}}</button><button class="btn danger-text small" :disabled="busy||transaction||selectedNode?.kind!=='view'" @click="selectedNode&&emit('dropView',selectedNode)">{{t('删除视图')}}</button></template>
    <button v-if="canDesignObject(kind,selectedNode)" class="btn secondary small" type="button" :disabled="busy||transaction" @click="selectedNode&&emit('designObject',selectedNode)">{{t(kind==='mongodb'?'设计集合':'设计表')}}</button>
    <button v-if="node?.database&&programKinds(kind).length&&!queryCatalog" class="btn secondary small" :disabled="busy||transaction" @click="emit('programs',selectedNode?.kind==='view'||selectedNode?.kind==='sql-program'?selectedNode:node)">{{t('视图与程序对象')}}</button>
    <button v-if="node?.database" class="btn secondary small" type="button" :disabled="busy" @click="emit('query')"><span aria-hidden="true">＋</span>{{ t('新建查询') }}</button>

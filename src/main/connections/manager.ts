@@ -153,7 +153,7 @@ export class SessionManager {
   async executeQuery(id:string,input:DatabaseOperation):Promise<OperationResult>{
     const session=this.session(id),adapter=databaseAdapter(session.info.kind)
     if(!input||typeof input!=='object'||!adapterAllowsAction(session.info.kind,input.action)||Buffer.byteLength(JSON.stringify(input))>4*1024*1024)throw new Error('INVALID_OPERATION: 不支持的操作')
-    const eligible=['mysql.query','clickhouse.query','mongo.find','mongo.aggregate','mongo.explain','mongo.count','mongo.estimateCount','mongo.indexes'].includes(input.action)
+    const eligible=['mysql.query','clickhouse.query','mongo.find','mongo.aggregate','mongo.previewView','mongo.explain','mongo.count','mongo.estimateCount','mongo.indexes'].includes(input.action)
     const sessionSensitive=input.action==='mysql.query'&&sessionSensitiveSql(input.sql)
     if(!eligible||sessionSensitive||session.info.transaction||adapter.writes(input,session.info.writable))return this.execute(id,input)
     return this.external(id,false,async(config,parent)=>{

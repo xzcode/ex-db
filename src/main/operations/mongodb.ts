@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto'
 import {mongoReadStages} from '../../shared/mongo-read-stages'
+import {normalizeMongoView,mongoViewChanged,type MongoViewDraft,type MongoViewSnapshot} from '../../shared/mongo-view-design'
 import {parseIndexDraft,indexObjectEntries,indexAlterChanges,readIndexBaseline} from '../../shared/mongo-index-design'
 import {normalizeObjectBatch,objectBatchError,type ObjectBatchResult} from '../../shared/object-batch'
 import {validateMaskTarget} from '../../shared/masked-append'
@@ -242,6 +243,24 @@ export class MongoOperations {
     const revision=createHash('sha256').update(JSON.stringify(content)).digest('hex')
     return {...content,revision}
   }
+  private async viewDesign(database:string,entity:string,signal:AbortSignal):Promise<MongoViewSnapshot>{
+    const db=this.client.db(database)
+    const data=await this.readCursor(db.listCollections({name:entity},{nameOnly:false,batchSize:1,timeoutMS:TIMEOUT_MS,signal,raw:true}),1,signal)
+    if(data.truncated||data.documents?.length!==1)throw Error('MONGO_VIEW: 无法完整读取视图定义')
+    const raw=data.documents[0]!,info=BSON.EJSON.parse(raw,{relaxed:false}) as Document
+    if(info.type!=='view'||typeof info.options?.viewOn!=='string'||!Array.isArray(info.options.pipeline))throw Error('MONGO_VIEW: 目标不是视图')
+    const options=info.options
+    const collation=Object.fromEntries(Object.entries(options.collation||{locale:'simple'}).filter(([key])=>key!=='version'))
+    const definition:MongoViewDraft={source:options.viewOn,pipeline:BSON.EJSON.stringify(options.pipeline,{relaxed:false}),collation:BSON.EJSON.stringify(collation,{relaxed:false})}
+    let editable=true
+    try{validateDatabaseName('mongodb',database);validateManagedCollection(entity);normalizeMongoView(entity,definition);mongoFindSettings({collation:definition.collation})}catch{editable=false}
+    const revision=createHash('sha256').update(raw).digest('hex')
+    return {database,entity,definition,revision,editable,raw}
+  }
+  private async viewSource(database:string,entity:string,signal:AbortSignal){
+    const info=(await this.client.db(database).listCollections({name:entity},{nameOnly:true,batchSize:1,timeoutMS:TIMEOUT_MS,signal}).toArray())[0]
+    if(!info||!['collection','view','timeseries'].includes(info.type||''))throw Error('MONGO_VIEW: 来源集合或视图不存在')
+  }
   private async run(operation: MongoOperation, context: OperationContext, signal: AbortSignal): Promise<OperationResult> {
     const database = resourceName(operation.database, '数据库')
     if(operation.action==='mongo.objectBatch'){
@@ -263,6 +282,46 @@ export class MongoOperations {
         }catch(error){batch.failed=item.entity;batch.error=databaseError(error).message;batch.uncertain=true;break}
       }
       return {...emptyResult(batch.failed?'批量对象操作未全部完成':'操作已完成',batch.completed.length),objectBatch:batch}
+    }
+    if(operation.action==='mongo.viewDesign')return {...emptyResult(''),mongoView:await this.viewDesign(database,resourceName(operation.entity,'视图'),signal)}
+    if(operation.action==='mongo.createView'||operation.action==='mongo.alterView'||operation.action==='mongo.dropView'||operation.action==='mongo.previewView'){
+      const preview=operation.action==='mongo.previewView'
+      if(!preview){requireWrite(context);validateDatabaseName('mongodb',database)}
+      const entity=validateManagedCollection(operation.entity),db=this.client.db(database)
+      let actual:MongoViewSnapshot|undefined
+      if(operation.action==='mongo.alterView'||operation.action==='mongo.dropView'){
+        actual=await this.viewDesign(database,entity,signal)
+        if(JSON.stringify(actual)!==JSON.stringify(operation.baseline))throw Error('EDIT_CONFLICT: 视图定义已变更，请刷新后重试')
+      }
+      if(operation.action==='mongo.dropView'){
+        // Refuse known direct viewOn dependencies; MongoDB remains authoritative
+        // for concurrent DDL and more complex pipeline dependencies.
+        const dependencies=db.listCollections({type:'view','options.viewOn':entity},{nameOnly:false,batchSize:1,timeoutMS:TIMEOUT_MS,signal})
+        let dependent:boolean
+        try{dependent=await dependencies.hasNext()}finally{await dependencies.close()}
+        if(dependent)throw Error('MONGO_VIEW: 其他视图依赖此视图')
+        checkAborted(signal)
+        if(!await db.collection(entity).drop({timeoutMS:TIMEOUT_MS}))throw Error('MONGO_VIEW: 视图未删除')
+        return emptyResult('视图已删除')
+      }
+      const definition=normalizeMongoView(entity,operation.definition)
+      const pipeline=parsePipeline(definition.pipeline)
+      const collation=mongoFindSettings({collation:definition.collation}).collation!
+      await this.viewSource(database,definition.source,signal)
+      checkAborted(signal)
+      if(preview){
+        const cursor=db.collection(definition.source).aggregate([...pipeline,{$limit:51}],{collation,maxTimeMS:TIMEOUT_MS,timeoutMS:TIMEOUT_MS,signal,allowDiskUse:false,batchSize:50,raw:true})
+        return {...await this.readCursor(cursor,50,signal),queryReadOnly:true}
+      }
+      if(operation.action==='mongo.createView'){
+        if((await db.listCollections({name:entity},{nameOnly:true,timeoutMS:TIMEOUT_MS,signal}).toArray()).length)throw Error('INVALID_INPUT: 集合名称已存在')
+        await db.createCollection(entity,{viewOn:definition.source,pipeline,collation,timeoutMS:TIMEOUT_MS})
+        return emptyResult('视图已创建')
+      }
+      if(!actual?.editable)throw Error('MONGO_VIEW: 当前视图仅支持查看原始定义')
+      if(!mongoViewChanged(actual,definition))throw Error('MONGO_VIEW: 视图定义没有变化')
+      await db.command({collMod:entity,viewOn:definition.source,pipeline},{timeoutMS:TIMEOUT_MS,signal})
+      return emptyResult('视图定义已保存')
     }
     if(operation.action==='mongo.collectionDesign')return {...emptyResult(''),collectionDesign:await this.collectionDesign(database,resourceName(operation.entity,'集合'),signal)}
     if(operation.action==='mongo.alterCollection'){
