@@ -135,7 +135,7 @@ async function installBridge(page: Page) {
       async editConnection(id: string) { return { config: { ...configs.find(value => value.id === id), password: '', ssh: { enabled: false, host: '', port: 22, username: '', authMode: 'agent' }, tls: { enabled: false } }, secretFields: ['password'] } },
       async deleteConnection(id: string) { calls.push({ action: 'deleteConnection', id }) },
       async trustHostKey() {},
-      async connectSaved(id: string) { if(localStorage.getItem('mock.failed-connection')===id)throw new Error('Fixture unavailable'); const config = configs.find(value => value.id === id)!; sessions[id] = { ...config, id, connectionId: id, displayHost: config.host, writable: false, transaction: false }; return sessions[id] },
+      async connectSaved(id: string) { if(localStorage.getItem('mock.failed-connection')===id)throw new Error('Fixture unavailable'); const config = configs.find(value => value.id === id)!; sessions[id] = { ...config, ...(id==='redis'&&(window as any).__b6TopologyFixture?{redisMode:'cluster'}:{}), id, connectionId: id, displayHost: config.host, writable: false, transaction: false }; return sessions[id] },
       async connectTemporary(config: any) { return { ...config, id: 'temporary', writable: false, transaction: false, displayHost: config.host } },
       async testConnection(config: any, clearSecrets: string[]) { calls.push({ action: 'testConnection', config, clearSecrets }); return '连接成功' },
       async pickConnectionFile(kind: string) { calls.push({ action: 'pickConnectionFile', kind }); return '/test/client.pem' },
@@ -308,6 +308,16 @@ async function installBridge(page: Page) {
           return {columns:['name','key','hidden','expireAfterSeconds'],rows:docs.map(doc=>({name:doc.name,key:JSON.stringify(doc.key),hidden:doc.hidden===undefined?'':String(doc.hidden),expireAfterSeconds:doc.expireAfterSeconds?.$numberInt||''})),documents:docs.map(d=>JSON.stringify(d)),queryReadOnly:true}
         }
         if (op.action === 'mongo.indexes') return grid([{ name: '_id_', key: '{"_id":1}' }])
+        if(op.action==='redis.topology'){
+          const masterA='a'.repeat(40),masterB='b'.repeat(40),replica='c'.repeat(40),failed='d'.repeat(40)
+          const first='127.0.0.1:6379',second='127.0.0.2:6379',source=op.node||first
+          return {columns:[],rows:[],queryReadOnly:true,redisTopology:{mode:'cluster',source,observedAt:'2026-12-11T10:00:00Z',connections:[{endpoint:first,host:'127.0.0.1',port:6379,status:'ready',master:true},{endpoint:second,host:'127.0.0.2',port:6379,status:'ready',master:true}],nodes:[
+            {id:masterA,endpoint:first,host:'127.0.0.1',port:6379,busPort:16379,role:'master',flags:['master'],link:'connected',health:'healthy',self:source===first,slots:[{start:0,end:8191}],slotCount:8192,transitions:[],clientStatus:'ready',scanNode:first},
+            {id:masterB,endpoint:second,host:'127.0.0.2',port:6379,role:'master',flags:['master'],link:'connected',health:'healthy',self:source===second,slots:[{start:8192,end:16383}],slotCount:8192,transitions:[],clientStatus:'ready',scanNode:second},
+            {id:replica,endpoint:'127.0.0.3:6379',host:'127.0.0.3',port:6379,role:'replica',masterId:masterA,flags:['slave'],link:'connected',health:'healthy',self:false,slots:[],slotCount:0,transitions:[]},
+            {id:failed,endpoint:'127.0.0.4:6379',host:'127.0.0.4',port:6379,role:'replica',masterId:masterB,flags:['slave','fail'],link:'disconnected',health:'failed',self:false,slots:[],slotCount:0,transitions:[]}
+          ],cluster:{state:'ok',covered:16384,unassigned:0,conflicting:0,transitions:0,metrics:{cluster_slots_assigned:'16384',cluster_slots_ok:'16384'}}}}
+        }
         if (op.action === 'redis.nodes') return grid([{ id: '127.0.0.1:6379', host: '127.0.0.1', port: '6379', role: 'master' }, { id: '127.0.0.2:6379', host: '127.0.0.2', port: '6379', role: 'master' }])
         if(op.action==='redis.command'&&op.nativeReply){
           const [command,...args]=op.args
@@ -4723,4 +4733,40 @@ test('B6 Redis console native quoting JSON conversion history and guarded writes
  await expect(console.locator('.history-row')).toHaveCount(2)
  await console.getByRole('button',{name:'清空历史',exact:true}).click()
  await expect(console.locator('.history-row')).toHaveCount(0)
+})
+
+
+test('B6 Redis topology shows server roles and slots separately from driver connections and browses a selected master',async({page})=>{
+ await page.evaluate(()=>{(window as any).__b6TopologyFixture=true})
+ await connect(page,'Redis Local')
+ const panel=page.locator('.workbench:visible')
+ await panel.getByLabel('Redis Key 匹配模式').fill('profile:*')
+ await panel.getByRole('button',{name:'扫描 Key',exact:true}).click()
+ await panel.getByLabel('Redis Key 匹配模式').fill('unapplied:*')
+ await panel.getByRole('button',{name:'节点拓扑',exact:true}).click()
+ const dialog=page.getByRole('dialog',{name:'Redis 节点拓扑',exact:true})
+ await expect(dialog.locator('.topology-slot-summary')).toContainText('16384 / 16384')
+ const rows=dialog.locator('.topology-node-grid tbody tr')
+ await expect(rows).toHaveCount(4)
+ const replica=rows.filter({hasText:'127.0.0.3:6379'})
+ await expect(replica).toContainText('副本节点')
+ await expect(replica).toContainText('127.0.0.1:6379')
+ await expect(replica).toContainText('未观察到连接')
+ await expect(replica).toContainText('正常')
+ await replica.click()
+ await expect(dialog.getByRole('button',{name:'浏览此节点 Key',exact:true})).toBeDisabled()
+ await dialog.getByLabel('仅异常节点',{exact:true}).check()
+ await expect(rows).toHaveCount(1)
+ await expect(rows.first()).toContainText('故障')
+ await dialog.getByLabel('仅异常节点',{exact:true}).uncheck()
+ await dialog.getByLabel('观察节点',{exact:true}).selectOption('127.0.0.2:6379')
+ await dialog.getByRole('button',{name:'刷新拓扑',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='redis.topology').at(-1)?.node)).toBe('127.0.0.2:6379')
+ await dialog.getByRole('button',{name:'导出拓扑报告',exact:true}).click()
+ const report=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='export'&&c.name==='redis-topology.json').at(-1))
+ expect(JSON.parse(report.content)).toMatchObject({mode:'cluster',source:'127.0.0.2:6379',cluster:{covered:16384}})
+ await rows.filter({hasText:'127.0.0.2:6379'}).first().click()
+ await dialog.getByRole('button',{name:'浏览此节点 Key',exact:true}).click()
+ await expect(dialog).toHaveCount(0)
+ await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='redis.scan').at(-1))).toMatchObject({node:'127.0.0.2:6379',pattern:'profile:*',cursor:'0'})
 })

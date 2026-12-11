@@ -66,3 +66,22 @@
 - Five targeted B6 Playwright cases passed: native/JSON conversion, command history and export, guarded write request, Key browser preservation, and prior Key/TTL/editor/memory workflows. Main native dialog argument review is implemented but not re-tested by the mocked browser bridge.
 - Final typecheck and production build passed.
 - Fresh comprehensive CI and real Cluster/Sentinel console verification remain required. Next: B6 topology/node management.
+
+## Fifth increment: native node topology and replication inspection
+
+- Read-only topology panel uses CLUSTER NODES and CLUSTER INFO from an existing connected master. Shows announced node address, ID, role, upstream master, flags, link state, slot ranges, migration/import markers, slot coverage, missing and overlapping slots, and selected server metrics. Client pool status is displayed separately from server-reported status; absent client connections are not interpreted as failures.
+- Observer selection, refresh, node search, issue filtering, node details and JSON export. Browse a ready, matched master directly using the previously applied Key filter; do not dial arbitrary addresses from server metadata. Replicas and failed nodes are not treated as writable scan targets. Retain and label the previous snapshot after a refresh error.
+- Standalone and Sentinel show INFO replication from the currently connected data node, including upstream/replica relationships, replication offsets and link state. Sentinel failover is reflected by subsequent refreshes. This is not Sentinel quorum inspection or a cluster-wide synchronized snapshot.
+- Parsing and response budgets reject malformed or excessive topology metadata (up to 512 nodes and bounded response/range counts); replication offsets and epochs preserve decimal text. No resharding, node add/remove, manual failover or configuration mutation. Existing transport, read budget and session permission boundaries remain in force.
+- English and Traditional Chinese labels with existing locale fallback.
+
+### Fifth increment verification
+
+- 37 focused/related unit cases passed; five opt-in real-engine cases skipped in the unit invocation. Parser coverage includes overlap/gaps, migration markers, IPv6 addresses, replica roles, warning/failure states, invalid input, exact offsets and fixed read-only metadata queries.
+- Two real Redis 7.4.12 topology tests passed in an isolated container with three cluster masters and one attached replica, plus a Sentinel primary/replica fixture. Verified all 16,384 slots, actual replica relationships, alternative observer, authenticated proxy routing, cross-slot CRUD/batch TTL, per-node memory samples, native GET replies and primary rediscovery after Sentinel failover without replaying a submitted mutation.
+- Six B6 Playwright regression cases passed, including topology details, fault filtering, observer switching, export and selected-master browsing. Final typecheck and production build passed.
+- Previous console candidate's full Verify EX DB and macOS ad-hoc validation succeeded. Fresh final-head CI remains required; this is not a release.
+
+## B6 completion boundary
+
+All six planned B6 feature groups have been implemented and locally verified. Cluster and Sentinel data-path integration is now exercised with disposable real fixtures. Destructive topology administration, synchronized full-cluster snapshots and Sentinel quorum monitoring remain outside this increment. Next: B7 data editor refinements.

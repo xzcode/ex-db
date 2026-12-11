@@ -135,6 +135,7 @@ export interface OperationResult extends DataPreview {
   redisScanNode?:string
   redisMemorySkippedUnsupported?:boolean
   redisConsoleReply?:import('./redis-console').RedisConsoleReply
+  redisTopology?:import('./redis-topology-inspection').RedisTopologySnapshot
   redisTtlBatch?:import('./redis-key-management').RedisTtlBatchResult
   redisType?: string
   ttl?: number
@@ -253,6 +254,7 @@ export type RedisOperation =
   | ({action:'redis.ttlBatch';keys:string[];ttl:number;policy:import('./redis-key-management').RedisTtlPolicy} & Confirmed)
   | ({ action: 'redis.delete'; keys: string[] } & Confirmed)
   | ({ action: 'redis.command'; args: string[]; nativeReply?:true } & Confirmed)
+  | {action:'redis.topology';node?:string}
   | { action: 'redis.nodes' }
 export type ClickHouseManagementView = 'partitions' | 'mutations' | 'replicas' | 'queries' | 'topology' | 'replicationQueue'
 export type ClickHouseChange =

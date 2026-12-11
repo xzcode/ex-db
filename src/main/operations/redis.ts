@@ -1,3 +1,4 @@
+import {parseRedisClusterTopology,parseRedisReplicationTopology,type RedisTopologyConnection,type RedisTopologyMode} from '../../shared/redis-topology-inspection'
 import {redisConsoleReply} from '../../shared/redis-console'
 import {MUTATIONS,validateRedisCommand,redisCommandWrites} from '../../shared/redis-command-policy'
 export {validateRedisCommand,redisCommandWrites} from '../../shared/redis-command-policy'
@@ -68,7 +69,7 @@ function args(input: unknown): string[] {
   return input
 }
 export class RedisOperations {
-  constructor(private readonly client: Client) {}
+  constructor(private readonly client: Client,private readonly mode:RedisTopologyMode='nodes' in client?'cluster':client.options?.name?'sentinel':'standalone') {}
   private nodes(): Redis[] { return 'nodes' in this.client ? this.client.nodes('master') : [this.client] }
   private node(id?: string): Redis {
     const nodes = this.nodes()
@@ -84,6 +85,27 @@ export class RedisOperations {
   }
   private async run(op: RedisOperation, ctx: Context): Promise<OperationResult> {
     switch (op.action) {
+      case 'redis.topology': {
+        const masters=this.nodes()
+        const selected=op.node===undefined?masters.find(node=>node.status==='ready'):this.node(op.node)
+        if(!selected||selected.status!=='ready')throw Error('REDIS_TOPOLOGY: 当前没有可用的拓扑读取节点')
+        const connected=(node:Redis,master:boolean):RedisTopologyConnection=>({endpoint:node.options.host+':'+node.options.port,host:node.options.host||'',port:node.options.port||0,status:node.status,master})
+        const source=connected(selected,masters.includes(selected))
+        const observedAt=new Date().toISOString()
+        if('nodes' in this.client){
+          const all=this.client.nodes('all')
+          if(all.length>512)throw Error('REDIS_TOPOLOGY: 拓扑响应无效或超出安全预算')
+          const connections=all.map(node=>connected(node,masters.includes(node)))
+          const nodes=await selected.call('CLUSTER','NODES')
+          if(ctx.signal?.aborted)throw Error('CANCELLED: 操作已取消')
+          const info=await selected.call('CLUSTER','INFO')
+          if(typeof nodes!=='string'||typeof info!=='string')throw Error('REDIS_TOPOLOGY: 拓扑响应无效或超出安全预算')
+          return result([],{redisTopology:parseRedisClusterTopology(nodes,info,source.endpoint,connections,observedAt),queryReadOnly:true})
+        }
+        const info=await selected.call('INFO','replication')
+        if(typeof info!=='string')throw Error('REDIS_TOPOLOGY: 拓扑响应无效或超出安全预算')
+        return result([],{redisTopology:parseRedisReplicationTopology(info,this.mode==='sentinel'?'sentinel':'standalone',source,observedAt),queryReadOnly:true})
+      }
       case 'redis.nodes': return result(this.nodes().map(x => ({ id: `${x.options.host}:${x.options.port}`, host: x.options.host || '', port: String(x.options.port), role: 'master', status: x.status })))
       case 'redis.memoryScan':
       case 'redis.scan': {
