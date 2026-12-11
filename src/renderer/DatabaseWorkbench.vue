@@ -21,6 +21,8 @@ import CodeEditor from './components/CodeEditor.vue'
 import MariaObjectDialog from './components/MariaObjectDialog.vue'
 import ResultGrid from './components/ResultGrid.vue'
 import {mongoIndexStatsTable} from '../shared/mongo-index-stats'
+import MongoPipelineDesigner from './components/MongoPipelineDesigner.vue'
+import {splitPipeline} from '../shared/mongo-pipeline-designer'
 import FieldValueDialog from './components/FieldValueDialog.vue'
 import ForeignKeyPicker from './components/ForeignKeyPicker.vue'
 import DataProfileDialog from './components/DataProfileDialog.vue'
@@ -171,6 +173,7 @@ const filterError = ref('')
 const mongoQuery = ref('')
 const filtersActive = computed(() => (databaseCapabilities(props.session.kind).browser==='relational') ? !!appliedMysql.value.raw?.text.trim() || appliedMysql.value.groups.length > 0 || appliedMysql.value.sort.length > 0 : [appliedMongo.value.filter, appliedMongo.value.projection, appliedMongo.value.sort].some(value => { try { return Object.keys(JSON.parse(value || '{}')).length > 0 } catch { return true } }))
 const pipeline = ref('[\n  { "$limit": 100 }\n]')
+const pipelineDesigner=ref<{text:string;version:number;database:string;entity:string;sessionId:string}>()
 const primaryKeys = ref<string[]>([])
 const structure = ref<OperationResult | null>(null)
 const snippets = ref<QuerySnippet[]>([])
@@ -1028,6 +1031,28 @@ async function runQuery(nextOffset = 0) {
     if (next) await remember(text,JSON.stringify(parsed))
   } catch (reason) { setError(reason) }
 }
+function openPipelineDesigner(){
+ if(busy.value||!hasEntity.value||!guardGridDraft())return
+ try{splitPipeline(pipeline.value);pipelineDesigner.value={text:pipeline.value,version:generation,...entity.value,sessionId:props.session.id}}catch(e){setError(e)}
+}
+async function previewPipeline(text:string):Promise<OperationResult>{
+ const target=pipelineDesigner.value
+ if(!target||busy.value||target.version!==generation||target.sessionId!==props.session.id)throw Error('INVALID_OPERATION: 不支持的操作')
+ busy.value=true
+ try{
+  const next=await window.dbex.executeQuery(target.sessionId,{action:'mongo.aggregate',database:target.database,entity:target.entity,pipeline:text,limit:50})
+  if(disposed||target.version!==generation||pipelineDesigner.value!==target)throw Error('CANCELLED: 查询已停止')
+  return next
+ }finally{
+  if(!disposed){busy.value=false;if(pendingSelection){pendingSelection=false;queueMicrotask(()=>{void refreshSelection(generation)})}}
+ }
+}
+function applyPipeline(text:string){
+ const target=pipelineDesigner.value
+ if(!target||busy.value)return
+ if(target.version!==generation||target.sessionId!==props.session.id||target.text!==pipeline.value){setError('EDIT_CONFLICT: 管道编辑器内容已变更');pipelineDesigner.value=undefined;return}
+ pipeline.value=text;pipelineDesigner.value=undefined
+}
 async function runAggregation() {
   if(!guardGridDraft())return
   if (!hasEntity.value) return
@@ -1547,7 +1572,7 @@ watch(()=>props.node?.id,()=>{
   filter.value=remembered?.filter??'{}';projection.value=remembered?.projection??'{}';sort.value=remembered?.sort??'{}';filterMode.value=remembered&&(remembered.filter!=='{}'||remembered.projection!=='{}'||remembered.sort!=='{}')?'text':'builder';filterError.value=''
   totalRows.value=undefined;countLimited.value=false;pageInput.value=1;sqlQuerySummary.value='';sqlQueryParameters.value=[]
   gridDrafts.value=[];generator.value=undefined;masking.value=undefined;multiGeneration.value=false;committedGridRows.value=[];fkPicker.value=undefined;dataProfile.value=undefined;gridHistory.value=[];gridHistoryOpen.value=false;clipboardAppend.value=undefined;sqlInsertFields.value=undefined;bsonCellDialog.value=undefined;inlineCell.value=undefined;columnDraft.value=undefined;fieldDialog.value=undefined;gridLayout.value=undefined;lastGridLayout=undefined;gridUncertain.value=false;gridNeedsRefresh.value=false;gridScope.value={kind:'row',row:-1};
-  edit.value=null;documentView.value=undefined;mongoQuery.value='';result.value=null;structure.value=null;indexStats.value=undefined;primaryKeys.value=[];selectedRow.value=-1;checked.value=[];offset.value=0;editableRows.value=false
+  edit.value=null;documentView.value=undefined;mongoQuery.value='';result.value=null;structure.value=null;indexStats.value=undefined;pipelineDesigner.value=undefined;primaryKeys.value=[];selectedRow.value=-1;checked.value=[];offset.value=0;editableRows.value=false
   if(busy.value){pendingSelection=true;return}
   void refreshSelection(generation)
 },{immediate:true})
@@ -1626,7 +1651,7 @@ onBeforeUnmount(() => { disposed = true; generation++; if (inspectionTimer) clea
       <label class="parameter-line">{{ t('参数') }} <input v-model="parameters" :aria-label="t('SQL 参数 JSON 数组')" placeholder='["value", 123]' spellcheck="false" /><span>{{ t('用 ? 绑定参数；每次仅执行一条 SQL') }}</span></label>
     </template>
     <template v-if="isMongo && tab === 'aggregation'">
-      <div class="editor-toolbar"><button class="btn primary" :disabled="busy || !hasEntity" @click="runAggregation">{{ t('运行 Aggregation') }}</button><span class="muted-text">{{ t('EJSON 管道 · 禁止 $out / $merge · 最多') }} {{ limit }} {{ t('条') }}</span></div>
+      <div class="editor-toolbar"><button class="btn primary" :disabled="busy || !hasEntity" @click="runAggregation">{{ t('运行 Aggregation') }}</button><button class="btn secondary" :disabled="busy||!hasEntity||gridDirty" @click="openPipelineDesigner">{{t('聚合管道设计器')}}</button><span class="muted-text">{{ t('EJSON 管道 · 禁止 $out / $merge · 最多') }} {{ limit }} {{ t('条') }}</span></div>
       <p v-if="mongoRecovery.error.value && tab==='aggregation'" class="compact-help">{{ t(mongoRecovery.error.value) }}</p><div v-if="mongoRecovery.available.value && tab==='aggregation'" class="recovery-banner"><span>{{ t('发现未恢复的查询草稿') }}</span><button class="btn secondary small" @click="mongoRecovery.restore">{{ t('恢复草稿') }}</button><button class="btn secondary small" @click="mongoRecovery.dismiss">{{ t('放弃草稿') }}</button></div><div class="query-editor"><CodeEditor v-model="pipeline" language="json" completion-kind="mongodb" :suggestions="result?.columns || []" @execute="runAggregation" /></div>
     </template>
     <template v-if="isRedis && tab === 'console'">
@@ -1734,6 +1759,7 @@ onBeforeUnmount(() => { disposed = true; generation++; if (inspectionTimer) clea
       </section>
     </div>
     <Teleport to="body"><div v-if="indexStats&&active!==false" class="modal-backdrop" @keydown.esc.stop="indexStats=undefined"><section class="dialog mongo-index-dialog" style="width:min(1000px,94vw);height:min(680px,90vh);display:flex;flex-direction:column" role="dialog" aria-modal="true" :aria-label="t('索引使用统计')"><header class="dialog-header"><div><span class="eyebrow">{{indexStats.source}}</span><h2>{{t('索引使用统计')}}</h2></div><button class="icon-button" :aria-label="t('关闭')" @click="indexStats=undefined">×</button></header><p class="compact-help">{{t('统计来自服务器返回的各节点及起始时间，不代表索引永久使用次数。隐藏索引仍可能参与约束维护。')}}</p><p v-if="indexStatsTable?.incomplete" class="inline-message error">{{t('部分统计结果不完整。')}}</p><div style="flex:1;min-height:0;overflow:auto"><ResultGrid :columns="indexStatsTable?.columns||[]" :rows="indexStatsTable?.rows||[]"/></div><footer class="dialog-footer"><button class="btn secondary" :disabled="!indexStats.data.documents||indexStatsTable?.incomplete" @click="exportIndexStats">{{t('导出当前页 JSON')}}</button><button class="btn primary" @click="indexStats=undefined">{{t('关闭')}}</button></footer></section></div></Teleport>
+    <MongoPipelineDesigner v-if="pipelineDesigner&&active!==false" :source="entityTitle()" :pipeline="pipelineDesigner.text" :busy="busy" :preview="previewPipeline" @apply="applyPipeline" @close="pipelineDesigner=undefined"/>
     <div v-if="indexDialog" class="modal-backdrop">
       <section class="dialog mongo-index-dialog" role="dialog" aria-modal="true" aria-labelledby="index-title">
         <header class="dialog-header"><h2 id="index-title">{{ t('创建 MongoDB 索引') }}</h2><div class="index-dialog-actions"><button type="button" class="btn secondary small" :disabled="busy" :aria-expanded="indexHelpOpen" @click="indexHelpOpen=!indexHelpOpen"><span aria-hidden="true">ⓘ</span> {{ t('语法帮助') }}</button><button class="icon-button" :disabled="busy" :aria-label="t('关闭')" @click="indexDialog=false">×</button></div></header>

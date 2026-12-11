@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto'
+import {mongoReadStages} from '../../shared/mongo-read-stages'
 import {normalizeObjectBatch,objectBatchError,type ObjectBatchResult} from '../../shared/object-batch'
 import {validateMaskTarget} from '../../shared/masked-append'
 import {mongoProfilePipeline,readMongoServerProfile} from '../../shared/mongo-profile'
@@ -13,7 +14,7 @@ import { mongoDefinition } from './mongo-definition'
 import { boundedText, checkAborted, databaseError, displayCell, emptyResult, MAX_BYTES, MAX_ROWS, MAX_VALUE_BYTES, page, plainObject, requireWrite, resourceName, TIMEOUT_MS, type OperationContext } from './common'
 
 const FORBIDDEN_OPERATORS = new Set(['$where', '$function', '$accumulator', '$out', '$merge'])
-const READ_STAGES = new Set(['$addFields', '$bucket', '$bucketAuto', '$collStats', '$count', '$densify', '$documents', '$facet', '$fill', '$geoNear', '$graphLookup', '$group', '$indexStats', '$limit', '$lookup', '$match', '$project', '$redact', '$replaceRoot', '$replaceWith', '$sample', '$search', '$searchMeta', '$set', '$setWindowFields', '$skip', '$sort', '$sortByCount', '$unionWith', '$unset', '$unwind', '$vectorSearch'])
+const READ_STAGES = new Set<string>(mongoReadStages)
 
 export function parseEjson(text: unknown, label: string): unknown {
   const source = boundedText(text, label)

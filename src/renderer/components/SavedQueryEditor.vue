@@ -10,6 +10,8 @@ import CodeEditor from './CodeEditor.vue'
 import QuerySplit,{type QueryLayout} from './QuerySplit.vue'
 import QueryResultPanel from './QueryResultPanel.vue'
 import QueryPlanDialog from './QueryPlanDialog.vue'
+import MongoPipelineDesigner from './MongoPipelineDesigner.vue'
+import {openPipelineScript,pipelineScript} from '../../shared/mongo-pipeline-designer'
 import {supportsQueryPlan,explainStatement,parseQueryPlan,type QueryPlan} from '../../shared/query-plan'
 import {mongoExplainOperation,parseMongoQueryPlan} from '../../shared/mongo-query-plan'
 import {resultTabLabel} from '../../shared/query-result-names'
@@ -56,6 +58,7 @@ const sqlGridMap=computed(()=>Object.fromEntries(sqlGridDrafts.value.map(d=>[cel
 const editDialogOpen=computed(()=>!!resultEdit.value||!!sqlEdit.value||sqlGridMode.value)
 const batchResults=ref<QueryBatchResult>(),batchIndex=ref(0),continueReadErrors=ref(false)
 const planDialog=ref<{plan:QueryPlan;sql:string;source:string;durationMs?:number}>()
+const pipelineDesigner=ref<{entity:string;pipeline:string;original:string;sessionId:string;database:string;entities?:string[]}>()
 const resultPanel=ref<InstanceType<typeof QueryResultPanel>>()
 const canExplain=computed(()=>(mode==='sql'&&supportsQueryPlan(executionSession.value.kind)||mode!=='sql'&&executionSession.value.kind==='mongodb')&&!executionSession.value.transaction&&executionAvailable.value&&!busy.value&&loaded.value&&!editDialogOpen.value&&!targetDialog.value)
 const result=ref<OperationResult>(),offset=ref(0),limit=ref<number>(pageSizeFor(preferences.value,executionSession.value.kind))
@@ -363,6 +366,7 @@ async function refreshExecutionMetadata(){
 }
 function clearExecutionResult(){
  planDialog.value=undefined
+ pipelineDesigner.value=undefined
  clearSqlGrid()
  applied.value=undefined;appliedMongoPlan.value=undefined;sqlEditSource.value=undefined;sqlEdit.value=undefined;resultEdit.value=undefined;batchResults.value=undefined
  result.value=undefined;offset.value=0;visited.value=[];executedQuery.value='';runId.value++
@@ -470,7 +474,7 @@ async function submitName(){
 }
 function openSaveAs(){if(!closeDialog.value)showNameDialog('copy')}
 function requestClose():Promise<boolean>{
- if(busy.value||!loaded.value||nameDialog.value||resolveClose||disposed)return Promise.resolve(false)
+ if(busy.value||!loaded.value||nameDialog.value||pipelineDesigner.value||resolveClose||disposed)return Promise.resolve(false)
  if(!dirty.value)return Promise.resolve(true)
  closeError.value='';closeDialog.value=true
  void nextTick(()=>closeCancel.value?.focus())
@@ -493,7 +497,7 @@ async function discardAndClose(){
 }
 defineExpose({requestClose})
 function shortcut(event:KeyboardEvent){
- if(!props.active||editDialogOpen.value||nameDialog.value||closeDialog.value||planDialog.value||historyDialog.value||parameterDialog.value||targetDialog.value)return
+ if(!props.active||editDialogOpen.value||nameDialog.value||closeDialog.value||planDialog.value||pipelineDesigner.value||historyDialog.value||parameterDialog.value||targetDialog.value)return
  const digit=/^Digit([0-9])$/.exec(event.code)?.[1]||(/^[0-9]$/.test(event.key)?event.key:undefined)
  if(event.altKey&&!event.ctrlKey&&!event.metaKey&&digit!==undefined&&!busy.value){
   event.preventDefault();event.stopPropagation();const index=digit==='0'?9:Number(digit)-1
@@ -601,6 +605,37 @@ async function explain(){
   }finally{running.value=false;disconnectRequired.value=false}
  })
 }
+function openPipelineDesigner(){
+ if(mode==='sql'||busy.value||!loaded.value||!executionAvailable.value||editDialogOpen.value)return
+ try{
+  const original=script.value
+  const base={original,sessionId:executionSession.value.id,database:database.value}
+  if(!original.trim()){
+   pipelineDesigner.value={...base,entity:'',pipeline:'[]',entities:[...new Set(targets.value.map(item=>item.entity||item.label).filter(Boolean))]}
+  }else{
+   const parsed=openPipelineScript(original,database.value)
+   pipelineDesigner.value={...base,entity:parsed.entity,pipeline:parsed.pipeline}
+  }
+ }catch(e){fail(e)}
+}
+async function previewPipeline(text:string,entity:string):Promise<OperationResult>{
+ const target=pipelineDesigner.value
+ if(!target||busy.value||!executionAvailable.value||target.sessionId!==executionSession.value.id||target.database!==database.value||!(target.entities?target.entities.includes(entity):target.entity===entity))throw Error('INVALID_OPERATION: 不支持的操作')
+ busy.value=true
+ try{
+  const data=await window.dbex.executeQuery(target.sessionId,{action:'mongo.aggregate',database:target.database,entity,pipeline:text,limit:50})
+  if(disposed||pipelineDesigner.value!==target||!executionAvailable.value)throw Error('CANCELLED: 查询已停止')
+  return data
+ }finally{busy.value=false}
+}
+function applyPipeline(text:string,entity:string){
+ const target=pipelineDesigner.value
+ if(!target||busy.value)return
+ if(script.value!==target.original||target.sessionId!==executionSession.value.id||target.database!==database.value){fail('EDIT_CONFLICT: 管道编辑器内容已变更');pipelineDesigner.value=undefined;return}
+ if(!(target.entities?target.entities.includes(entity):target.entity===entity))return
+ if(text!==target.pipeline||entity!==target.entity||!target.original.trim())script.value=pipelineScript(entity,text)
+ pipelineDesigner.value=undefined
+}
 async function beautifySelection(){
  if(busy.value||!loaded.value||mode!=='sql'||editDialogOpen.value)return
  const before=editor.value?.selectedText();if(!before)return
@@ -641,6 +676,7 @@ async function exportQuery(format:'json'|'sql'){if(!currentId.value)return;await
   <div class="editor-toolbar">
    <button class="btn primary small" :disabled="busy||!loaded||!executionAvailable||sqlGridMode" @click="execute(undefined,true)">{{ t('运行选中 / 全部') }}</button>
    <button v-if="mode==='sql'" class="btn secondary small" :disabled="busy||!loaded||!executionAvailable||sqlGridMode" @click="execute(undefined,false,true)">{{t('运行当前语句')}}</button><button v-if="mode==='sql'&&supportsQueryPlan(executionSession.kind)||mode!=='sql'&&executionSession.kind==='mongodb'" class="btn secondary small" :disabled="!canExplain" @click="explain">{{t('执行计划')}}</button><button v-if="mode==='sql'" class="btn secondary small" :disabled="busy||!loaded||executionSession.transaction||!executionAvailable||sqlGridMode" @click="executeBatch()">{{t('批量查询（只读）')}}</button><label v-if="mode==='sql'" class="inline-field" :title="t('仅在可识别的普通数据库错误后继续；取消、超时和连接错误仍停止。')"><input v-model="continueReadErrors" type="checkbox" :disabled="busy||!loaded||executionSession.transaction"/>{{t('只读批次出错后继续')}}</label><button v-if="mode==='sql'&&!clickhouse" class="btn secondary small" :disabled="busy||!loaded||!executionAvailable||!executionSession.writable||executionSession.transaction||sqlGridMode" @click="executeBatch(true)">{{t('执行读写脚本')}}</button><button v-if="running" class="btn secondary small" :disabled="stopRequested" @click="cancel">{{t(scriptRunning?(stopRequested?'正在等待当前语句结束':'停止后续语句'):disconnectRequired?'取消并断开':'停止查询')}}</button>
+   <button v-if="mode!=='sql'" class="btn secondary small" :disabled="busy||!loaded||!executionAvailable||editDialogOpen" @click="openPipelineDesigner">{{t('聚合管道设计器')}}</button>
    <label class="inline-field query-page-size"><span>{{ t('每页') }}</span><input v-model.number="limit" type="number" min="1" max="500" :aria-label="t('每页')" :disabled="busy"/></label>
    <span class="toolbar-spacer"></span>
    <template v-if="mode==='sql'&&!clickhouse"><button class="btn secondary small" :disabled="busy||!executionAvailable||!executionSession.writable||executionSession.transaction||sqlGridMode" @click="transaction('mysql.begin')">{{ t('开始事务') }}</button><button class="btn secondary small" :disabled="busy||!executionAvailable||!executionSession.transaction||sqlGridMode" @click="transaction('mysql.commit')">{{ t('提交') }}</button><button class="btn secondary small" :disabled="busy||!executionAvailable||!executionSession.transaction||sqlGridMode" @click="transaction('mysql.rollback')">{{ t('回滚') }}</button></template>
@@ -673,6 +709,7 @@ async function exportQuery(format:'json'|'sql'){if(!currentId.value)return;await
    <footer class="dialog-footer"><button class="btn secondary" :disabled="busy" @click="targetDialog=false">{{t('取消')}}</button><button class="btn primary" :disabled="busy||!candidateSession||candidateSession.transaction||!targetDatabase" @click="applyTarget">{{t('切换执行目标')}}</button></footer>
   </section></div></Teleport>
   <SqlResultEditDialog v-if="sqlEdit&&sqlEditSource&&result&&active" :key="sqlEdit.run+':'+sqlEdit.index" :result="result" :structure="sqlEditSource.structure" :kind="executionSession.kind" :index="sqlEdit.index" :target="sourceLabel+' / '+sqlEditSource.target.database+'.'+sqlEditSource.target.entity" :busy="busy" :error="sqlEdit.error" @close="sqlEdit=undefined" @save="saveSqlEdit"/>
+  <MongoPipelineDesigner v-if="pipelineDesigner&&active" :source="sourceLabel+(pipelineDesigner.entity?' / '+pipelineDesigner.entity:'')" :pipeline="pipelineDesigner.pipeline" :entity="pipelineDesigner.entity" :entities="pipelineDesigner.entities" :busy="busy" :preview="previewPipeline" @apply="applyPipeline" @close="pipelineDesigner=undefined"/>
   <QueryPlanDialog v-if="planDialog&&active" v-bind="planDialog" @close="planDialog=undefined"/>
   <QueryHistoryDialog v-if="historyDialog&&active" :session="executionSession" :database="database" @close="historyDialog=false" @load="loadHistory"/>
   <QueryParameterDialog v-if="parameterDialog&&active" :model-value="parameters" :named="clickhouse" @close="parameterDialog=false" @apply="value=>{parameters=value;parameterDialog=false}"/>
