@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto'
+import {verifiedGridFs,gridFsFileFilter,deleteGridFs} from './mongo-gridfs'
 import {mongoReadStages} from '../../shared/mongo-read-stages'
 import {normalizeMongoView,mongoViewChanged,type MongoViewDraft,type MongoViewSnapshot} from '../../shared/mongo-view-design'
 import {parseIndexDraft,indexObjectEntries,indexAlterChanges,readIndexBaseline} from '../../shared/mongo-index-design'
@@ -263,6 +264,17 @@ export class MongoOperations {
   }
   private async run(operation: MongoOperation, context: OperationContext, signal: AbortSignal): Promise<OperationResult> {
     const database = resourceName(operation.database, '数据库')
+    if(operation.action==='mongo.gridfsList'){
+      const {files}=await verifiedGridFs(this.client,database,operation.entity,signal)
+      const {limit,offset}=page(operation)
+      const cursor=files.find(gridFsFileFilter(operation.search),{sort:{uploadDate:-1,_id:-1},skip:offset,limit:limit+1,batchSize:Math.min(limit+1,50),raw:true,timeoutMS:TIMEOUT_MS,signal})
+      const result=await this.readCursor(cursor,limit,signal)
+      return {...result,queryReadOnly:true,...(result.truncationReason==='page'?{nextOffset:offset+result.rows.length}:{})}
+    }
+    if(operation.action==='mongo.gridfsDelete'){
+      await deleteGridFs(this.client,database,operation.entity,operation.baseline,context)
+      return emptyResult('GridFS 文件已删除',1)
+    }
     if(operation.action==='mongo.objectBatch'){
       requireWrite(context)
       const {mode,items}=normalizeObjectBatch('mongodb',database,operation.mode,operation.items),db=this.client.db(database)

@@ -164,6 +164,11 @@ async function installBridge(page: Page) {
         }
         if(op.action==='mysql.partitionInfo')return {columns:['name','method','expression','estimatedRows'],rows:[{name:'p0',method:'HASH',expression:'id',estimatedRows:'9007199254740993'}]}
         if(op.action==='mysql.alterTable'||op.action==='clickhouse.alterTable')return {columns:[],rows:[],message:'表结构已保存'}
+        if(op.action==='mongo.gridfsList'){
+          const files=[{_id:{$oid:'507f1f77bcf86cd799439011'},filename:'fixture.bin',length:{$numberLong:'1048593'},uploadDate:{$date:{$numberLong:'1700000000000'}},chunkSize:{$numberInt:'261120'},metadata:{type:'test'}}].filter(doc=>doc.filename.includes(op.search||'')&&!(window as any).__gridfsDeleted)
+          return {...grid(files.map(doc=>({_id:doc._id.$oid,filename:doc.filename,length:doc.length.$numberLong,uploadDate:'2023-11-14',chunkSize:'261120',metadata:'{"type":"test"}'}))),documents:files.map(doc=>JSON.stringify(doc)),queryReadOnly:true}
+        }
+        if(op.action==='mongo.gridfsDelete'){(window as any).__gridfsDeleted=true;return {columns:[],rows:[],affectedRows:1,message:'GridFS 文件已删除'}}
         if(op.action==='mongo.viewDesign'){
           const definition=viewsFor(op.database)[op.entity]
           if(!definition)throw Error('MONGO_VIEW: 目标不是视图')
@@ -308,6 +313,7 @@ async function installBridge(page: Page) {
         if (op.action === 'redis.get') return { ...grid([{ value: 'hello' }]), value: 'hello', redisType: 'string', ttl: -1, length: 5, truncated: false }
         return { columns: [], rows: [], affectedRows: 1, message: '操作已完成' }
       },
+      async startGridFsTransfer(id:string,input:any){calls.push({sessionId:id,action:'startGridFsTransfer',...input});fileJob={id:'fixture-gridfs-job',direction:input.direction==='upload'?'import':'export',state:'running',read:0,committed:0,skipped:0,bytes:0,totalBytes:120,rowsKnown:false,file:'fixture.bin'};return {...fileJob}},
       async startClickHouseFileTransfer(id:string,input:any){calls.push({sessionId:id,action:'startClickHouseFileTransfer',...input});fileJob={id:'fixture-ch-file',direction:input.direction,state:'running',read:0,committed:0,skipped:0,bytes:0,rowsKnown:false,file:'fixture.'+input.format};return {...fileJob}},
       async clickhouseTransfer(id:string,input:any){calls.push({sessionId:id,action:'clickhouseTransfer',...input});return {bytes:1024}},
       async executeScriptBatch(id:string,request:any){
@@ -4486,4 +4492,49 @@ test('B5 MongoDB view edit and typed-name drop refresh only the view catalog',as
  const calls=await page.evaluate(()=> (window as any).__dbexCalls)
  expect(calls.filter((c:any)=>c.action==='mongo.dropView').at(-1)).toMatchObject({entity:'users_view',confirmed:true})
  expect(calls.filter((c:any)=>c.action==='mongo.dropCollection'||c.action==='mongo.clearCollection').length).toBe(0)
+})
+
+
+test('B5 GridFS workbench searches and displays exact metadata, downloads read-only and guards deletion',async({page})=>{
+ await connect(page,'Mongo Local')
+ await page.locator('.resource-node[data-object-kind="database"]').click()
+ await page.locator('[data-object-category="gridfs"]').click()
+ await page.locator('[data-object-kind="gridfs-bucket"]').click()
+ const panel=page.locator('.gridfs-workbench:visible')
+ await expect(panel).toContainText('fixture.bin')
+ await expect(panel.getByRole('button',{name:'上传文件',exact:true})).toBeDisabled()
+ await panel.getByLabel('搜索文件名',{exact:true}).fill('missing')
+ await panel.getByRole('button',{name:'搜索',exact:true}).click()
+ await expect(panel.getByText('fixture.bin',{exact:true})).toHaveCount(0)
+ await panel.getByLabel('搜索文件名',{exact:true}).fill('fixture')
+ await panel.getByRole('button',{name:'搜索',exact:true}).click()
+ await panel.getByText('fixture.bin',{exact:true}).click()
+ await expect(panel.getByRole('button',{name:'删除文件',exact:true})).toBeDisabled()
+ await panel.getByRole('button',{name:'文件元数据',exact:true}).click()
+ const meta=page.getByRole('dialog',{name:'文件元数据',exact:true})
+ await expect(meta).toContainText('507f1f77bcf86cd799439011')
+ await expect(meta).toContainText('1048593')
+ await meta.locator('.dialog-footer').getByRole('button',{name:'关闭',exact:true}).click()
+ await panel.getByRole('button',{name:'下载文件',exact:true}).click()
+ await expect(panel).toContainText('传输完成')
+ const down=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='startGridFsTransfer').at(-1))
+ expect(down.direction).toBe('download');expect(JSON.parse(down.baseline)._id.$oid).toBe('507f1f77bcf86cd799439011')
+ await panel.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await panel.getByRole('button',{name:'上传文件',exact:true}).click()
+ await expect(panel).toContainText('传输完成')
+ const up=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='startGridFsTransfer').at(-1))
+ expect(up.direction).toBe('upload');expect(up.entity).toBe('fs.files');expect(up.path).toBeUndefined()
+ await panel.getByRole('button',{name:'关闭',exact:true}).click()
+ await panel.getByText('fixture.bin',{exact:true}).click()
+ await panel.getByRole('button',{name:'删除文件',exact:true}).click()
+ const remove=page.getByRole('dialog',{name:'删除 GridFS 文件',exact:true})
+ const button=remove.getByRole('button',{name:'删除文件',exact:true})
+ await expect(button).toBeDisabled()
+ await remove.getByLabel('输入文件名以确认删除',{exact:true}).fill('fixture.bin')
+ await button.click()
+ await expect(remove).toHaveCount(0)
+ await expect(panel.getByText('fixture.bin',{exact:true})).toHaveCount(0)
+ const op=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mongo.gridfsDelete').at(-1))
+ expect(op.confirmed).toBe(true)
+ expect(JSON.parse(op.baseline)._id.$oid).toBe('507f1f77bcf86cd799439011')
 })

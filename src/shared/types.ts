@@ -229,6 +229,8 @@ export type MongoOperation =
   | ({ action: 'mongo.createIndex'; keys: string; options?: string } & Entity & Confirmed)
   | ({ action: 'mongo.alterIndex'; baseline:string;changes:import('./mongo-index-design').MongoIndexChanges } & Entity & Confirmed)
   | ({ action: 'mongo.dropIndex'; name: string } & Entity & Confirmed)
+  | ({action:'mongo.gridfsList';search?:string;offset?:number;limit?:number} & Entity)
+  | ({action:'mongo.gridfsDelete';baseline:string} & Entity & Confirmed)
 export type RedisValueType = 'string' | 'hash' | 'list' | 'set' | 'zset' | 'stream'
 export type RedisOperation =
   | {action:'redis.getBinary';key:string;cursor?:string;offset?:number;pattern?:string}
@@ -375,6 +377,7 @@ export interface DbExAPI {
   executeQuery(id:string,operation:DatabaseOperation):Promise<OperationResult>
   cancelQuery(id:string):Promise<boolean>
   execute(sessionId: string, operation: DatabaseOperation): Promise<OperationResult>
+  startGridFsTransfer(sessionId:string,input:import('./mongo-gridfs').GridFsTransferRequest):Promise<import('./file-transfer').FileTransferJob|null>
   startClickHouseFileTransfer(sessionId:string,input:ClickHouseTransfer):Promise<import('./file-transfer').FileTransferJob|null>
   clickhouseTransfer(sessionId:string,input:ClickHouseTransfer):Promise<{bytes:number}|null>
   validateMongoDocument(document: string, original?: string): Promise<void>

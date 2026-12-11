@@ -142,6 +142,11 @@ export class SessionManager {
       return work(config,signal,route)
     })
   }
+  async gridfsTransfer(id:string,input:import('../../shared/mongo-gridfs').GridFsTransferRequest,path:string,parent:AbortSignal,options:import('../operations/mongo-gridfs').GridFsTransferOptions){
+    const session=this.session(id),driver=session.driver
+    if(session.info.kind!=='mongodb'||!driver.gridfsTransfer)throw Error('INVALID_OPERATION: 不支持的操作')
+    return this.external(id,input.direction==='upload',(_config,signal)=>driver.gridfsTransfer!(input,path,{writable:session.info.writable,confirmed:true,signal:AbortSignal.any([parent,signal])},options))
+  }
   async clickhouseTransfer(id:string,input:import('../../shared/types').ClickHouseTransfer,path:string,parent?:AbortSignal,options?:import('../operations/clickhouse-transfer').ClickHouseFileOptions){
     const session=this.session(id),driver=session.driver
     if(session.info.kind!=='clickhouse'||!driver.transfer)throw new Error('INVALID_OPERATION: ClickHouse transfer')

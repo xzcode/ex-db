@@ -12,7 +12,7 @@
 - Three focused unit cases and a real isolated MongoDB 8.0.15 integration case passed: exact Int64 filter, index scan, aggregation plan, native index statistics and rejected write stages; fixture documents remained unchanged.
 - Application typecheck completed and production assets were generated. Two targeted Playwright B5 UI cases passed, preserving the query result and displaying exact per-node statistics in a read-only session.
 - Full candidate CI and release packaging remain outstanding. No master merge or release.
-- GridFS and other management capabilities remain separate work.
+- Remaining unsupported MongoDB administration capabilities are documented by increment below.
 
 
 ## Second increment — visual aggregation pipeline designer
@@ -62,3 +62,24 @@
 - Three targeted Playwright cases passed, including existing catalog/read-only view browsing, visual creation and unsaved preview, and native definition edit/typed-name deletion. The local Vite dev server emitted the existing symlink-related Monaco font warning.
 - References: https://www.mongodb.com/docs/manual/core/views/create-view/ and https://www.mongodb.com/docs/manual/core/views/update-view/.
 - Application typecheck and production build succeeded. Full final-head CI and release packaging remain outstanding.
+
+
+## Fifth increment — GridFS file management
+
+- Dedicated GridFS workspace for existing paired buckets. Browse and search filename literally (case-insensitive), page through metadata, select by actual file ID, and inspect/copy the original canonical EJSON. Files and chunks are not exposed as editable records in this workspace.
+- Native GridFS streaming upload and download, using main-owned local file dialogs and existing per-window job ownership/cancellation. Upload uses a fresh ObjectId, checks the selected file's identity and size, and never replaces a same-name GridFS file. Read-only sessions may download; uploading and deleting require explicitly enabled write access and main-process confirmation.
+- Downloads use a private sibling staging directory, verify the reviewed metadata and expected byte length, and publish without overwriting an existing destination. Empty files are supported. Remote filenames are sanitized only for the local filename suggestion.
+- Deletion uses the reviewed file ID and exact metadata preflight, then the driver's native GridFS delete. Filename confirmation in the UI and native confirmation precede deletion. Other same-name files are not targeted. Snapshot checks are not atomic; interrupted uploads can leave chunks or an uncertain outcome, and failed deletes may be partial. No automatic retry or claim of rollback. Cancellation cleanup is best effort.
+- Transfer progress reports streamed bytes, not server-committed bytes. One active file job per window. Existing buckets only; no new-bucket creation, whole-bucket drop, metadata editing, orphan repair, checksum verification against a stored server checksum, or unsupported document-valued IDs. The supported list recognizes conventional paired collections; server authorization and driver validation remain authoritative.
+- English and Traditional Chinese labels with existing fallback for other languages.
+
+### Fifth increment verification
+
+- 20 focused/related unit tests passed; one integration case intentionally skipped in that run.
+- 19/19 B5 focused cases passed with isolated MongoDB 8.0.15. The new real GridFS case covers a 1,048,593-byte multi-chunk payload, SHA-256 equality after download, literal filename search and pagination, same-name file isolation, empty files, stale metadata, write guards, source file identity, rejection of missing bucket pairs, pre-cancelled transfer and no-clobber local publication.
+- Two targeted Playwright cases passed: existing classified explorer and dedicated GridFS workflow (read-only download, search/metadata, upload request, progress completion, typed-name deletion). UI uses a mocked bridge; native file dialogs and transfer bytes are verified separately by main-process integration coverage.
+- Application typecheck and production build succeeded; local Vite emitted the existing dependency-symlink Monaco font warning.
+
+## B5 completion boundary
+
+All six planned B5 feature groups are implemented and locally verified. Fresh final-head comprehensive CI and release packaging remain required. This is not a claim of complete Navicat parity. Next: B6 Redis native management.
