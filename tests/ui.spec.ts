@@ -275,6 +275,13 @@ async function installBridge(page: Page) {
         if(op.action==='mysql.query'&&op.sql?.startsWith('EXPLAIN FORMAT=JSON ')){const native=JSON.stringify({query_block:{select_id:1,table:{table_name:'users',access_type:'ALL',rows_examined_per_scan:500,possible_keys:['ix_name'],attached_condition:'name = ?'}}});return {columns:['EXPLAIN'],rows:[{EXPLAIN:native}],rawRows:[{EXPLAIN:native}],queryReadOnly:true,durationMs:3}}
         if(op.action==='mysql.query'&&op.sql?.includes('history_failure'))throw new Error('SQL_POLICY: fixture failure')
         if(op.action==='mysql.query'&&op.sql?.includes('blob_preview'))return {columns:['payload'],rows:[{payload:'base64:AP8B'}],columnTypes:['BLOB'],binaryCells:[{payload:'AP8B'}],queryReadOnly:true,durationMs:3}
+        if(op.action==='mysql.structure'&&(window as any).__b7DeleteFixture)return {...grid([{name:'id',type:'BIGINT',key:'PRI'},{name:'name',type:'VARCHAR(255)',key:''},{name:'email',type:'VARCHAR(255)',key:''}]),primaryKeys:['id'],objectCapabilities:{insert:true,update:true,delete:true,import:true,transactional:true}}
+        if(op.action==='mysql.deleteBatch'){
+          const ids=new Set(op.edits.map((item:any)=>item.key.id))
+          for(let i=rows.length-1;i>=0;i--)if(ids.has(rows[i].id))rows.splice(i,1)
+          return {columns:[],rows:[],gridBatch:{total:op.edits.length,completed:op.edits.length,atomic:true},affectedRows:op.edits.length}
+        }
+        if(op.action==='mongo.deleteBatch')return {columns:[],rows:[],gridBatch:{total:op.originals.length,completed:1,atomic:false,failed:true,uncertain:false,error:'EDIT_CONFLICT: 文档已被修改或删除，请刷新后重试'},affectedRows:1}
         if (op.action === 'mysql.structure') return { ...grid([{ name: 'id', type: 'int', key: 'PRI' }, { name: 'name', type: 'varchar', key: '' }]), primaryKeys: ['id'] }
         if (op.action === 'mysql.browse' && op.countOnly) return { columns: [], rows: [], totalRows: '501', countLimited: false }
         if (op.action === 'mongo.count') return { columns: [], rows: [], totalRows: '401', countLimited: false,queryReadOnly:true }
@@ -4769,4 +4776,48 @@ test('B6 Redis topology shows server roles and slots separately from driver conn
  await dialog.getByRole('button',{name:'浏览此节点 Key',exact:true}).click()
  await expect(dialog).toHaveCount(0)
  await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='redis.scan').at(-1))).toMatchObject({node:'127.0.0.2:6379',pattern:'profile:*',cursor:'0'})
+})
+
+
+test('B7 MySQL record selection previews exact primary keys and requires write access before deleting',async({page})=>{
+ await page.evaluate(()=>{(window as any).__b7DeleteFixture=true})
+ await connect(page,'MySQL Local');await openUsers(page)
+ const panel=page.locator('.workbench:visible')
+ await panel.getByLabel('选择第 1 行',{exact:true}).check()
+ const remove=panel.getByRole('button',{name:/批量删除记录 ·/})
+ await expect(remove).toBeDisabled()
+ await panel.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await remove.click()
+ const dialog=page.getByRole('dialog',{name:'批量删除记录',exact:true})
+ await expect(dialog).toContainText('{"id":"1"}')
+ expect(await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mysql.deleteBatch').length)).toBe(0)
+ await dialog.getByRole('button',{name:'取消',exact:true}).click()
+ await expect(dialog).toHaveCount(0)
+ await remove.click()
+ await dialog.getByRole('button',{name:'审阅并删除',exact:true}).click()
+ await expect(dialog).toContainText('已删除')
+ const call=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mysql.deleteBatch').at(-1))
+ expect(call).toMatchObject({database:'app',entity:'users',edits:[{key:{id:'1'},original:{id:'1',name:'Ada'}}],confirmed:true})
+ await expect(dialog.getByRole('button',{name:'审阅并删除',exact:true})).toHaveCount(0)
+ await dialog.locator('.dialog-footer').getByRole('button',{name:'关闭',exact:true}).click()
+ await expect(panel.locator('.data-table tbody')).not.toContainText('Ada')
+ expect(await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mysql.deleteBatch').length)).toBe(1)
+})
+test('B7 MongoDB batch delete uses complete documents and surfaces partial conflict without retry',async({page})=>{
+ await connect(page,'Mongo Local');await openUsers(page)
+ const panel=page.locator('.workbench:visible')
+ await panel.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await panel.getByLabel('选择当前页',{exact:true}).check()
+ await panel.getByRole('button',{name:/批量删除记录 ·/}).click()
+ const dialog=page.getByRole('dialog',{name:'批量删除记录',exact:true})
+ await expect(dialog).toContainText('64b000000000000000000001')
+ await dialog.getByRole('button',{name:'审阅并删除',exact:true}).click()
+ await expect(dialog).toContainText('原始记录已变化')
+ const op=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mongo.deleteBatch').at(-1))
+ expect(op.originals.length).toBeGreaterThanOrEqual(2)
+ expect(JSON.parse(op.originals[0])._id.$oid).toBe('64b000000000000000000001')
+ expect(op.confirmed).toBe(true)
+ await expect(dialog.getByRole('button',{name:'审阅并删除',exact:true})).toHaveCount(0)
+ await dialog.locator('.dialog-footer').getByRole('button',{name:'关闭',exact:true}).click()
+ expect(await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mongo.deleteBatch').length)).toBe(1)
 })

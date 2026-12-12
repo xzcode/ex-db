@@ -172,7 +172,8 @@ export interface OperationResult extends DataPreview {
 }
 interface Confirmed { confirmed?: boolean }
 interface Entity { database: string; entity: string }
-export interface SqlGridEdit {key:SqlRow;original:SqlRow;changes:SqlRow}
+export interface SqlGridDelete {key:SqlRow;original:SqlRow}
+export interface SqlGridEdit extends SqlGridDelete {changes:SqlRow}
 export interface MongoGridEdit {original:string;document:string}
 export type MysqlOperation =
   | import('./program-design').ProgramOperation
@@ -198,6 +199,7 @@ export type MysqlOperation =
   | ({ action: 'mysql.update'; key: SqlRow; original: SqlRow; changes: SqlRow } & Entity & Confirmed)
   | ({action:'mysql.updateBatch';edits:SqlGridEdit[];queryResult?:true} & Entity & Confirmed)
   | ({ action: 'mysql.delete'; key: SqlRow; original: SqlRow } & Entity & Confirmed)
+  | ({action:'mysql.deleteBatch';edits:SqlGridDelete[]} & Entity & Confirmed)
   | ({ action: 'mysql.import'; rows: SqlRow[] } & Entity & Confirmed)
   | ({action:'mysql.maskedAppend';sourceDatabase:string;rows:SqlRow[]} & Entity & Confirmed)
   | ({action:'mysql.generateTables';database:string;tables:import('./multi-generation').GenerationTable[]} & Confirmed)
@@ -231,6 +233,7 @@ export type MongoOperation =
   | ({ action: 'mongo.replace'; original: string; document: string } & Entity & Confirmed)
   | ({action:'mongo.replaceBatch';edits:MongoGridEdit[]} & Entity & Confirmed)
   | ({ action: 'mongo.delete'; original: string } & Entity & Confirmed)
+  | ({action:'mongo.deleteBatch';originals:string[]} & Entity & Confirmed)
   | ({ action: 'mongo.indexes' | 'mongo.inspect' } & Entity)
   | ({ action: 'mongo.createIndex'; keys: string; options?: string } & Entity & Confirmed)
   | ({ action: 'mongo.alterIndex'; baseline:string;changes:import('./mongo-index-design').MongoIndexChanges } & Entity & Confirmed)

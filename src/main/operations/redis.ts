@@ -87,8 +87,19 @@ export class RedisOperations {
     switch (op.action) {
       case 'redis.topology': {
         const masters=this.nodes()
-        const selected=op.node===undefined?masters.find(node=>node.status==='ready'):this.node(op.node)
-        if(!selected||selected.status!=='ready')throw Error('REDIS_TOPOLOGY: 当前没有可用的拓扑读取节点')
+        const selected=op.node===undefined?(masters.find(node=>node.status==='ready')||masters[0]):this.node(op.node)
+        if(!selected)throw Error('REDIS_TOPOLOGY: 当前没有可用的拓扑读取节点')
+        // ioredis discovers masters before opening all their sockets. Only
+        // initialize an existing pool member, never dial an advertised URL.
+        if(selected.status!=='ready'){
+          if(selected.status==='wait')void selected.connect().catch(()=>{})
+          const deadline=Date.now()+5000
+          while(String(selected.status)!=='ready'&&['connecting','connect','reconnecting','wait'].includes(selected.status)&&Date.now()<deadline){
+            if(ctx.signal?.aborted)throw Error('CANCELLED: 操作已取消')
+            await new Promise(resolve=>setTimeout(resolve,50))
+          }
+          if(String(selected.status)!=='ready')throw Error('REDIS_TOPOLOGY: 当前没有可用的拓扑读取节点')
+        }
         const connected=(node:Redis,master:boolean):RedisTopologyConnection=>({endpoint:node.options.host+':'+node.options.port,host:node.options.host||'',port:node.options.port||0,status:node.status,master})
         const source=connected(selected,masters.includes(selected))
         const observedAt=new Date().toISOString()

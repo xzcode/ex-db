@@ -189,7 +189,7 @@ export class SqliteOperations {
   execute(op:MysqlOperation,ctx:OperationContext):OperationResult{
     checkAborted(ctx.signal)
     const policy=op.action==='mysql.query'?inspectSqliteSql(op.sql):undefined
-    const writing=policy?.mode==='write'||['program.save','program.drop','mysql.alterTable','mysql.createTable','mysql.begin','mysql.commit','mysql.insert','mysql.update','mysql.updateBatch','mysql.delete','mysql.import'].includes(op.action)
+    const writing=policy?.mode==='write'||['program.save','program.drop','mysql.alterTable','mysql.createTable','mysql.begin','mysql.commit','mysql.insert','mysql.update','mysql.updateBatch','mysql.delete','mysql.deleteBatch','mysql.import'].includes(op.action)
     if(writing){requireWrite(ctx);this.writable();this.db.exec('PRAGMA query_only=OFF')}
     try{
       switch(op.action){
@@ -262,23 +262,25 @@ export class SqliteOperations {
           return {...emptyResult('导入完成',n),transaction:this.transaction}
         }
         case 'mysql.update':case 'mysql.delete':return this.change(op)
+        case 'mysql.deleteBatch':
         case 'mysql.updateBatch':{
-          if(!Array.isArray(op.edits)||!op.edits.length||op.edits.length>500||Buffer.byteLength(JSON.stringify(op.edits))>MAX_BYTES)throw new Error('LIMIT_EXCEEDED: 单批编辑最多 500 行和 2 MiB')
+          const deleting=op.action==='mysql.deleteBatch'
+          if(!Array.isArray(op.edits)||!op.edits.length||op.edits.length>(deleting?100:500)||Buffer.byteLength(JSON.stringify(op.edits))>MAX_BYTES)throw new Error(deleting?'GRID_DELETE: 单批删除最多 100 条记录及 2 MiB 原始值':'LIMIT_EXCEEDED: 单批编辑最多 500 行和 2 MiB')
           const fields=this.writableFields(op.database,op.entity),keys=this.keys(fields),seen=new Set<string>()
-          if(op.queryResult===true){
+          if(op.action==='mysql.updateBatch'&&op.queryResult===true){
             const row=this.statement('SELECT type FROM pragma_table_list WHERE schema=? AND name=?').get(op.database,op.entity)
             if(this.transaction||row?.type!=='table'||/^sqlite_/i.test(op.entity))throw new Error('QUERY_EDIT: 查询结果无法安全编辑')
           }
           const edits=op.edits.map(item=>{
-            const key=sqlRow(item.key,'主键'),original=sqlRow(item.original,'原始记录'),changes=sqlRow(item.changes,'修改记录')
-            if(!Object.keys(changes).length||Object.keys(changes).some(k=>keys.includes(k)))throw new Error('INVALID_INPUT: 批量编辑不能修改主键')
+            const key=sqlRow(item.key,'主键'),original=sqlRow(item.original,'原始记录'),changes=deleting?{}:sqlRow('changes'in item?item.changes:undefined,'修改记录')
+            if(!deleting&&(!Object.keys(changes).length||Object.keys(changes).some(k=>keys.includes(k))))throw new Error('INVALID_INPUT: 批量编辑不能修改主键')
             const identity=JSON.stringify(keys.map(k=>key[k]))
             if(seen.has(identity))throw new Error('INVALID_INPUT: 重复记录')
             seen.add(identity);return {key,original,changes}
           })
           this.db.exec('SAVEPOINT dbex_grid_batch')
           try{
-            for(const item of edits){checkAborted(ctx.signal);this.change({action:'mysql.update',database:op.database,entity:op.entity,...item,confirmed:true},fields)}
+            for(const item of edits){checkAborted(ctx.signal);const base={database:op.database,entity:op.entity,key:item.key,original:item.original,confirmed:true as const};this.change(deleting?{action:'mysql.delete',...base}:{action:'mysql.update',...base,changes:item.changes},fields)}
             this.db.exec('RELEASE dbex_grid_batch')
             return {...emptyResult('操作已完成',edits.length),transaction:this.transaction,gridBatch:{total:edits.length,completed:edits.length,atomic:true}}
           }catch(error){this.db.exec('ROLLBACK TO dbex_grid_batch; RELEASE dbex_grid_batch');throw error}

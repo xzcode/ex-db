@@ -60,3 +60,12 @@ test('B6 topology uses only already-connected masters and fixed read-only metada
  await assert.rejects(operations.execute({action:'redis.topology',node:'arbitrary.invalid:7000'},{writable:false,confirmed:false}))
  assert.equal(calls.length,2)
 })
+
+test('B7 topology observer initializes an existing lazy master before reading',async()=>{
+ const calls:string[][]=[]
+ const master={options:{host:'127.0.0.1',port:7000},status:'wait',connect:async()=>{master.status='connecting';await new Promise(resolve=>setTimeout(resolve,15));master.status='ready'},call:async(...args:string[])=>{calls.push(args);return args[1]==='NODES'?raw:info}}
+ const client={nodes:()=>[master]} as unknown as Cluster
+ const view=await new RedisOperations(client).execute({action:'redis.topology',node:'127.0.0.1:7000'},{writable:false,confirmed:false})
+ assert.equal(view.redisTopology?.source,'127.0.0.1:7000')
+ assert.deepEqual(calls,[['CLUSTER','NODES'],['CLUSTER','INFO']])
+})

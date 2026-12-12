@@ -549,6 +549,32 @@ export class MongoOperations {
         }
         return {...emptyResult('操作已完成',completed),gridBatch:{total:edits.length,completed,atomic:false}}
       }
+      case 'mongo.deleteBatch': {
+        requireWrite(context)
+        validateDatabaseName('mongodb',database);validateManagedCollection(entity)
+        if(!Array.isArray(operation.originals)||!operation.originals.length||operation.originals.length>100||Buffer.byteLength(JSON.stringify(operation.originals))>MAX_BYTES)throw Error('GRID_DELETE: 单批删除最多 100 条记录及 2 MiB 原始值')
+        const current=(await this.client.db(database).listCollections({name:entity},{nameOnly:false,batchSize:1,timeoutMS:TIMEOUT_MS,signal}).toArray())[0]
+        if(!current||current.type!=='collection'||current.options?.capped||current.options?.timeseries||current.options?.encryptedFields||current.options?.clusteredIndex)throw Error('READ_ONLY: 只读对象')
+        const seen=new Set<string>()
+        const filters=operation.originals.map(text=>{
+          const original=documentEjson(text,'原始文档'),filter=optimisticFilter(original),id=BSON.EJSON.stringify(original._id,{relaxed:false})
+          if(seen.has(id))throw Error('INVALID_INPUT: 重复记录')
+          seen.add(id);BSON.serialize(original);return filter
+        })
+        let completed=0
+        for(const filter of filters){
+          try{
+            checkAborted(signal)
+            const reply=await collection.deleteOne(filter,{...options,collation:{locale:'simple'}})
+            if(reply.deletedCount!==1)throw Error('EDIT_CONFLICT: 文档已被修改或删除，请刷新后重试')
+            completed++
+          }catch(error){
+            const failure=databaseError(error)
+            return {...emptyResult('批量删除未全部完成',completed),gridBatch:{total:filters.length,completed,atomic:false,failed:true,uncertain:!failure.message.startsWith('EDIT_CONFLICT:'),error:failure.message}}
+          }
+        }
+        return {...emptyResult('操作已完成',completed),gridBatch:{total:filters.length,completed,atomic:false}}
+      }
       case 'mongo.delete': {
         requireWrite(context)
         const original = documentEjson(operation.original, '原始文档')
