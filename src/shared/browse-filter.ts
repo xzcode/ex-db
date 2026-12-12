@@ -2,14 +2,15 @@ import { parseMongoDocumentEditor } from './bson-editor'
 import type { SqlValue } from './types'
 import {compileSqlBrowsePredicate,type SqlBrowsePredicate} from './sql-browse-predicate'
 
-export const filterOperators = ['eq','ne','lt','lte','gt','gte','contains','notContains','starts','notStarts','ends','notEnds','null','notNull','empty','notEmpty','in','notIn','exists','missing','isType','notType','custom'] as const
+export const filterOperators = ['eq','ne','lt','lte','gt','gte','contains','notContains','starts','notStarts','ends','notEnds','null','notNull','empty','notEmpty','in','notIn','between','notBetween','exists','missing','isType','notType','custom'] as const
 export type FilterOperator = typeof filterOperators[number]
 export const filterTypes = ['String','Int32','Long','Double','Decimal128','ObjectId','ISODate','Boolean','Number','Custom'] as const
 export type FilterType = typeof filterTypes[number]
 export const mongoFieldTypes = ['double','string','object','array','binData','undefined','objectId','bool','date','null','regex','dbPointer','javascript','symbol','javascriptWithScope','int','timestamp','long','decimal','minKey','maxKey','number'] as const
 export const mongoOnlyOperators: readonly FilterOperator[] = ['exists','missing','isType','notType','custom']
 export const stringOperators: readonly FilterOperator[] = ['contains','notContains','starts','notStarts','ends','notEnds']
-export const listOperators: readonly FilterOperator[] = ['in','notIn']
+export const rangeOperators:readonly FilterOperator[]=['between','notBetween']
+export const listOperators: readonly FilterOperator[] = ['in','notIn',...rangeOperators]
 /** Presentation-only preference; the compiler still uses the explicit BSON type. */
 export type FilterValueTypeMode = 'manual' | 'suggested' | 'auto-object-id'
 export interface FilterRule { field: string; operator: FilterOperator; type: FilterType; value: string; enabled?: boolean; join?: 'and' | 'or'; valueTypeMode?: FilterValueTypeMode }
@@ -124,6 +125,11 @@ function mongoRule(rule: FilterRule): Predicate {
     if (!(mongoFieldTypes as readonly string[]).includes(rule.value)) return fail()
     return { [field]: op === 'isType' ? {$type:rule.value} : {$exists:true,$not:{$type:rule.value}} }
   }
+  if(rangeOperators.includes(op)){
+    const endpoints=listValues(rule.value);if(endpoints.length!==2)return fail()
+    const low=typedValue(rule,endpoints[0]!),high=typedValue(rule,endpoints[1]!)
+    return op==='between'?{[field]:{$gte:low,$lte:high}}:{$or:[{[field]:{$lt:low}},{[field]:{$gt:high}}]}
+  }
   if (listOperators.includes(op)) return { [field]: { [op === 'in' ? '$in' : '$nin']:listValues(rule.value).map(value=>typedValue(rule,value)), ...(op === 'notIn' ? {$exists:true} : {}) } }
   if (stringOperators.includes(op)) {
     const literal = rule.value.replace(/[.*+?^$(){}|[\]\\]/g,'\\$&')
@@ -170,6 +176,11 @@ export function compileMysqlFilter(database:string, entity:string,input:unknown,
       parameters.push((op==='starts'||op==='notStarts'?'':'%')+literal+(op==='ends'||op==='notEnds'?'':'%'))
       return field+(op.startsWith('not')?' NOT LIKE ?':' LIKE ?')+" ESCAPE '!'"
     }
+    if(rangeOperators.includes(op)){
+      const endpoints=listValues(rule.value);if(endpoints.length!==2)return fail()
+      const bound=endpoints.map(item=>mysqlBound(rule,item,dialect));parameters.push(...bound.map(v=>v.value))
+      return field+(op==='between'?' BETWEEN ':' NOT BETWEEN ')+bound[0]!.placeholder+' AND '+bound[1]!.placeholder
+    }
     if (listOperators.includes(op)) {
       const placeholders=listValues(rule.value).map(item=>{const bound=mysqlBound(rule,item,dialect);parameters.push(bound.value);return bound.placeholder})
       return field+(op==='in'?' IN (':' NOT IN (')+placeholders.join(', ')+')'
@@ -190,4 +201,23 @@ export const MAX_BROWSE_OFFSET=1000000
 export function browseOffset(page:number,size:number):number {
   if (!Number.isSafeInteger(page)||page<1||!Number.isSafeInteger(size)||size<1||size>500||(page-1)*size>MAX_BROWSE_OFFSET) return fail()
   return (page-1)*size
+}
+
+/** Conjoin a new rule with the entire existing visual predicate without
+ * accidentally narrowing only one branch of an OR expression. */
+export function appendAndFilterRule(previous:BrowseFilter,rule:FilterRule):BrowseFilter{
+ if(previous.raw) return fail()
+ const result:BrowseFilter=JSON.parse(JSON.stringify(previous))
+ const active=result.groups.map((g,i)=>({g,i})).filter(({g})=>g.enabled!==false&&g.rules.some(r=>r.enabled!==false))
+ const append=new Set(active.filter(({g},i)=>i===active.length-1||(g.joinNext||result.join)==='or').map(({i})=>i))
+ const groups:FilterGroup[]=[]
+ for(const [i,g] of result.groups.entries()){
+  if(append.has(i)){
+   const joinNext=g.joinNext||result.join
+   groups.push({...g,joinNext:'and'},{join:'and',joinNext,rules:[{...rule}]})
+  }else groups.push(g)
+ }
+ if(!active.length)groups.push({join:'and',rules:[{...rule}]})
+ if(groups.length>12||groups.reduce((n,g)=>n+g.rules.length,0)>50)return fail()
+ return {...result,groups}
 }

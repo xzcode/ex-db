@@ -30,5 +30,5 @@ echo "Validated ad-hoc signature, native icon catalog and legacy fallback."
 sw_vers
 # Export the icon resolved by AppKit for the actual installed bundle.
 mkdir -p release/icon-evidence
-swift scripts/render-macos-icon.swift "$app" release/icon-evidence/dbex-system-icon.png
+swift scripts/render-macos-icon.swift "$app" release/icon-evidence/dbex-system-icon.png build/DBEX.icon/Assets/DBEX.png
 test -s release/icon-evidence/dbex-system-icon.png

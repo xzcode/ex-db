@@ -37,8 +37,8 @@ export interface TlsOptions {
   servername?: string
 }
 export interface Endpoint { host: string; port: number }
-export interface ConnectionAppearance { color?: string; group?: string }
-export interface ConnectionAppearancePatch { color?: string | null; group?: string | null }
+export interface ConnectionAppearance { color?: string; group?: string; starred?:boolean }
+export interface ConnectionAppearancePatch { color?: string | null; group?: string | null; starred?:boolean }
 export interface ConnectionConfig extends ConnectionAppearance {
   id?: string
   name: string
@@ -121,6 +121,7 @@ export interface OperationResult extends DataPreview {
   programObjects?:import('./program-design').ProgramSummary[]
   tableDesign?:import('./object-design').TableDesignSnapshot
   collectionDesign?:import('./collection-design').CollectionDesignSnapshot
+  mongoView?:import('./mongo-view-design').MongoViewSnapshot
   redisBinary?:import('./redis-binary').RedisBinaryPage
   databaseOptions?: import('./database-admin').DatabaseCreationOptions
   inspection?: ObjectInspection
@@ -130,12 +131,22 @@ export interface OperationResult extends DataPreview {
   sqliteTypes?: string[][]
   nullCells?: number[][]
   redisRowTypes?: string[]
+  /** Exact node used for the current SCAN batch. */
+  redisScanNode?:string
+  redisMemorySkippedUnsupported?:boolean
+  redisConsoleReply?:import('./redis-console').RedisConsoleReply
+  redisTopology?:import('./redis-topology-inspection').RedisTopologySnapshot
+  redisTtlBatch?:import('./redis-key-management').RedisTtlBatchResult
   redisType?: string
   ttl?: number
   length?: number
   rawRows?: SqlRow[]
   /** Complete bounded binary cell previews; never editable SQL originals. */
   binaryCells?:Record<string,string>[]
+  /** Complete nonbinary originals for table browse; binary bytes remain in binaryCells. */
+  binaryRowOriginals?:(SqlRow|null)[]
+  /** Native optimizer plan, bounded canonical Extended JSON; not a data row. */
+  mongoPlan?:string
   documents?: string[]
   /** Per-document metadata aligned with rows and canonical Extended JSON. */
   bsonTypes?: BsonTypeBranch[]
@@ -151,11 +162,19 @@ export interface OperationResult extends DataPreview {
   transaction?: boolean
   disconnected?: boolean
   primaryKeys?: string[]
+  foreignKeys?:import('./foreign-key').ForeignKeyReference[]
+  foreignKeysComplete?:boolean
+  sqlTrace?:import('./grid-history').SqlTraceEntry[]
+  sqlTraceTruncated?:boolean
+  serverProfile?:import('./server-profile').ServerColumnProfile
+  objectBatch?:import('./object-batch').ObjectBatchResult
   objectCapabilities?: import('./relational-capabilities').RelationalObjectCapabilities
 }
 interface Confirmed { confirmed?: boolean }
 interface Entity { database: string; entity: string }
-export interface SqlGridEdit {key:SqlRow;original:SqlRow;changes:SqlRow}
+export interface SqlInsertBatchRow {values:SqlRow;binaryValues:import('./sql-binary').SqlBinaryValues}
+export interface SqlGridDelete {key:SqlRow;original:SqlRow}
+export interface SqlGridEdit extends SqlGridDelete {changes:SqlRow}
 export interface MongoGridEdit {original:string;document:string}
 export type MysqlOperation =
   | import('./program-design').ProgramOperation
@@ -165,25 +184,42 @@ export type MysqlOperation =
   | ({ action: 'mysql.structure' | 'mysql.inspect' } & Entity)
   | {action:'mysql.databaseOptions'}
   | ({action:'mysql.tableDesign'} & Entity)
+  | ({action:'mysql.partitionInfo';limit?:number;offset?:number} & Entity)
   | ({action:'mysql.renameTable';newName:string} & Entity & Confirmed)
+  | ({action:'mysql.objectBatch';database:string;mode:import('./object-batch').ObjectBatchMode;items:import('./object-batch').ObjectBatchTarget[]} & Confirmed)
   | ({action:'mysql.alterTable';baseline:import('./object-design').TableDesignSnapshot;changes:import('./object-design').TableChange[]} & Entity & Confirmed)
   | ({action:'mysql.createTable';database:string;definition:import('./object-design').ExtendedTableDraft} & Confirmed)
   | ({ action: 'mysql.createDatabase'; database: string; encoding?:import('./database-admin').DatabaseEncoding } & Confirmed)
   | ({ action: 'mysql.dropDatabase'; database: string } & Confirmed)
   | ({ action: 'mysql.browse'; filter: BrowseFilter; countOnly?: boolean; limit?: number; offset?: number } & Entity)
   | ({ action: 'mysql.insert'; values: SqlRow } & Entity & Confirmed)
+  | ({action:'mysql.binaryInsert';values:SqlRow;binaryValues:import('./sql-binary').SqlBinaryValues} & Entity & Confirmed)
+  | ({action:'mysql.insertBatch';rows:SqlInsertBatchRow[]} & Entity & Confirmed)
+  | ({action:'mysql.binaryUpdate';edit:import('./sql-binary').SqlBinaryEdit} & Entity & Confirmed)
+  | ({action:'mysql.mixedUpdateBatch';edits:import('./sql-binary').SqlMixedEdit[]} & Entity & Confirmed)
+  | ({action:'mysql.profile';field:string;filter:BrowseFilter} & Entity)
   | ({ action: 'mysql.update'; key: SqlRow; original: SqlRow; changes: SqlRow } & Entity & Confirmed)
   | ({action:'mysql.updateBatch';edits:SqlGridEdit[];queryResult?:true} & Entity & Confirmed)
   | ({ action: 'mysql.delete'; key: SqlRow; original: SqlRow } & Entity & Confirmed)
+  | ({action:'mysql.deleteBatch';edits:SqlGridDelete[]} & Entity & Confirmed)
   | ({ action: 'mysql.import'; rows: SqlRow[] } & Entity & Confirmed)
+  | ({action:'mysql.maskedAppend';sourceDatabase:string;rows:SqlRow[]} & Entity & Confirmed)
+  | ({action:'mysql.generateTables';database:string;tables:import('./multi-generation').GenerationTable[]} & Confirmed)
   | ({ action: 'mysql.begin' | 'mysql.commit' | 'mysql.rollback' } & Confirmed)
 export interface MongoFindSettings {hint?:string;collation?:string;batchSize?:number;maxTimeMS?:number}
+export type MongoExplainQuery = {mode:'find';filter?:string;projection?:string;sort?:string;offset?:number;limit?:number;settings?:MongoFindSettings}|{mode:'aggregate';pipeline:string;limit?:number}
 export type MongoScriptWriteMethod='updateOne'|'updateMany'|'replaceOne'|'deleteOne'|'deleteMany'|'findOneAndUpdate'|'findOneAndReplace'|'findOneAndDelete'
 export type MongoOperation =
   | ({ action: 'mongo.createDatabase'; database: string; initialCollection: string } & Confirmed)
   | ({ action: 'mongo.dropDatabase'; database: string } & Confirmed)
   | ({ action: 'mongo.createCollection';settings?:import('./collection-design').CollectionSettings } & Entity & Confirmed)
+  | ({ action: 'mongo.viewDesign' } & Entity)
+  | ({ action: 'mongo.previewView';definition:import('./mongo-view-design').MongoViewDraft } & Entity)
+  | ({ action: 'mongo.createView';definition:import('./mongo-view-design').MongoViewDraft } & Entity & Confirmed)
+  | ({ action: 'mongo.alterView';definition:import('./mongo-view-design').MongoViewDraft;baseline:import('./mongo-view-design').MongoViewSnapshot } & Entity & Confirmed)
+  | ({ action: 'mongo.dropView';baseline:import('./mongo-view-design').MongoViewSnapshot } & Entity & Confirmed)
   | ({ action: 'mongo.dropCollection' | 'mongo.clearCollection' } & Entity & Confirmed)
+  | ({action:'mongo.objectBatch';database:string;mode:import('./object-batch').ObjectBatchMode;items:import('./object-batch').ObjectBatchTarget[]} & Confirmed)
   | ({ action:'mongo.collectionDesign' } & Entity)
   | ({ action:'mongo.alterCollection';baseline:import('./collection-design').CollectionDesignSnapshot;settings:import('./collection-design').CollectionSettings } & Entity & Confirmed)
   | ({ action: 'mongo.renameCollection'; newName:string } & Entity & Confirmed)
@@ -192,13 +228,20 @@ export type MongoOperation =
   | ({ action: 'mongo.estimateCount' } & Entity)
   | ({action:'mongo.scriptWrite';method:MongoScriptWriteMethod;filter:string;value?:string;options?:string} & Entity & Confirmed)
   | ({ action: 'mongo.aggregate'; pipeline: string; limit?: number } & Entity)
+  | ({ action: 'mongo.explain'; query: MongoExplainQuery } & Entity)
+  | ({action:'mongo.profile';field:string;filter?:string} & Entity)
   | ({ action: 'mongo.insert'; documents: string[] } & Entity & Confirmed)
+  | ({action:'mongo.maskedAppend';sourceDatabase:string;documents:string[]} & Entity & Confirmed)
   | ({ action: 'mongo.replace'; original: string; document: string } & Entity & Confirmed)
   | ({action:'mongo.replaceBatch';edits:MongoGridEdit[]} & Entity & Confirmed)
   | ({ action: 'mongo.delete'; original: string } & Entity & Confirmed)
+  | ({action:'mongo.deleteBatch';originals:string[]} & Entity & Confirmed)
   | ({ action: 'mongo.indexes' | 'mongo.inspect' } & Entity)
   | ({ action: 'mongo.createIndex'; keys: string; options?: string } & Entity & Confirmed)
+  | ({ action: 'mongo.alterIndex'; baseline:string;changes:import('./mongo-index-design').MongoIndexChanges } & Entity & Confirmed)
   | ({ action: 'mongo.dropIndex'; name: string } & Entity & Confirmed)
+  | ({action:'mongo.gridfsList';search?:string;offset?:number;limit?:number} & Entity)
+  | ({action:'mongo.gridfsDelete';baseline:string} & Entity & Confirmed)
 export type RedisValueType = 'string' | 'hash' | 'list' | 'set' | 'zset' | 'stream'
 export type RedisOperation =
   | {action:'redis.getBinary';key:string;cursor?:string;offset?:number;pattern?:string}
@@ -206,14 +249,17 @@ export type RedisOperation =
   | ({action:'redis.createKey';definition:import('./redis-design').RedisCreateDraft} & Confirmed)
   | ({action:'redis.editMember';edit:import('./redis-design').RedisMemberEdit} & Confirmed)
   | ({action:'redis.designKey';key:string;next:string;type:RedisValueType;ttl?:number} & Confirmed)
-  | { action: 'redis.scan'; cursor?: string; pattern?: string; node?: string }
+  | { action: 'redis.scan'; cursor?: string; offset?:number; pattern?: string; node?: string; keyType?:import('./redis-key-management').RedisKeyTypeFilter; expiry?:import('./redis-key-management').RedisExpiryFilter }
+  | {action:'redis.memoryScan';cursor?:string;offset?:number;pattern?:string;node?:string;keyType?:import('./redis-key-management').RedisKeyTypeFilter;expiry?:import('./redis-key-management').RedisExpiryFilter;limit?:number}
   | { action: 'redis.get'; key: string; cursor?: string; offset?: number }
   | { action: 'redis.inspect'; key: string }
   | ({ action: 'redis.set'; key: string; value: string; ttl?: number; expected?: string } & Confirmed)
   | ({ action: 'redis.mutate'; key: string; type: RedisValueType; command: string; args: string[] } & Confirmed)
   | ({ action: 'redis.ttl'; key: string; ttl: number } & Confirmed)
+  | ({action:'redis.ttlBatch';keys:string[];ttl:number;policy:import('./redis-key-management').RedisTtlPolicy} & Confirmed)
   | ({ action: 'redis.delete'; keys: string[] } & Confirmed)
-  | ({ action: 'redis.command'; args: string[] } & Confirmed)
+  | ({ action: 'redis.command'; args: string[]; nativeReply?:true } & Confirmed)
+  | {action:'redis.topology';node?:string}
   | { action: 'redis.nodes' }
 export type ClickHouseManagementView = 'partitions' | 'mutations' | 'replicas' | 'queries' | 'topology' | 'replicationQueue'
 export type ClickHouseChange =
@@ -288,6 +334,9 @@ export interface DbExAPI {
   getDataDifference(id:string,recordId:number):Promise<import('./data-compare').CompareDetail>
   cancelDataCompare(id:string):Promise<void>
   closeDataCompare():Promise<void>
+  previewMaskedTransfer(id:string,input:import('./masked-transfer').MaskTransferRequest):Promise<import('./masked-transfer').MaskTransferPlan>
+  runMaskedTransfer(id:string,planId:string):Promise<number>
+  discardMaskedTransfer(id:string,planId:string):Promise<void>
   migrationFields(id:string,database:string,name:string):Promise<import('./migration').MigrationField[]>
   listMigrationTemplates():Promise<import('./migration').MigrationTemplate[]>
   saveMigrationTemplate(input:{name:string;request:import('./migration').MigrationRequest},id?:string):Promise<import('./migration').MigrationTemplate>
@@ -322,6 +371,7 @@ export interface DbExAPI {
   getSystemLanguage(): Promise<string>
   setLocale(locale: import('./i18n').Locale): Promise<void>
   listConnections(): Promise<SavedConnection[]>
+  renameConnectionGroup(previous:string,next:string):Promise<SavedConnection[]>
   updateConnectionAppearance(id: string, patch: ConnectionAppearancePatch): Promise<SavedConnection>
   saveConnection(config: ConnectionConfig, clearSecrets?: string[]): Promise<SavedConnection>
   editConnection(id: string): Promise<ConnectionDraft>
@@ -341,12 +391,17 @@ export interface DbExAPI {
   executeQuery(id:string,operation:DatabaseOperation):Promise<OperationResult>
   cancelQuery(id:string):Promise<boolean>
   execute(sessionId: string, operation: DatabaseOperation): Promise<OperationResult>
+  startGridFsTransfer(sessionId:string,input:import('./mongo-gridfs').GridFsTransferRequest):Promise<import('./file-transfer').FileTransferJob|null>
   startClickHouseFileTransfer(sessionId:string,input:ClickHouseTransfer):Promise<import('./file-transfer').FileTransferJob|null>
   clickhouseTransfer(sessionId:string,input:ClickHouseTransfer):Promise<{bytes:number}|null>
   validateMongoDocument(document: string, original?: string): Promise<void>
   copyText(value: string): Promise<void>
+  readClipboardText(): Promise<string>
   cancel(sessionId: string): Promise<void>
   setWriteAccess(sessionId: string, enabled: boolean): Promise<SessionInfo>
+  listDataToolProfiles(id:string,database:string,entity:string,tool:import('./data-tool-profile').DataTool):Promise<import('./data-tool-profile').DataToolProfile[]>
+  saveDataToolProfile(id:string,database:string,entity:string,tool:import('./data-tool-profile').DataTool,draft:import('./data-tool-profile').DataToolDraft,profileId?:string):Promise<import('./data-tool-profile').DataToolProfile>
+  deleteDataToolProfile(id:string,database:string,entity:string,tool:import('./data-tool-profile').DataTool,profileId:string):Promise<void>
   listBrowseProfiles(id:string,database:string,entity:string):Promise<import('./browse-profile').BrowseProfile[]>
   saveBrowseProfile(id:string,database:string,entity:string,draft:import('./browse-profile').BrowseProfileDraft,profileId?:string):Promise<import('./browse-profile').BrowseProfile>
   deleteBrowseProfile(id:string,database:string,entity:string,profileId:string):Promise<void>
@@ -362,6 +417,7 @@ export interface DbExAPI {
   deleteSnippet(id: string): Promise<void>
   importFile(): Promise<FileImport | null>
   exportFile(name: string, content: string, format: 'csv' | 'json' | 'text'): Promise<boolean>
+  exportBinaryFile(name:string,base64:string):Promise<boolean>
   importConnections(): Promise<number>
   exportConnections(id?: string): Promise<boolean>
   importSshConfig(): Promise<SshImportResult | null>

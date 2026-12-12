@@ -54,7 +54,7 @@ export function prepareConnection(config: ConnectionConfig, options: FormOptions
   }
   if(value.kind==='sqlite'){
     if(!value.filePath?.trim())throw new Error('INVALID_CONNECTION: SQLite')
-    return {config:{...newConnectionConfig('sqlite'),id:value.id,name:value.name,filePath:value.filePath.trim(),group:value.group,color:value.color},clearSecrets:[...clear]}
+    return {config:{...newConnectionConfig('sqlite'),id:value.id,name:value.name,filePath:value.filePath.trim(),group:value.group,color:value.color,starred:value.starred},clearSecrets:[...clear]}
   }
   if (value.kind === 'mongodb' && options.entry === 'uri') {
     value.uri = value.uri?.trim() || ''

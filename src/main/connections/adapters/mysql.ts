@@ -6,9 +6,9 @@ import { MysqlOperations } from '../../operations/mysql'
 import { inspectSql, quoteIdentifier } from '../../operations/sql-policy'
 import type { DatabaseAdapter, OperationAction } from './types'
 
-export const mysqlActions = [...programActions,'mysql.query','mysql.databaseOptions','mysql.tableDesign','mysql.alterTable','mysql.renameTable','mysql.createTable','mysql.createDatabase','mysql.dropDatabase','mysql.browse','mysql.structure','mysql.inspect','mysql.insert','mysql.update','mysql.updateBatch','mysql.delete','mysql.import','mysql.begin','mysql.commit','mysql.rollback'] as const satisfies readonly OperationAction[]
+export const mysqlActions = [...programActions,'mysql.query','mysql.databaseOptions','mysql.tableDesign','mysql.partitionInfo','mysql.alterTable','mysql.renameTable','mysql.objectBatch','mysql.createTable','mysql.createDatabase','mysql.dropDatabase','mysql.browse','mysql.profile','mysql.structure','mysql.inspect','mysql.insert','mysql.insertBatch','mysql.binaryInsert','mysql.binaryUpdate','mysql.mixedUpdateBatch','mysql.update','mysql.updateBatch','mysql.delete','mysql.deleteBatch','mysql.import','mysql.maskedAppend','mysql.generateTables','mysql.begin','mysql.commit','mysql.rollback'] as const satisfies readonly OperationAction[]
 
-const writes=new Set<OperationAction>(['program.save','program.drop','mysql.alterTable','mysql.renameTable','mysql.createTable','mysql.createDatabase','mysql.dropDatabase','mysql.insert','mysql.update','mysql.updateBatch','mysql.delete','mysql.import','mysql.begin','mysql.commit'])
+const writes=new Set<OperationAction>(['program.save','program.drop','mysql.alterTable','mysql.renameTable','mysql.objectBatch','mysql.createTable','mysql.createDatabase','mysql.dropDatabase','mysql.insert','mysql.insertBatch','mysql.binaryInsert','mysql.binaryUpdate','mysql.mixedUpdateBatch','mysql.update','mysql.updateBatch','mysql.delete','mysql.deleteBatch','mysql.import','mysql.maskedAppend','mysql.generateTables','mysql.begin','mysql.commit'])
 export function createMysqlFamilyAdapter(kind:'mysql'|'mariadb'):DatabaseAdapter{return {
   kind,
   actions:kind==='mariadb'?[...mysqlActions,'mariadb.object','mariadb.sequenceRestart']:mysqlActions,

@@ -491,3 +491,84 @@ Historical 47-job results above are unchanged.
 ### v1.2.5 — Workspace and MongoDB transfer
 
 See [release scope](RELEASE_v1.2.5.md). Connection workspace menu and management table, Classic light palette, automatic SQL-to-MongoDB mappings, target creation and broader native document transfer. Full CI, including actual topology and installer verification, remains necessary before release.
+
+## 基础功能对标专项 B1–B10（2026-12-10）
+
+暂停扩展低频自动化工具，优先完善日常数据库管理工作流。
+B1 已实现连接收藏、导航筛选、资源搜索、扁平分组显示、分组重命名、
+活动对象定位、全部折叠、原生表字段/索引/约束子树和键盘导航。
+具体边界与验收见 [B1 导航专项](B1_NAVIGATION.md)。新提交仍需完整 CI。
+
+- B2：数据库对象列表、批量选择、对象级虚拟分组、各类型右键菜单。
+- B3：原生表结构设计器属性与交互对标。
+- B4：SQL 查询编辑器、补全、诊断及执行计划。
+- B5：MongoDB 原生管理。
+- B6：Redis 原生管理。
+- B7：数据编辑器交互细节。
+- B8：用户、角色与权限管理。
+- B9：备份恢复与数据库维护。
+- B10：全局 UI、快捷键及操作一致性。
+
+### B2 — 对象目录与批量操作（2026-12-10）
+
+已完成对象目录多选、组合键区间选择、虚拟分组及持久化、扁平显示、
+选中对象批量打开/复制名称/传输、MySQL/MariaDB 表清空/截断/删除/
+同库结构或数据复制，以及 MongoDB 普通集合批量清空/删除。
+对象分组目前仅作用于对象目录，资源树保持真实数据库层级。
+详见 [B2 实现及验收范围](B2_OBJECT_MANAGEMENT.md)。完整 CI 尚待验收。
+
+### B3 — 原生表结构设计器（2026-12-11）
+
+已实现字段属性联动、原生索引前缀/类型/注释/优化器状态与重命名、
+跨数据库外键及引用元数据选择、InnoDB 行格式与自增起始值、新建
+HASH/KEY 分区、现有分区分页查看、DDL 复制和导出。
+详见 [B3 原生设计器](B3_TABLE_DESIGNER.md)。新提交仍需完整 CI；
+复杂分区重组及未覆盖的原生属性保留原生 SQL 路径。
+
+### B4 — SQL 查询编辑器（2026-12-11）
+
+已实现 MySQL/MariaDB/SQLite 估算执行计划及原始计划导出、SQL 函数参数提示、
+选中语句格式化、查询快捷键、结果标签命名、固定结果预算及当前结果数据分析、
+只读批次可选出错后继续与失败语句详情。详见 [B4 查询编辑器](B4_QUERY_EDITOR.md)。
+ClickHouse 可视化计划和更全面的语义诊断尚待完善，新提交仍需综合 CI。
+
+
+### B5 — MongoDB 原生管理（2026-12-11）
+
+已实现原生估算执行计划、索引使用统计、可视化聚合管道设计器、复合索引及
+高级属性设计、原生视图定义管理与 GridFS 文件管理。GridFS 支持已有存储桶的
+流式上传/下载、文件 ID 定位删除、元数据及搜索、进度和取消；失败/中断写入
+结果不确定时需要刷新核对。详见 [B5 范围与验收](B5_MONGODB_MANAGEMENT.md)。
+六组计划功能已实现，本地专项通过；最终提交仍需完整 CI，不代表已发行。
+下一阶段 B6 Redis 原生管理。
+
+### B6 — Redis 原生管理（第一批，2026-12-11）
+
+已实现 Key 类型和过期状态筛选、SCAN 原生批次偏移续页、固定扫描节点、
+批量 TTL 设置/移除及逐 Key 执行结果、筛选存档范围保护。
+详见 [B6 范围与验收](B6_REDIS_MANAGEMENT.md)。后续继续原生数据类型编辑、
+内存分析、命令控制台和集群节点管理。最终提交仍需完整 CI。
+
+### B6 — Redis 原生管理完成
+
+六组计划功能已实现：Key 浏览与筛选、批量 TTL、六种基础数据类型原生编辑、
+内存采样分析、命令控制台、Cluster 拓扑及 Sentinel 数据节点复制关系。
+节点管理为只读诊断；不自动执行迁槽、扩缩容或故障转移。
+本地真实 Cluster/Sentinel 专项与界面回归通过，最终提交仍需完整 CI。
+下一阶段 B7 数据编辑器专项。
+
+### B7 — 数据编辑器专项（第一批）
+
+已实现当前页完整记录多选、批量删除审阅、关系库事务保护及 MongoDB 逐文档
+原始值比对、部分失败明细和禁止自动重试。同步修复 Redis Cluster 延迟连接
+观察节点回归。详见 [B7 范围与验收](B7_DATA_EDITOR.md)。
+本地 SQLite 与界面专项通过，MySQL/MariaDB/MongoDB 新增实库用例尚待运行，
+完整 CI 尚待验收。后续继续原生记录复制及多行新增草稿。
+
+### B7 — 数据编辑器专项完成
+
+六组计划功能已实现：记录多选/批量删除、原生记录复制与多行新增、
+矩形选区与 NULL 感知粘贴、文本/二进制字段编辑、暂存撤销重做与保存保护、
+原生数据类型范围及 DEFAULT/NULL 校验。保留各数据库原生操作语义。
+详见 [B7 范围与验收](B7_DATA_EDITOR.md)。最终提交仍需完整 CI 和发行验收，
+下一阶段 B8 用户、角色及权限管理。

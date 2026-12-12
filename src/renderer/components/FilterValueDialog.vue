@@ -2,7 +2,7 @@
 import {displayOperationError} from "../../shared/confirmation-cancel"
 import { computed, ref } from 'vue'
 import { t, localize } from '../i18n'
-import { listOperators, listValues, stringOperators, compileMongoFilter, compileMysqlFilter, type FilterRule, type FilterType, type FilterValueTypeMode } from '../../shared/browse-filter'
+import { listOperators, listValues, rangeOperators, stringOperators, compileMongoFilter, compileMysqlFilter, type FilterRule, type FilterType, type FilterValueTypeMode } from '../../shared/browse-filter'
 import { mongoValueCategories, valueCategory, categoryType, detectMongoInputType } from '../../shared/filter-value-category'
 import type { FilterSuggestion } from '../../shared/filter-suggestions'
 const props=defineProps<{ rule:FilterRule; kind:'mysql'|'mongodb'; types:readonly FilterType[]; suggestions:FilterSuggestion[] }>()
@@ -13,6 +13,7 @@ const text=ref(props.rule.value)
 const search=ref('')
 const error=ref('')
 const list= listOperators.includes(props.rule.operator)
+const range=rangeOperators.includes(props.rule.operator)
 const stringOnly=stringOperators.includes(props.rule.operator)
 const category=computed(()=>valueCategory(type.value))
 const options=computed(()=>props.suggestions.filter(item=>
@@ -37,7 +38,7 @@ function choose(item:FilterSuggestion){
     const current=selected.value
     if(props.kind==='mongodb' && !current.length)type.value=item.type
     const value=item.value
-    const next=current.includes(value)?current.filter(v=>v!==value):[...current,value];text.value=JSON.stringify(next)
+    const next=current.includes(value)?current.filter(v=>v!==value):range&&current.length>=2?[current[0],value]:[...current,value];text.value=JSON.stringify(next)
   }
   else {type.value=item.type;mode.value='suggested';text.value=item.value}
 }
@@ -63,7 +64,7 @@ function save(){
             <p v-if="kind==='mongodb' && category==='custom'" class="helper">{{ t('自定义支持 BSON 构造语法，不执行 JavaScript。') }}</p>
             <p v-if="kind==='mongodb' && category==='datetime'" class="helper">{{ t('请输入 UTC 日期时间。') }}</p>
             <p v-if="kind==='mongodb' && type!==categoryType(category)" class="helper">{{ t('当前实际类型') }}: {{ type }}</p>
-            <p v-if="list" class="helper">{{ t('列表使用 JSON 字符串数组，可勾选同类型建议值。') }}</p>
+            <p v-if="list" class="helper">{{ t(range?'区间需要两个同类型的值，按下界、上界顺序输入。':'列表使用 JSON 字符串数组，可勾选同类型建议值。') }}</p>
             <p v-if="error" class="inline-message error" role="alert">{{ localize(error) }}</p>
             <div class="filter-suggestion-header"><strong>{{ t('建议值') }}</strong><small>{{ t('来自当前查询页') }}</small></div>
             <div class="filter-suggestions">

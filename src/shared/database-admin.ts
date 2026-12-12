@@ -34,6 +34,8 @@ export interface DatabaseCreationOptions {
  defaultCharset:string
  defaultCollation:string
  engines:string[]
+ defaultEngine?:string
+ serverVersion?:string
 }
 export function encodingToken(value:unknown):string{
  if(typeof value!=='string'||! /^[A-Za-z0-9_]{1,128}$/.test(value))throw Error('INVALID_DATABASE: 字符集或排序规则无效')

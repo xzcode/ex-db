@@ -23,6 +23,7 @@ export interface AdapterSession {
   disconnected?:()=>boolean
   beginReadBudget?:()=>{release:()=>void;exceeded:()=>boolean}
   backupTo?: (path:string)=>Promise<unknown>
+  gridfsTransfer?: (input:import('../../../shared/mongo-gridfs').GridFsTransferRequest,path:string,context:OperationContext,options:import('../../operations/mongo-gridfs').GridFsTransferOptions)=>Promise<{bytes:number}>
   transfer?: (input:import('../../../shared/types').ClickHouseTransfer,path:string,context:OperationContext,options?:import('../../operations/clickhouse-transfer').ClickHouseFileOptions)=>Promise<{bytes:number}>
 }
 export interface DatabaseAdapter {

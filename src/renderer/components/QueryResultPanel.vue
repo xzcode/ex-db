@@ -10,12 +10,16 @@ import {csvFromRows} from '../data-format'
 import ResultGrid from './ResultGrid.vue'
 import BsonDocumentTree from './BsonDocumentTree.vue'
 import FieldValueDialog from './FieldValueDialog.vue'
+import DataProfileDialog from './DataProfileDialog.vue'
+import {queryResultName,resultTabLabel} from '../../shared/query-result-names'
 const props=defineProps<{result?:OperationResult;kind:DatabaseKind;offset:number;queryText:string;busy:boolean;active:boolean;error:string;notice:string;canBack:boolean;canFirst:boolean;canNext:boolean;canRefresh?:boolean;editable?:(index:number)=>boolean;canAdd?:boolean;canRemove?:boolean;runId:number;sourceLabel:string;bulkAvailable?:boolean;bulkMode?:boolean;bulkCount?:number;bulkBlocked?:boolean;bulkError?:string;bulkInline?:CellDraft;bulkDrafts?:Record<string,string>;bulkCellText?:(row:number,field:string)=>string|undefined}>()
 const emit=defineEmits<{page:[direction:'first'|'prev'|'next'|'refresh'];edit:[index:number];add:[];remove:[index:number];draft:[index:number,action:'duplicate'|'null'|'empty',field?:string];collapse:[];bulkStart:[];bulkSave:[];bulkDiscard:[];bulkStage:[drafts:CellDraft[]];bulkInlineBegin:[row:number,field:string];bulkInlineInput:[text:string];bulkInlineFinish:[cancel:boolean]}>()
-type Snapshot={id:number;data:OperationResult;offset:number;queryText:string;sourceLabel:string;time:number}
+type Snapshot={id:number;data:OperationResult;offset:number;queryText:string;sourceLabel:string;time:number;label?:string}
 const pins=ref<Snapshot[]>([]),pinId=ref<number>(),tab=ref<'messages'|'summary'|'data'>('data'),view=ref<'grid'|'tree'|'json'>('grid')
 const selected=ref(-1),colors=ref(true),cell=ref<{title:string;text:string;document?:string;index:number}>(),localError=ref('')
-const binaryCell=ref<{field:string;value:string}>()
+const binaryCell=ref<{field:string;value:string}>(),profile=ref(false)
+const pinRename=ref<number>(),pinName=ref('')
+const currentName=ref<string>()
 let nextId=0
 const pinned=computed(()=>pins.value.find(p=>p.id===pinId.value))
 const data=computed(()=>pinned.value?.data||props.result)
@@ -26,17 +30,25 @@ const document=computed(()=>data.value?.documents?.[selected.value])
 const canEdit=computed(()=>!pinned.value&&!props.busy&&selected.value>=0&&!!props.editable?.(selected.value))
 const canAdd=computed(()=>!pinned.value&&!props.busy&&!!props.canAdd)
 const canBulk=computed(()=>!pinned.value&&!props.busy&&!!props.bulkAvailable&&!props.bulkBlocked)
-const maxPins=5
+const maxPins=10,maxPinBytes=32*1024*1024
+const size=(r:OperationResult)=>new TextEncoder().encode(JSON.stringify(r)).length
+const canPin=computed(()=>!!props.result&&!pinned.value&&!props.bulkMode&&pins.value.length<maxPins&&pins.value.reduce((n,p)=>n+size(p.data),0)+size(props.result)<=maxPinBytes)
+const currentLabel=computed(()=>currentName.value||resultTabLabel(props.queryText,1,t('结果')))
+function pinLabel(p:Snapshot){return p.label||queryResultName(p.queryText)||t('固定结果')+' '+p.id}
+function beginRename(id:number){if(props.bulkMode||props.busy)return;pinRename.value=id;pinName.value=id===0?currentLabel.value:pinLabel(pins.value.find(p=>p.id===id)!)}
+function rename(){const label=pinName.value.trim();if(!label||label.length>80||/[\u0000-\u001f\u007f]/.test(label))return;if(pinRename.value===0)currentName.value=label;else{const p=pins.value.find(p=>p.id===pinRename.value);if(p)p.label=label}pinRename.value=undefined}
+function selectNumber(index:number){if(props.bulkMode)return;if(index<pins.value.length)choose(pins.value[index]!.id);else if(index===pins.value.length)choose()}
+defineExpose({selectNumber})
 const selectedRaw=computed(()=>document.value||JSON.stringify(data.value?.rawRows?.[selected.value]||data.value?.rows[selected.value]||{},null,2))
 const jsonText=computed(()=>data.value?resultJSON(data.value):'')
-watch(()=>props.runId,()=>{pinId.value=undefined;tab.value=props.error?'messages':props.result?.rows.length?'data':'summary';selected.value=props.result?.rows.length?0:-1;cell.value=undefined;localError.value=''})
+watch(()=>props.runId,()=>{currentName.value=undefined;profile.value=false;pinRename.value=undefined;pinId.value=undefined;tab.value=props.error?'messages':props.result?.rows.length?'data':'summary';selected.value=props.result?.rows.length?0:-1;cell.value=undefined;localError.value=''})
 watch(()=>props.error,v=>{if(v&&!pinned.value&&!props.bulkMode)tab.value='messages'})
 watch(()=>props.bulkMode,v=>{if(v){pinId.value=undefined;tab.value='data';view.value='grid';cell.value=undefined}})
-watch(data,v=>{selected.value=v?.rows.length?0:-1;cell.value=undefined;binaryCell.value=undefined;if(!v?.documents&&view.value==='tree')view.value='grid'})
-watch(()=>props.active,active=>{if(!active){cell.value=undefined;binaryCell.value=undefined}})
+watch(data,v=>{profile.value=false;selected.value=v?.rows.length?0:-1;cell.value=undefined;binaryCell.value=undefined;if(!v?.documents&&view.value==='tree')view.value='grid'})
+watch(()=>props.active,active=>{if(!active){cell.value=undefined;binaryCell.value=undefined;profile.value=false;pinRename.value=undefined}})
 function pin(){
- if(props.bulkMode||!props.result||pinned.value||pins.value.length>=maxPins)return
- pins.value.push({id:++nextId,data:JSON.parse(JSON.stringify(props.result)),offset:props.offset,queryText:props.queryText,sourceLabel:props.sourceLabel,time:Date.now()})
+ if(!canPin.value||!props.result)return
+ pins.value.push({id:++nextId,data:JSON.parse(JSON.stringify(props.result)),offset:props.offset,queryText:props.queryText,sourceLabel:props.sourceLabel,time:Date.now(),...(currentName.value?{label:currentName.value}:{})})
  pinId.value=nextId;tab.value='data'
 }
 function unpin(id:number){pins.value=pins.value.filter(p=>p.id!==id);if(pinId.value===id)pinId.value=undefined}
@@ -82,8 +94,8 @@ function edit(index:number){if(!pinned.value&&props.editable?.(index))emit('edit
   <nav class="query-result-tabs">
    <button :class="{active:tab==='messages'&&!pinned}" :disabled="bulkMode" @click="pinId=undefined;tab='messages'">{{t('消息')}}<span v-if="error" class="query-error-dot">●</span></button>
    <button :class="{active:tab==='summary'}" :disabled="bulkMode" @click="tab='summary'">{{t('摘要')}}</button>
-   <span class="result-tab" v-for="p in pins" :key="p.id" :class="{active:tab==='data'&&pinId===p.id}"><button :title="p.queryText" :disabled="bulkMode" @click="choose(p.id)">♧ {{t('固定结果')}} {{p.id}}</button><button :aria-label="t('取消固定')+' '+p.id" @click="unpin(p.id)">×</button></span>
-   <button :class="{active:tab==='data'&&!pinned}" @click="choose()">{{t('结果')}} 1</button>
+   <span class="result-tab" v-for="p in pins" :key="p.id" :class="{active:tab==='data'&&pinId===p.id}"><button :title="p.sourceLabel+' · '+new Date(p.time).toLocaleString()+'\n'+p.queryText" :disabled="bulkMode" @click="choose(p.id)" @dblclick.stop="beginRename(p.id)">♧ {{pinLabel(p)}}</button><button :aria-label="t('取消固定')+' '+p.id" @click="unpin(p.id)">×</button></span>
+   <button :class="{active:tab==='data'&&!pinned}" @click="choose()" @dblclick.stop="beginRename(0)">{{currentLabel}}</button>
    <span class="toolbar-spacer"/>
    <button :aria-label="t('收起结果集')" :title="t('收起结果集')" :disabled="bulkMode" @click="emit('collapse')">⌄</button>
   </nav>
@@ -113,12 +125,12 @@ function edit(index:number){if(!pinned.value&&props.editable?.(index))emit('edit
     <button class="btn secondary small" :disabled="bulkMode||!data?.rows.length" :title="t('复制当前记录')" @click="copy">{{t('复制')}}</button>
     <button class="btn secondary small" :disabled="bulkMode||!data?.rows.length" @click="exportData('json')">{{t('导出当前页 JSON')}}</button>
     <button class="btn secondary small" :disabled="bulkMode||!data?.rows.length" @click="exportData('csv')">CSV</button>
-    <button class="btn secondary small" :disabled="bulkMode||!result||!!pinned||pins.length>=maxPins" @click="pin">{{t('固定结果')}}</button>
+    <button class="btn secondary small" :disabled="bulkMode||!data?.columns.length||!data.rows.length" @click="profile=true">{{t('数据分析')}}</button><button class="btn secondary small" :disabled="bulkMode||!canPin" :title="t('最多固定 10 个结果，总计 32 MiB')" @click="pin">{{t('固定结果')}}</button>
    </div>
    <div v-if="bulkMode&&bulkError" role="alert" class="inline-message error">{{localize(bulkError)}}<template v-if="bulkBlocked"> · {{t('请取消修改并刷新结果后重试。')}}</template></div>
    <div v-if="localError" class="inline-message error">{{localize(localError)}}</div>
    <template v-if="data">
-    <ResultGrid v-if="view==='grid'" :columns="data.columns" :rows="data.rows" :documents="data.documents" :bson-types="data.bsonTypes" :column-types="data.columnTypes" :sqlite-types="data.sqliteTypes" :null-cells="data.nullCells" :relational-kind="kind==='clickhouse'?'clickhouse':kind==='mariadb'?'mariadb':'mysql'" :offset="currentOffset" :active="active" :selected="selected" :show-colors="colors" :resize-all="true" workspace-tools :export-selection="!bulkMode" :inline-cell="bulkMode?bulkInline:undefined" :inline-drafts="bulkMode?bulkDrafts:undefined" :editable-cell-text="bulkMode&&canBulk?bulkCellText:undefined" :can-inline-edit="bulkMode&&canBulk?(row,field)=>bulkCellText?.(row,field)!==undefined:undefined" @stage-cells="cells=>{if(bulkMode&&canBulk)emit('bulkStage',cells)}" @inline-begin="(row,field)=>emit('bulkInlineBegin',row,field)" @inline-input="value=>emit('bulkInlineInput',value)" @inline-finish="cancel=>emit('bulkInlineFinish',cancel)" @export-rows="exportRows" :document-menu="!!data.documents?.length" :can-edit-document="canEdit" :can-add-document="canAdd" @select="selected=$event" @cell-view="viewRow" @open="viewRow($event)" @document-view="viewRow($event)" @document-edit="edit($event)" @document-action="documentAction"/>
+    <ResultGrid v-if="view==='grid'" :columns="data.columns" :rows="data.rows" :binary-cells="data.binaryCells" :documents="data.documents" :bson-types="data.bsonTypes" :column-types="data.columnTypes" :sqlite-types="data.sqliteTypes" :null-cells="data.nullCells" :relational-kind="kind==='clickhouse'?'clickhouse':kind==='mariadb'?'mariadb':'mysql'" :offset="currentOffset" :active="active" :selected="selected" :show-colors="colors" :resize-all="true" workspace-tools :export-selection="!bulkMode" :inline-cell="bulkMode?bulkInline:undefined" :inline-drafts="bulkMode?bulkDrafts:undefined" :editable-cell-text="bulkMode&&canBulk?bulkCellText:undefined" :can-inline-edit="bulkMode&&canBulk?(row,field)=>bulkCellText?.(row,field)!==undefined:undefined" @stage-cells="cells=>{if(bulkMode&&canBulk)emit('bulkStage',cells)}" @inline-begin="(row,field)=>emit('bulkInlineBegin',row,field)" @inline-input="value=>emit('bulkInlineInput',value)" @inline-finish="cancel=>emit('bulkInlineFinish',cancel)" @export-rows="exportRows" :document-menu="!!data.documents?.length" :can-edit-document="canEdit" :can-add-document="canAdd" @select="selected=$event" @cell-view="viewRow" @open="viewRow($event)" @document-view="viewRow($event)" @document-edit="edit($event)" @document-action="documentAction"/>
     <div v-else-if="view==='tree'" class="query-result-tree">
      <div class="result-document-list"><button v-for="(row,i) in data.rows" :key="i" :class="{active:i===selected}" @click="selected=i">{{currentOffset+i+1}} · {{row._id||t('文档')}}</button></div>
      <BsonDocumentTree v-if="document" :document="document" :metadata="data.bsonTypes?.[selected]"/>
@@ -141,6 +153,8 @@ function edit(index:number){if(!pinned.value&&props.editable?.(index))emit('edit
     </div>
    </footer>
   </template>
+  <DataProfileDialog v-if="profile&&data&&active" :result="data"  :mongo="kind==='mongodb'" :types="Object.fromEntries(data.columns.map((f,i)=>[f,{type:data?.columnTypes?.[i]}]))" :offset="currentOffset" @close="profile=false"/>
+  <Teleport to="body"><div v-if="pinRename!==undefined&&active" class="modal-backdrop" @keydown.esc.stop="pinRename=undefined"><section class="dialog" role="dialog" :aria-label="t('结果标签名称')"><header class="dialog-header"><h2>{{t('结果标签名称')}}</h2></header><div class="dialog-body"><label class="field field-wide">{{t('结果标签名称')}}<input v-model="pinName" :aria-label="t('结果标签名称')" maxlength="80" @keydown.enter.prevent="rename"/></label></div><footer class="dialog-footer"><button class="btn secondary" @click="pinRename=undefined">{{t('取消')}}</button><button class="btn primary" :disabled="!pinName.trim()" @click="rename">{{t('确认')}}</button></footer></section></div></Teleport>
   <FieldValueDialog v-if="binaryCell&&active" :field="binaryCell.field" type="BINARY" :value="binaryCell.value" :editable="false" :exact="true" :mongo="false" @close="binaryCell=undefined"/>
   <Teleport to="body"><div v-if="cell&&active" class="modal-backdrop"><section class="dialog query-cell-dialog" role="dialog" :aria-label="cell.title"><header class="dialog-header"><h2>{{cell.title}}</h2><button class="icon-button" :aria-label="t('关闭')" @click="cell=undefined">×</button></header><BsonDocumentTree v-if="cell.document" :document="cell.document" :metadata="data?.bsonTypes?.[cell.index]"/><pre v-else>{{cell.text}}</pre><footer class="dialog-footer"><button class="btn secondary" @click="actionCopy(cell.text)">{{t('复制')}}</button><button class="btn primary" @click="cell=undefined">{{t('关闭')}}</button></footer></section></div></Teleport>
  </section>

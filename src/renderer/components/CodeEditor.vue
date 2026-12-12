@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import {inferCteMetadata} from '../metadata-completion'
 import { t } from '../i18n'
-import { currentSqlStatement } from '../../shared/sql-statements'
+import { currentSqlStatement,sqlStatements } from '../../shared/sql-statements'
+import {sqlFunctionContext} from '../../shared/sql-function-context'
 import { sqlContext,sqlKeywords,dialectFunctions,sqlFunctionArgs,mongoSuggestions,redisSuggestions } from '../../shared/editor-completion'
+import {redisConsoleSuggestions,redisConsoleSignature} from '../../shared/redis-console'
 import {mongoConstructors} from '../../shared/mongo-query-script'
 import {mongoCollectionSignatures,mongoCursorSignatures,type MongoSignature} from '../../shared/mongo-completion'
 import { preferences } from '../preferences'
@@ -31,8 +33,9 @@ const props = withDefaults(defineProps<{
   serverVersion?:string
   completionKind?: 'mongodb'|'redis'
   sqlDialect?: 'mysql'|'mariadb'|'sqlite'|'clickhouse'
+  queryShortcuts?:boolean
 }>(), { language: 'sql', readonly: false, suggestions: () => [] })
-const emit = defineEmits<{ 'update:modelValue': [value: string]; execute: [] }>()
+const emit = defineEmits<{ 'update:modelValue': [value: string]; execute: [];executeCurrent:[];stop:[] }>()
 const host = ref<HTMLElement>()
 let editor: monaco.editor.IStandaloneCodeEditor | undefined
 let observer: MutationObserver | undefined
@@ -86,6 +89,10 @@ if (!monaco.languages.getLanguages().some(language=>language.id==='dbex-mongo-sc
   ],comment:[[/[^*/]+/,'comment'],[/\*\//,'comment','@pop'],[/[*/]/,'comment']]}})
  monaco.languages.setLanguageConfiguration('dbex-mongo-script',{comments:{lineComment:'//',blockComment:['/*','*/']},brackets:[['{','}'],['[',']'],['(',')']],autoClosingPairs:[{open:'{',close:'}'},{open:'[',close:']'},{open:'(',close:')'},{open:'"',close:'"'},{open:"'",close:"'"}]})
 }
+if(!monaco.languages.getLanguages().some(language=>language.id==='dbex-redis-command')){
+ monaco.languages.register({id:'dbex-redis-command'})
+ monaco.languages.setMonarchTokensProvider('dbex-redis-command',{tokenizer:{root:[[/^\s*[A-Za-z]+/,'keyword'],[/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/,'string'],[/-?\d+(?:\.\d+)?/,'number']]}})
+}
 function applyTheme() {
   const theme=document.documentElement.dataset.theme||'dark'
   const light=theme==='light'||theme==='soft-light'||theme==='classic-light'
@@ -127,9 +134,19 @@ onMounted(() => {
   applyTheme(); applyOptions()
   change = editor.onDidChangeModelContent(() => emit('update:modelValue', editor!.getValue()))
   editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => emit('execute'))
+  if(props.queryShortcuts){
+   editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyR,()=>emit('execute'))
+   editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyR,()=>emit('executeCurrent'))
+   editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyT,()=>emit('stop'))
+   editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyE,()=>{
+    if(props.language!=='sql')return
+    const model=editor?.getModel(),pos=editor?.getPosition();if(!model||!pos)return
+    try{const offset=model.getOffsetAt(pos),spans=sqlStatements(model.getValue(),props.sqlDialect),span=spans.find(s=>offset>=s.start&&offset<=s.end)||spans.find(s=>s.start>offset)||spans.at(-1);if(span){const start=model.getPositionAt(span.start),end=model.getPositionAt(span.end);editor?.setSelection(new monaco.Range(start.lineNumber,start.column,end.lineNumber,end.column))}}catch{/* incomplete text stays selected as before */}
+   })
+  }
   function provider(language:string){
     return monaco.languages.registerCompletionItemProvider(language,{
-      triggerCharacters:language==='sql'?['.',' ']:language==='dbex-mongo-script'?['.','$','"',"'"]:['$','"'],
+      triggerCharacters:language==='sql'?['.',' ']:language==='dbex-mongo-script'?['.','$','"',"'"]:language==='dbex-redis-command'?[' ']:['$','"'],
       provideCompletionItems(model,position){
         if(model!==editor?.getModel()||!preferences.value.completion||activeLanguage()==='plaintext'||props.readonly)return {suggestions:[]}
         const word=model.getWordUntilPosition(position)
@@ -189,7 +206,11 @@ onMounted(() => {
         }else if(props.completionKind==='mongodb'){
           add(mongoSuggestions,kinds.Keyword,'1')
           add(props.suggestions||[],kinds.Field,'2')
-        }else if(props.completionKind==='redis')add(redisSuggestions,kinds.Keyword,'1')
+        }else if(language==='dbex-redis-command'){
+          for(const name of redisConsoleSuggestions(prefix))entries.push({label:name,kind:kinds.Keyword,detail:redisConsoleSignature(name)||undefined,insertText:name,range,sortText:'0'+name})
+        }else if(props.completionKind==='redis'){
+          add(redisSuggestions,kinds.Keyword,'1')
+        }
         return {suggestions:entries}
       }
     })
@@ -220,7 +241,16 @@ onMounted(() => {
     return {value:{signatures:signatures.map(s=>({label:s.name+'('+s.parameters.join(', ')+')',documentation:s.note,parameters:s.parameters.map(label=>({label}))})),activeSignature:index,activeParameter:Math.min(call.commas,Math.max(0,signatures[index]!.parameters.length-1))},dispose(){}}
    }
   })
-  completion=[provider('sql'),provider('json'),provider('dbex-mongo-script'),hints]
+  const sqlHints=monaco.languages.registerSignatureHelpProvider('sql',{
+   signatureHelpTriggerCharacters:['(',','],signatureHelpRetriggerCharacters:[','],
+   provideSignatureHelp(model,position){
+    if(model!==editor?.getModel()||props.readonly||!preferences.value.completion)return null
+    const prefix=model.getValueInRange(new monaco.Range(1,1,position.lineNumber,position.column)),call=sqlFunctionContext(prefix,props.sqlDialect,props.serverVersion)
+    if(!call)return null
+    return {value:{signatures:[{label:call.name+'('+call.args.join(', ')+')',parameters:call.args.map(label=>({label}))}],activeSignature:0,activeParameter:call.activeParameter},dispose(){}}
+   }
+  })
+  completion=[provider('sql'),provider('json'),provider('dbex-mongo-script'),provider('dbex-redis-command'),hints,sqlHints]
   observer = new MutationObserver(applyTheme)
   observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
 })
@@ -238,6 +268,11 @@ defineExpose({
     return selection && !selection.isEmpty() ? editor?.getModel()?.getValueInRange(selection) || '' : props.modelValue
   },
   currentStatement:()=>{const model=editor?.getModel(),position=editor?.getPosition();return model&&position?currentSqlStatement(model.getValue(),model.getOffsetAt(position),props.sqlDialect):props.modelValue},
+  selectedText:()=>{const s=editor?.getSelection();return s&&!s.isEmpty()?editor?.getModel()?.getValueInRange(s):undefined},
+  formatSelection:(before:string,after:string)=>{
+   const model=editor?.getModel(),s=editor?.getSelection();if(!model||!s||s.isEmpty()||model.getValueInRange(s)!==before)return false
+   editor!.pushUndoStop();editor!.executeEdits('dbex.format-selection',[{range:s,text:after,forceMoveMarkers:true}]);editor!.pushUndoStop();return true
+  },
   focus: () => editor?.focus(),
 })
 </script>

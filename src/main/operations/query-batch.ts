@@ -11,7 +11,9 @@ function planBatch(kind:DatabaseKind,input:unknown,script:boolean,writable:boole
  if(!input||typeof input!=='object'||Array.isArray(input)||!['mysql','mariadb','sqlite','clickhouse'].includes(kind))throw new Error('SQL_POLICY: 不支持此批量查询')
  if(script&&kind==='clickhouse')throw new Error('SQL_POLICY: 不支持此批量查询')
  const v=input as QueryBatchRequest,database=resourceName(v.database,'数据库'),text=boundedText(v.text,'SQL',512*1024),limit=integer(v.limit,100,1,500,'每页数量')
+ if(v.continueOnError!==undefined&&(typeof v.continueOnError!=='boolean'||script&&v.continueOnError))throw new Error('SQL_POLICY: 仅只读批量查询支持出错后继续')
  const spans=sqlStatements(text,kind)
+ if(spans.length>100)throw new Error('LIMIT_EXCEEDED: 每批最多 100 条语句')
  if(script&&spans.length<2)throw new Error('SQL_POLICY: 批量查询至少需要两条语句')
  if(!spans.length)throw new Error('SQL_POLICY: SQL 不能为空')
  let params:SqlValue[]=[],named:Record<string,SqlValue>={}
@@ -43,4 +45,8 @@ export function planScriptBatch(kind:DatabaseKind,input:unknown,writable:boolean
  const items=planBatch(kind,input,true,writable)
  if(!items.some(item=>item.write))throw new Error('SQL_POLICY: 只读脚本请使用批量查询')
  return items.map(item=>({operation:item.operation as Extract<MysqlOperation,{action:'mysql.query'}>,write:item.write}))
+}
+
+export function recoverableReadBatchError(message:string){
+ return /^DATABASE_ERROR:.*[（(](?:ER_PARSE_ERROR|ER_NO_SUCH_TABLE|ER_BAD_FIELD_ERROR|ER_BAD_TABLE_ERROR|ER_WRONG_FIELD_WITH_GROUP|ER_WRONG_NUMBER_OF_COLUMNS_IN_SELECT|ER_NON_UNIQ_ERROR|ER_TABLEACCESS_DENIED_ERROR|ER_COLUMNACCESS_DENIED_ERROR|SQLITE_ERROR|ERR_SQLITE_ERROR)[）)]/.test(message)
 }

@@ -13,7 +13,7 @@ import type { SqliteProcessFactory } from '../operations/sqlite-client'
 import { databaseError, resourceName, type OperationContext } from '../operations/common'
 import { databaseAdapter, isKnownDatabaseAction, adapterAllowsAction } from './adapters'
 import type { AdapterSession } from './adapters/types'
-import {planReadBatch,planScriptBatch,sessionSensitiveSql} from '../operations/query-batch'
+import {planReadBatch,recoverableReadBatchError,planScriptBatch,sessionSensitiveSql} from '../operations/query-batch'
 import type {QueryBatchResult} from '../../shared/query-batch'
 
 interface LiveSession {
@@ -38,6 +38,8 @@ export class SessionManager {
     return result
   }
   info(id: string): SessionInfo { return { ...this.session(id).info } }
+  /** Main-process only: verify the actual live source endpoint, not a changed saved recipe. */
+  maskingSourceConfig(id:string):ConnectionConfig{return structuredClone(this.session(id).config)}
   redact(message: string, extra?: ConnectionConfig): string {
     const values = [...this.sessions.values()].flatMap(session => secretValues(session.config))
     if (extra) values.push(...secretValues(extra))
@@ -140,6 +142,11 @@ export class SessionManager {
       return work(config,signal,route)
     })
   }
+  async gridfsTransfer(id:string,input:import('../../shared/mongo-gridfs').GridFsTransferRequest,path:string,parent:AbortSignal,options:import('../operations/mongo-gridfs').GridFsTransferOptions){
+    const session=this.session(id),driver=session.driver
+    if(session.info.kind!=='mongodb'||!driver.gridfsTransfer)throw Error('INVALID_OPERATION: 不支持的操作')
+    return this.external(id,input.direction==='upload',(_config,signal)=>driver.gridfsTransfer!(input,path,{writable:session.info.writable,confirmed:true,signal:AbortSignal.any([parent,signal])},options))
+  }
   async clickhouseTransfer(id:string,input:import('../../shared/types').ClickHouseTransfer,path:string,parent?:AbortSignal,options?:import('../operations/clickhouse-transfer').ClickHouseFileOptions){
     const session=this.session(id),driver=session.driver
     if(session.info.kind!=='clickhouse'||!driver.transfer)throw new Error('INVALID_OPERATION: ClickHouse transfer')
@@ -151,7 +158,7 @@ export class SessionManager {
   async executeQuery(id:string,input:DatabaseOperation):Promise<OperationResult>{
     const session=this.session(id),adapter=databaseAdapter(session.info.kind)
     if(!input||typeof input!=='object'||!adapterAllowsAction(session.info.kind,input.action)||Buffer.byteLength(JSON.stringify(input))>4*1024*1024)throw new Error('INVALID_OPERATION: 不支持的操作')
-    const eligible=['mysql.query','clickhouse.query','mongo.find','mongo.aggregate','mongo.count','mongo.estimateCount','mongo.indexes'].includes(input.action)
+    const eligible=['mysql.query','clickhouse.query','mongo.find','mongo.aggregate','mongo.previewView','mongo.explain','mongo.count','mongo.estimateCount','mongo.indexes'].includes(input.action)
     const sessionSensitive=input.action==='mysql.query'&&sessionSensitiveSql(input.sql)
     if(!eligible||sessionSensitive||session.info.transaction||adapter.writes(input,session.info.writable))return this.execute(id,input)
     return this.external(id,false,async(config,parent)=>{
@@ -187,6 +194,7 @@ export class SessionManager {
     const session=this.session(id)
     if(session.info.transaction||session.controller)throw new Error('SESSION_BUSY: 请先提交或回滚当前事务')
     const operations=planReadBatch(session.info.kind,request),batch:QueryBatchResult={items:[],total:operations.length}
+    const continued=(request as {continueOnError?:boolean}).continueOnError===true
     let bytes=0
     for(const [index,operation] of operations.entries()){
       try{
@@ -194,11 +202,19 @@ export class SessionManager {
         // of a write transaction. Preserve successfully completed results.
         if(this.session(id).info.transaction)throw new Error('SESSION_BUSY: 请先提交或回滚当前事务')
         const result=await this.executeQuery(id,operation)
-        const entry={sql:'sql'in operation?operation.sql:'',result}
+        const entry={sql:'sql'in operation?operation.sql:'',result,...(continued?{statement:index+1}:{})}
         const size=Buffer.byteLength(JSON.stringify(entry))
         if(bytes+size>32*1024*1024)throw new Error('LIMIT_EXCEEDED: 批量结果预览超过32 MiB，请分批运行查询或使用流式导出')
         bytes+=size;batch.items.push(entry)
-      }catch(e){batch.failedAt=index+1;batch.error=this.redact(databaseError(e).message);break}
+      }catch(e){
+        const error=this.redact(databaseError(e).message)
+        if(continued&&recoverableReadBatchError(error)&&this.sessions.has(id)&&!session.info.transaction){
+          const failure={statement:index+1,sql:'sql'in operation?operation.sql:'',error}
+          const size=Buffer.byteLength(JSON.stringify(failure))
+          if(bytes+size<=32*1024*1024){bytes+=size;(batch.errors??=[]).push(failure);continue}
+        }
+        batch.failedAt=index+1;batch.error=error;break
+      }
     }
     return batch
   }

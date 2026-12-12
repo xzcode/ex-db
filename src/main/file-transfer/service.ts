@@ -24,7 +24,7 @@ type Active={job:FileTransferJob;controller:AbortController;done:Promise<void>}
 type Runner=(work:(config:ConnectionConfig,signal:AbortSignal)=>Promise<void>)=>Promise<void>
 function safeFailure(e:unknown){
  const message=e instanceof Error?e.message:''
- if(/^(?:FILE_TRANSFER|MIGRATION_[A-Z_]+|CANCELLED|OUTPUT_EXISTS|OUTPUT_FILESYSTEM):/.test(message))return message
+ if(/^(?:GRIDFS|EDIT_CONFLICT|FILE_TRANSFER|MIGRATION_[A-Z_]+|CANCELLED|OUTPUT_EXISTS|OUTPUT_FILESYSTEM):/.test(message))return message
  return 'FILE_TRANSFER: '+String((e as {code?:unknown})?.code||'UNKNOWN').replace(/[^a-zA-Z0-9_-]/g,'').slice(0,60)
 }
 export class FileTransferService{
@@ -72,6 +72,19 @@ export class FileTransferService{
  private async clearReport(owner:number){const old=this.reports.get(owner);if(old){this.reports.delete(owner);await rm(old.dir,{recursive:true,force:true})}}
  async closeOwner(owner:number){this.closed.add(owner);this.previews.delete(owner);const active=this.active.get(owner);active?.controller.abort();await active?.done.catch(()=>{});await this.clearReport(owner);this.jobs.delete(owner)}
  async closeAll(){await Promise.allSettled([...new Set([...this.previews.keys(),...this.active.keys(),...this.jobs.keys(),...this.reports.keys()])].map(id=>this.closeOwner(id)))}
+ startGridFs(owner:number,input:import('../../shared/mongo-gridfs').GridFsTransferRequest,path:string,runner:(signal:AbortSignal,options:import('../operations/mongo-gridfs').GridFsTransferOptions)=>Promise<{bytes:number}>,totalBytes?:number,stamp?:FileIdentity){
+  if(this.closed.has(owner)||this.active.has(owner))throw Error('FILE_TRANSFER: 当前已有文件传输任务')
+  const job:FileTransferJob={id:randomUUID(),direction:input.direction==='upload'?'import':'export',state:'running',read:0,committed:0,skipped:0,bytes:0,file:basename(path),rowsKnown:false,totalBytes}
+  const controller=new AbortController();let uncertain=false
+  this.previews.delete(owner);this.jobs.set(owner,job)
+  const done=Promise.resolve().then(async()=>{
+   await this.clearReport(owner);checkAborted(controller.signal)
+   const result=await runner(controller.signal,{expected:stamp,onBytes:n=>{job.bytes=n},beforeWrite:()=>{uncertain=true}})
+   job.bytes=result.bytes;job.committed=1;job.state='completed'
+  }).catch(e=>{job.state=uncertain?'uncertain':controller.signal.aborted?'cancelled':'failed';job.error=safeFailure(e)}).finally(()=>{if(this.active.get(owner)?.controller===controller)this.active.delete(owner)})
+  this.active.set(owner,{job,controller,done})
+  return structuredClone(job)
+ }
  startClickHouse(owner:number,input:ClickHouseTransfer,path:string,runner:(signal:AbortSignal,options:import('../operations/clickhouse-transfer').ClickHouseFileOptions)=>Promise<{bytes:number}>,stamp?:FileIdentity){
   if(this.closed.has(owner)||this.active.has(owner))throw Error('FILE_TRANSFER: 当前已有文件传输任务')
   const job:FileTransferJob={id:randomUUID(),direction:input.direction,state:'running',read:0,committed:0,skipped:0,bytes:0,file:basename(path),rowsKnown:false,...(stamp?{totalBytes:stamp.size}:{})}

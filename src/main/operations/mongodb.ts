@@ -1,7 +1,14 @@
 import {createHash} from 'node:crypto'
+import {verifiedGridFs,gridFsFileFilter,deleteGridFs} from './mongo-gridfs'
+import {mongoReadStages} from '../../shared/mongo-read-stages'
+import {normalizeMongoView,mongoViewChanged,type MongoViewDraft,type MongoViewSnapshot} from '../../shared/mongo-view-design'
+import {parseIndexDraft,indexObjectEntries,indexAlterChanges,readIndexBaseline} from '../../shared/mongo-index-design'
+import {normalizeObjectBatch,objectBatchError,type ObjectBatchResult} from '../../shared/object-batch'
+import {validateMaskTarget} from '../../shared/masked-append'
+import {mongoProfilePipeline,readMongoServerProfile} from '../../shared/mongo-profile'
 import {collectionChanges,normalizeCollectionSettings,collectionDesignError,type CollectionDesignSnapshot,type CollectionSettings} from '../../shared/collection-design'
 import { BSON, MongoBulkWriteError, type AbstractCursor, type CreateIndexesOptions, type Document, type FindOptions, type UpdateFilter, type IndexDirection, type MongoClient, type Sort } from 'mongodb'
-import type { MongoOperation, OperationResult,MongoFindSettings } from '../../shared/types'
+import type { MongoOperation, OperationResult,MongoFindSettings,MongoExplainQuery } from '../../shared/types'
 import type { BsonTypeBranch } from '../../shared/bson-types'
 import { describeBsonDocument, newTypeBudget } from './bson-metadata'
 import { metric, metrics, type ObjectInspection } from '../../shared/object-inspection'
@@ -10,7 +17,7 @@ import { mongoDefinition } from './mongo-definition'
 import { boundedText, checkAborted, databaseError, displayCell, emptyResult, MAX_BYTES, MAX_ROWS, MAX_VALUE_BYTES, page, plainObject, requireWrite, resourceName, TIMEOUT_MS, type OperationContext } from './common'
 
 const FORBIDDEN_OPERATORS = new Set(['$where', '$function', '$accumulator', '$out', '$merge'])
-const READ_STAGES = new Set(['$addFields', '$bucket', '$bucketAuto', '$collStats', '$count', '$densify', '$documents', '$facet', '$fill', '$geoNear', '$graphLookup', '$group', '$indexStats', '$limit', '$lookup', '$match', '$project', '$redact', '$replaceRoot', '$replaceWith', '$sample', '$search', '$searchMeta', '$set', '$setWindowFields', '$skip', '$sort', '$sortByCount', '$unionWith', '$unset', '$unwind', '$vectorSearch'])
+const READ_STAGES = new Set<string>(mongoReadStages)
 
 export function parseEjson(text: unknown, label: string): unknown {
   const source = boundedText(text, label)
@@ -165,6 +172,21 @@ export function optimisticFilter(original: Document): Document {
   return { _id: { $eq: original._id }, $expr: { $eq: ['$$ROOT', { $literal: original }] } }
 }
 
+/** Build an estimated native command, never execute the user query or accept a raw command. */
+export function mongoExplainCommand(entity:string,query:MongoExplainQuery):Document{
+ if(!query||typeof query!=='object'||Array.isArray(query))throw Error('MONGO_POLICY: 只支持 find / aggregate 的查询计划')
+ const {limit,offset}=page(query.mode==='find'?query:{limit:query.limit})
+ if(query.mode==='find'){
+  const settings=mongoFindSettings(query.settings)
+  const find:Document={find:resourceName(entity,'集合'),filter:objectEjson(query.filter,'Filter'),projection:projectionEjson(query.projection),sort:sortEjson(query.sort),skip:offset,limit:limit+1}
+  if(settings.hint!==undefined)find.hint=settings.hint
+  if(settings.collation!==undefined)find.collation=settings.collation
+  return {explain:find,verbosity:'queryPlanner',maxTimeMS:Math.min(TIMEOUT_MS,settings.maxTimeMS??TIMEOUT_MS)}
+ }
+ if(query.mode==='aggregate')return {explain:{aggregate:resourceName(entity,'集合'),pipeline:[...parsePipeline(query.pipeline),{$limit:limit+1}],cursor:{},allowDiskUse:false},verbosity:'queryPlanner',maxTimeMS:TIMEOUT_MS}
+ throw Error('MONGO_POLICY: 只支持 find / aggregate 的查询计划')
+}
+
 export class MongoOperations {
   private controller?: AbortController
   private cursor?: AbstractCursor
@@ -222,8 +244,97 @@ export class MongoOperations {
     const revision=createHash('sha256').update(JSON.stringify(content)).digest('hex')
     return {...content,revision}
   }
+  private async viewDesign(database:string,entity:string,signal:AbortSignal):Promise<MongoViewSnapshot>{
+    const db=this.client.db(database)
+    const data=await this.readCursor(db.listCollections({name:entity},{nameOnly:false,batchSize:1,timeoutMS:TIMEOUT_MS,signal,raw:true}),1,signal)
+    if(data.truncated||data.documents?.length!==1)throw Error('MONGO_VIEW: 无法完整读取视图定义')
+    const raw=data.documents[0]!,info=BSON.EJSON.parse(raw,{relaxed:false}) as Document
+    if(info.type!=='view'||typeof info.options?.viewOn!=='string'||!Array.isArray(info.options.pipeline))throw Error('MONGO_VIEW: 目标不是视图')
+    const options=info.options
+    const collation=Object.fromEntries(Object.entries(options.collation||{locale:'simple'}).filter(([key])=>key!=='version'))
+    const definition:MongoViewDraft={source:options.viewOn,pipeline:BSON.EJSON.stringify(options.pipeline,{relaxed:false}),collation:BSON.EJSON.stringify(collation,{relaxed:false})}
+    let editable=true
+    try{validateDatabaseName('mongodb',database);validateManagedCollection(entity);normalizeMongoView(entity,definition);mongoFindSettings({collation:definition.collation})}catch{editable=false}
+    const revision=createHash('sha256').update(raw).digest('hex')
+    return {database,entity,definition,revision,editable,raw}
+  }
+  private async viewSource(database:string,entity:string,signal:AbortSignal){
+    const info=(await this.client.db(database).listCollections({name:entity},{nameOnly:true,batchSize:1,timeoutMS:TIMEOUT_MS,signal}).toArray())[0]
+    if(!info||!['collection','view','timeseries'].includes(info.type||''))throw Error('MONGO_VIEW: 来源集合或视图不存在')
+  }
   private async run(operation: MongoOperation, context: OperationContext, signal: AbortSignal): Promise<OperationResult> {
     const database = resourceName(operation.database, '数据库')
+    if(operation.action==='mongo.gridfsList'){
+      const {files}=await verifiedGridFs(this.client,database,operation.entity,signal)
+      const {limit,offset}=page(operation)
+      const cursor=files.find(gridFsFileFilter(operation.search),{sort:{uploadDate:-1,_id:-1},skip:offset,limit:limit+1,batchSize:Math.min(limit+1,50),raw:true,timeoutMS:TIMEOUT_MS,signal})
+      const result=await this.readCursor(cursor,limit,signal)
+      return {...result,queryReadOnly:true,...(result.truncationReason==='page'?{nextOffset:offset+result.rows.length}:{})}
+    }
+    if(operation.action==='mongo.gridfsDelete'){
+      await deleteGridFs(this.client,database,operation.entity,operation.baseline,context)
+      return emptyResult('GridFS 文件已删除',1)
+    }
+    if(operation.action==='mongo.objectBatch'){
+      requireWrite(context)
+      const {mode,items}=normalizeObjectBatch('mongodb',database,operation.mode,operation.items),db=this.client.db(database)
+      for(const item of items){
+        const entries=await db.listCollections({name:item.entity},{nameOnly:false,batchSize:1,timeoutMS:TIMEOUT_MS,signal}).toArray()
+        const c=entries[0],o=c?.options
+        if(entries.length!==1||!c||c.type!=='collection'||o?.capped||o?.timeseries||o?.clusteredIndex||o?.encryptedFields)throw objectBatchError('仅支持普通集合')
+      }
+      const batch:ObjectBatchResult={total:items.length,completed:[],created:[]}
+      for(const item of items){
+        try{
+          checkAborted(signal)
+          const collection=db.collection(item.entity)
+          if(mode==='drop'){if(!await collection.drop({timeoutMS:TIMEOUT_MS}))throw objectBatchError('集合未删除')}
+          else{const result=await collection.deleteMany({},{timeoutMS:TIMEOUT_MS});if(!result.acknowledged)throw objectBatchError('集合未清空')}
+          batch.completed.push(item.entity)
+        }catch(error){batch.failed=item.entity;batch.error=databaseError(error).message;batch.uncertain=true;break}
+      }
+      return {...emptyResult(batch.failed?'批量对象操作未全部完成':'操作已完成',batch.completed.length),objectBatch:batch}
+    }
+    if(operation.action==='mongo.viewDesign')return {...emptyResult(''),mongoView:await this.viewDesign(database,resourceName(operation.entity,'视图'),signal)}
+    if(operation.action==='mongo.createView'||operation.action==='mongo.alterView'||operation.action==='mongo.dropView'||operation.action==='mongo.previewView'){
+      const preview=operation.action==='mongo.previewView'
+      if(!preview){requireWrite(context);validateDatabaseName('mongodb',database)}
+      const entity=validateManagedCollection(operation.entity),db=this.client.db(database)
+      let actual:MongoViewSnapshot|undefined
+      if(operation.action==='mongo.alterView'||operation.action==='mongo.dropView'){
+        actual=await this.viewDesign(database,entity,signal)
+        if(JSON.stringify(actual)!==JSON.stringify(operation.baseline))throw Error('EDIT_CONFLICT: 视图定义已变更，请刷新后重试')
+      }
+      if(operation.action==='mongo.dropView'){
+        // Refuse known direct viewOn dependencies; MongoDB remains authoritative
+        // for concurrent DDL and more complex pipeline dependencies.
+        const dependencies=db.listCollections({type:'view','options.viewOn':entity},{nameOnly:false,batchSize:1,timeoutMS:TIMEOUT_MS,signal})
+        let dependent:boolean
+        try{dependent=await dependencies.hasNext()}finally{await dependencies.close()}
+        if(dependent)throw Error('MONGO_VIEW: 其他视图依赖此视图')
+        checkAborted(signal)
+        if(!await db.collection(entity).drop({timeoutMS:TIMEOUT_MS}))throw Error('MONGO_VIEW: 视图未删除')
+        return emptyResult('视图已删除')
+      }
+      const definition=normalizeMongoView(entity,operation.definition)
+      const pipeline=parsePipeline(definition.pipeline)
+      const collation=mongoFindSettings({collation:definition.collation}).collation!
+      await this.viewSource(database,definition.source,signal)
+      checkAborted(signal)
+      if(preview){
+        const cursor=db.collection(definition.source).aggregate([...pipeline,{$limit:51}],{collation,maxTimeMS:TIMEOUT_MS,timeoutMS:TIMEOUT_MS,signal,allowDiskUse:false,batchSize:50,raw:true})
+        return {...await this.readCursor(cursor,50,signal),queryReadOnly:true}
+      }
+      if(operation.action==='mongo.createView'){
+        if((await db.listCollections({name:entity},{nameOnly:true,timeoutMS:TIMEOUT_MS,signal}).toArray()).length)throw Error('INVALID_INPUT: 集合名称已存在')
+        await db.createCollection(entity,{viewOn:definition.source,pipeline,collation,timeoutMS:TIMEOUT_MS})
+        return emptyResult('视图已创建')
+      }
+      if(!actual?.editable)throw Error('MONGO_VIEW: 当前视图仅支持查看原始定义')
+      if(!mongoViewChanged(actual,definition))throw Error('MONGO_VIEW: 视图定义没有变化')
+      await db.command({collMod:entity,viewOn:definition.source,pipeline},{timeoutMS:TIMEOUT_MS,signal})
+      return emptyResult('视图定义已保存')
+    }
     if(operation.action==='mongo.collectionDesign')return {...emptyResult(''),collectionDesign:await this.collectionDesign(database,resourceName(operation.entity,'集合'),signal)}
     if(operation.action==='mongo.alterCollection'){
       requireWrite(context);validateDatabaseName('mongodb',database)
@@ -344,6 +455,22 @@ export class MongoOperations {
         if (result.truncated && result.documents?.length && result.truncationReason!=='document') result.nextOffset = offset + result.documents.length
         return {...result,queryReadOnly:true}
       }
+      case 'mongo.profile':{
+        const filter=objectEjson(operation.filter,'Filter')
+        const pipeline=mongoProfilePipeline(operation.field,filter)
+        const cursor=collection.aggregate(pipeline,{...options,batchSize:1,allowDiskUse:false,raw:true})
+        const data=await this.readCursor(cursor,1,signal)
+        if(data.truncated||!data.documents?.[0])throw Error('LIMIT_EXCEEDED: 数据分析结果不完整')
+        return {columns:[],rows:[],queryReadOnly:true,serverProfile:readMongoServerProfile(operation.field,data.documents[0])}
+      }
+      case 'mongo.explain': {
+        const command=mongoExplainCommand(entity,operation.query)
+        const native=await this.client.db(database).command(command,{signal,timeoutMS:TIMEOUT_MS,promoteValues:true,promoteLongs:false})
+        checkAborted(signal)
+        const text=BSON.EJSON.stringify(native,{relaxed:false})
+        if(Buffer.byteLength(text,'utf8')>1024*1024)throw Error('LIMIT_EXCEEDED: 执行计划过大')
+        return {columns:[],rows:[],mongoPlan:text,queryReadOnly:true}
+      }
       case 'mongo.aggregate': {
         const { limit } = page(operation)
         const pipeline = parsePipeline(operation.pipeline)
@@ -367,6 +494,13 @@ export class MongoOperations {
         const doc=method==='findOneAndDelete'?await collection.findOneAndDelete(filter,findOpts):method==='findOneAndUpdate'?await collection.findOneAndUpdate(filter,value as UpdateFilter<Document>,findOpts):await collection.findOneAndReplace(filter,value!,findOpts)
         if(!doc)return emptyResult('操作已完成')
         return this.singleDocument(doc)
+      }
+      case 'mongo.maskedAppend':{
+        requireWrite(context)
+        validateMaskTarget('mongodb',operation.sourceDatabase,database,entity)
+        const target=await this.collectionDesign(database,entity,signal)
+        if(!target.writable)throw Error('INVALID_INPUT: 脱敏传输目标或数据无效')
+        return this.run({action:'mongo.insert',database,entity,documents:operation.documents,confirmed:true},context,signal)
       }
       case 'mongo.insert': {
         requireWrite(context)
@@ -415,6 +549,32 @@ export class MongoOperations {
         }
         return {...emptyResult('操作已完成',completed),gridBatch:{total:edits.length,completed,atomic:false}}
       }
+      case 'mongo.deleteBatch': {
+        requireWrite(context)
+        validateDatabaseName('mongodb',database);validateManagedCollection(entity)
+        if(!Array.isArray(operation.originals)||!operation.originals.length||operation.originals.length>100||Buffer.byteLength(JSON.stringify(operation.originals))>MAX_BYTES)throw Error('GRID_DELETE: 单批删除最多 100 条记录及 2 MiB 原始值')
+        const current=(await this.client.db(database).listCollections({name:entity},{nameOnly:false,batchSize:1,timeoutMS:TIMEOUT_MS,signal}).toArray())[0]
+        if(!current||current.type!=='collection'||current.options?.capped||current.options?.timeseries||current.options?.encryptedFields||current.options?.clusteredIndex)throw Error('READ_ONLY: 只读对象')
+        const seen=new Set<string>()
+        const filters=operation.originals.map(text=>{
+          const original=documentEjson(text,'原始文档'),filter=optimisticFilter(original),id=BSON.EJSON.stringify(original._id,{relaxed:false})
+          if(seen.has(id))throw Error('INVALID_INPUT: 重复记录')
+          seen.add(id);BSON.serialize(original);return filter
+        })
+        let completed=0
+        for(const filter of filters){
+          try{
+            checkAborted(signal)
+            const reply=await collection.deleteOne(filter,{...options,collation:{locale:'simple'}})
+            if(reply.deletedCount!==1)throw Error('EDIT_CONFLICT: 文档已被修改或删除，请刷新后重试')
+            completed++
+          }catch(error){
+            const failure=databaseError(error)
+            return {...emptyResult('批量删除未全部完成',completed),gridBatch:{total:filters.length,completed,atomic:false,failed:true,uncertain:!failure.message.startsWith('EDIT_CONFLICT:'),error:failure.message}}
+          }
+        }
+        return {...emptyResult('操作已完成',completed),gridBatch:{total:filters.length,completed,atomic:false}}
+      }
       case 'mongo.delete': {
         requireWrite(context)
         const original = documentEjson(operation.original, '原始文档')
@@ -428,14 +588,16 @@ export class MongoOperations {
       }
       case 'mongo.createIndex': {
         requireWrite(context)
+        parseIndexDraft(operation.keys,operation.options||'{}')
         const keys = objectEjson(operation.keys, '索引字段')
         if (Object.keys(keys).length < 1 || Object.keys(keys).length > 32) throw new Error('INVALID_INDEX: 索引需要 1 至 32 个字段')
-        const index: Record<string, IndexDirection> = Object.create(null) as Record<string, IndexDirection>
-        for (const [name, direction] of Object.entries(keys)) {
+        const index = new Map<string,IndexDirection>()
+        for (const [name] of indexObjectEntries(operation.keys)) {
+          const direction=keys[name]
           resourceName(name, '索引字段')
           const numeric = scalarNumber(direction)
-          if (numeric === 1 || numeric === -1) index[name] = numeric
-          else if (direction === 'text' || direction === 'hashed' || direction === '2d' || direction === '2dsphere') index[name] = direction
+          if (numeric === 1 || numeric === -1) index.set(name,numeric)
+          else if (direction === 'text' || direction === 'hashed' || direction === '2d' || direction === '2dsphere') index.set(name,direction)
           else throw new Error('INVALID_INDEX: 索引方向必须是 1、-1、text、hashed、2d 或 2dsphere')
         }
         const rawOptions = objectEjson(operation.options, '索引选项')
@@ -450,10 +612,22 @@ export class MongoOperations {
             if (seconds === undefined || !Number.isSafeInteger(seconds) || seconds < 0 || seconds > 2147483647) throw new Error('INVALID_INDEX: TTL 秒数无效')
             indexOptions.expireAfterSeconds = seconds
           } else if (key === 'partialFilterExpression') indexOptions.partialFilterExpression = plainObject(value, '部分索引条件')
+          else if (key === 'collation') indexOptions.collation=mongoFindSettings({collation:BSON.EJSON.stringify(value,{relaxed:false})}).collation
           else throw new Error('INVALID_INDEX: 不支持的索引选项')
         }
         const name = await collection.createIndex(index, indexOptions)
         return emptyResult(`索引已创建：${name}`, 1)
+      }
+      case 'mongo.alterIndex': {
+        requireWrite(context)
+        validateDatabaseName('mongodb',database)
+        validateManagedCollection(entity)
+        const baseline=boundedText(operation.baseline,'索引快照',MAX_VALUE_BYTES)
+        const old=readIndexBaseline(baseline),changes=indexAlterChanges(baseline,operation.changes)
+        const data=await this.readCursor(collection.listIndexes({...options,batchSize:50,raw:true}),MAX_ROWS,signal)
+        if(data.truncated||!data.documents?.includes(baseline))throw Error('EDIT_CONFLICT: 索引定义已变更，请刷新后重试')
+        await this.client.db(database).command({collMod:entity,index:{name:old.name,...changes}},{signal,timeoutMS:TIMEOUT_MS})
+        return emptyResult('索引属性已更新',1)
       }
       case 'mongo.dropIndex': {
         requireWrite(context)

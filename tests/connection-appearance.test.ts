@@ -32,3 +32,14 @@ test('connection colors and groups round-trip through encrypted backups and reje
   assert.deepEqual(colorStyle('#e05252'), { '--connection-color': '#e05252' })
   assert.equal(new Set(connectionColors.map(x => x.color)).size, 36)
 })
+
+test('starred connections persist as appearance metadata and round-trip through backups',()=>{
+ const original=validateConnection({...newConnectionConfig('mysql'),name:'Star',group:'Project'})
+ const starred=applyAppearance(original,{starred:true})
+ assert.equal(starred.starred,true)
+ assert.equal(starred.group,'Project')
+ assert.equal(starred.host,original.host)
+ assert.equal(readConnectionBackup(createConnectionBackup([starred]))[0]?.starred,true)
+ assert.equal(applyAppearance(starred,{starred:false}).starred,undefined)
+ assert.throws(()=>applyAppearance(original,{starred:'true'}),/INVALID_CONNECTION/)
+})

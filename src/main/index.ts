@@ -1,3 +1,8 @@
+import {validateRedisCommand} from '../shared/redis-command-policy'
+import {normalizeRedisTtlBatch} from '../shared/redis-key-management'
+import {normalizeGridFsTransfer,gridFsMetadata,gridFsSuggestedName} from '../shared/mongo-gridfs'
+import {mongoViewCommand} from '../shared/mongo-view-design'
+import {normalizeObjectBatch,objectBatchSql} from '../shared/object-batch'
 import {mysqlTableRenameSql} from '../shared/mysql-table-rename'
 import {programPlan,programDropSql,type ProgramEngine} from '../shared/program-design'
 import {redisStringChange} from '../shared/redis-binary'
@@ -38,6 +43,8 @@ import {planScriptBatch} from './operations/query-batch'
 import { validateId } from './connections/validation'
 import { SnippetStore } from './storage/snippets'
 import {BrowseProfileStore} from './storage/browse-profiles'
+import {DataToolProfileStore} from './storage/data-tool-profiles'
+import type {DataTool,DataToolProfile} from '../shared/data-tool-profile'
 import type {BrowseProfile} from '../shared/browse-profile'
 import { SavedQueryStore } from './storage/saved-queries'
 import { decrypt,encrypt,readJson,writeJson,SerialWrites } from './storage/secure-json'
@@ -106,6 +113,11 @@ const browseProfiles=new BrowseProfileStore({
  async read(){const f=await readJson<{version:number;encrypted:string}>('browse-profiles.secure.json');if(!f)return [];if(f.version!==1||typeof f.encrypted!=='string')throw new Error('INVALID_PROFILE: 浏览配置文件无效');return decrypt<BrowseProfile[]>(f.encrypted)},
  write:values=>writeJson('browse-profiles.secure.json',{version:1,encrypted:encrypt(values)})
 })
+const dataToolProfiles=new DataToolProfileStore({
+ async read(){const f=await readJson<{version:number;encrypted:string}>('data-tool-profiles.secure.json');if(!f)return [];if(f.version!==1||typeof f.encrypted!=='string')throw Error('INVALID_PROFILE: 数据工具配置无效');return decrypt<DataToolProfile[]>(f.encrypted)},
+ write:values=>writeJson('data-tool-profiles.secure.json',{version:1,encrypted:encrypt(values)})
+})
+function dataToolScope(id:string,database:string,entity:string,tool:DataTool){const scope=browseScope(id,database,entity);if(!['generation','masking'].includes(tool)||!['mysql','mariadb','mongodb'].includes(scope.kind))throw Error('INVALID_PROFILE: 数据工具配置无效');return {...scope,tool}}
 const filePresets=new FilePresetStore({
  async read(){const f=await readJson<{version:number;encrypted:string}>('file-presets.secure.json');if(!f)return [];if(f.version!==1||typeof f.encrypted!=='string')throw new Error('FILE_TRANSFER: 配置文件无效');return decrypt<FileTransferPreset[]>(f.encrypted)},
  write:values=>writeJson('file-presets.secure.json',{version:1,encrypted:encrypt(values)})
@@ -180,9 +192,10 @@ function writes(op: DatabaseOperation, writable: boolean, kind:import('../shared
 function operationDetail(id: string, op: DatabaseOperation): string {
   const info = sessions.info(id)
   const target = op.action==='mysql.renameTable'||op.action==='mongo.renameCollection' ? `${op.database}.${op.entity} → ${op.database}.${op.newName}` : op.action==='mysql.createTable'||op.action==='clickhouse.createTable'?op.database+'.'+op.definition.name : 'entity' in op ? `${op.database}.${op.entity}` : 'initialCollection' in op ? `${op.database}.${op.initialCollection}` : 'database' in op ? op.database || '' : 'key' in op ? op.key : 'keys' in op ? tr('{0} 个已选择的Key', [op.keys.length]) : ''
-  const count = 'edits' in op ? '\n' + tr('修改 {0} 条选中记录', [op.edits.length]) : 'rows' in op ? '\n' + tr('导入 {0} 行', [op.rows.length]) : 'documents' in op ? '\n' + tr('写入 {0} 个文档', [op.documents.length]) : ''
-  const sql = op.action==='mysql.renameTable'?'\n\n'+mysqlTableRenameSql(info.kind as 'mysql'|'mariadb',op.database,op.entity,op.newName):op.action==='program.save'?'\n\n'+programPlan(info.kind as ProgramEngine,op.database,op.draft,op.baseline).statements.join(';\n\n'):op.action==='program.drop'?'\n\n'+programDropSql(info.kind as ProgramEngine,op.database,op.kind,op.entity)+(op.baseline.dependentTriggers?.length?'\n\n'+tr('关联触发器')+': '+op.baseline.dependentTriggers.map(item=>item.name).join(', '):''):op.action==='redis.setBinary'?'\n\n'+JSON.stringify(redisStringChange(op.key,op.value,op.expected),null,2):op.action==='mongo.createIndex'?'\n\n'+op.keys+'\n'+(op.options||'{}'):op.action==='mongo.dropIndex'?'\n\n'+op.name:op.action==='redis.editMember'?'\n\n'+JSON.stringify(redisMemberDefinition(op.edit),null,2):op.action==='redis.createKey'?'\n\n'+JSON.stringify(redisKeyDefinition(op.definition),null,2):op.action==='redis.designKey'?'\n\n'+JSON.stringify(redisRenameDefinition(op.key,op.next,op.type,op.ttl),null,2): op.action==='mongo.alterCollection'?'\n\n'+collectionAlterCommand(op.database,op.entity,op.baseline.settings,op.settings):op.action==='mongo.createCollection'&&op.settings?'\n\n'+collectionCommand(op.database,op.entity,op.settings,true): (op.action==='mysql.alterTable'||op.action==='clickhouse.alterTable')?'\n\n'+compileDesignChanges(op.baseline,op.changes).join(';\n'): (op.action==='mysql.createTable'||op.action==='clickhouse.createTable')&&supportsTableDesigner(info.kind)?'\n\n'+createDesignStatements(info.kind,op.database,op.definition).join(';\n'):op.action==='mysql.createDatabase'&&op.encoding?'\n\n'+JSON.stringify(op.encoding): (op.action === 'mysql.query'||op.action==='clickhouse.query') ? `\n\n${op.sql}` : op.action==='mongo.scriptWrite' ? '\n\n'+op.method+'\nFilter: '+op.filter+'\nUpdate / replacement: '+(op.value||'')+'\nOptions: '+(op.options||'{}') : op.action==='mariadb.sequenceRestart' ? '\nRESTART WITH '+op.value : op.action==='clickhouse.change' ? '\n\n'+JSON.stringify(op.change,null,2).slice(0,8192) : op.action === 'redis.command' ? '\n' + tr('命令：') + ' ' + op.args[0] : ''
-  return `${tr('连接：')} ${info.name}\n${tr('地址：')} ${info.displayHost}\n${tr('操作：')} ${op.action}${target ? '\n' + tr('目标：') + ' ' + target : ''}${count}\n${tr(info.transaction ? '当前有未提交事务。' : '本操作可能立即持久化。')}${sql}`
+  const source=op.action==='mysql.maskedAppend'||op.action==='mongo.maskedAppend'?'\n'+tr('源数据库')+': '+op.sourceDatabase:''
+  const count = op.action==='mysql.objectBatch'||op.action==='mongo.objectBatch'?'\n'+tr('批量对象操作')+': '+op.mode+'\n'+op.items.map(item=>item.entity+(item.target?' → '+item.target:'')).join('\n'):op.action==='mysql.generateTables'?'\n'+op.tables.map(t=>t.entity+' · '+t.rows.length).join('\n'):'edits' in op ? '\n' + tr('修改 {0} 条选中记录', [op.edits.length]) : 'rows' in op ? '\n' + tr('导入 {0} 行', [op.rows.length]) : 'documents' in op ? '\n' + tr('写入 {0} 个文档', [op.documents.length]) : ''
+  const sql = op.action==='mysql.insertBatch'?'\n\n'+tr('批量新增记录')+'\n'+JSON.stringify(op.rows,null,2):op.action==='mysql.deleteBatch'?'\n\n'+tr('批量删除记录')+'\n'+JSON.stringify(op.edits.map(item=>item.key),null,2):op.action==='mongo.deleteBatch'?'\n\n'+tr('批量删除记录')+'\n'+JSON.stringify(op.originals.map(text=>JSON.parse(text)._id),null,2):op.action==='mysql.objectBatch'?'\n\n'+objectBatchSql(info.kind as 'mysql'|'mariadb',op.database,op.mode,op.items).join(';\n'):op.action==='mysql.renameTable'?'\n\n'+mysqlTableRenameSql(info.kind as 'mysql'|'mariadb',op.database,op.entity,op.newName):op.action==='program.save'?'\n\n'+programPlan(info.kind as ProgramEngine,op.database,op.draft,op.baseline).statements.join(';\n\n'):op.action==='program.drop'?'\n\n'+programDropSql(info.kind as ProgramEngine,op.database,op.kind,op.entity)+(op.baseline.dependentTriggers?.length?'\n\n'+tr('关联触发器')+': '+op.baseline.dependentTriggers.map(item=>item.name).join(', '):''):op.action==='redis.setBinary'?'\n\n'+JSON.stringify(redisStringChange(op.key,op.value,op.expected),null,2):op.action==='mongo.createIndex'?'\n\n'+op.keys+'\n'+(op.options||'{}')+(Object.hasOwn(JSON.parse(op.options||'{}'),'expireAfterSeconds')?'\n'+tr('TTL 索引会自动删除过期文档；请核对日期字段及过期时间。'):''):op.action==='mongo.createView'||op.action==='mongo.alterView'?'\n\n'+mongoViewCommand(op.entity,op.definition,op.action==='mongo.alterView'):op.action==='mongo.dropView'?'\n\n'+JSON.stringify({drop:op.entity})+'\n'+tr('仅删除视图定义，不删除来源数据。'):op.action==='mongo.alterIndex'?'\n\n'+JSON.stringify({index:JSON.parse(op.baseline).name,changes:op.changes},null,2)+(op.changes.expireAfterSeconds!==undefined?'\n'+tr('TTL 索引会自动删除过期文档；请核对日期字段及过期时间。'):''):op.action==='mongo.gridfsDelete'?'\n\n'+op.baseline:op.action==='mongo.dropIndex'?'\n\n'+op.name:op.action==='redis.ttlBatch'?'\n\n'+JSON.stringify(normalizeRedisTtlBatch(op.keys,op.ttl,op.policy),null,2)+'\n'+tr('批量 TTL 按 Key 独立执行；失败后请核对，不是跨 Key 事务。'):op.action==='redis.editMember'?'\n\n'+JSON.stringify(redisMemberDefinition(op.edit),null,2):op.action==='redis.createKey'?'\n\n'+JSON.stringify(redisKeyDefinition(op.definition),null,2):op.action==='redis.designKey'?'\n\n'+JSON.stringify(redisRenameDefinition(op.key,op.next,op.type,op.ttl),null,2): op.action==='mongo.alterCollection'?'\n\n'+collectionAlterCommand(op.database,op.entity,op.baseline.settings,op.settings):op.action==='mongo.createCollection'&&op.settings?'\n\n'+collectionCommand(op.database,op.entity,op.settings,true): (op.action==='mysql.alterTable'||op.action==='clickhouse.alterTable')?'\n\n'+compileDesignChanges(op.baseline,op.changes).join(';\n'): (op.action==='mysql.createTable'||op.action==='clickhouse.createTable')&&supportsTableDesigner(info.kind)?'\n\n'+createDesignStatements(info.kind,op.database,op.definition).join(';\n'):op.action==='mysql.createDatabase'&&op.encoding?'\n\n'+JSON.stringify(op.encoding): (op.action === 'mysql.query'||op.action==='clickhouse.query') ? `\n\n${op.sql}` : op.action==='mongo.scriptWrite' ? '\n\n'+op.method+'\nFilter: '+op.filter+'\nUpdate / replacement: '+(op.value||'')+'\nOptions: '+(op.options||'{}') : op.action==='mariadb.sequenceRestart' ? '\nRESTART WITH '+op.value : op.action==='clickhouse.change' ? '\n\n'+JSON.stringify(op.change,null,2).slice(0,8192) : op.action === 'redis.command' ? '\n\n'+JSON.stringify(validateRedisCommand(op.args),null,2)+(op.args[0]?.toUpperCase()==='SET'?'\n'+tr('SET 会覆盖原值并移除原 TTL。'):'') : ''
+  return `${tr('连接：')} ${info.name}\n${tr('地址：')} ${info.displayHost}\n${tr('操作：')} ${op.action}${target ? '\n' + tr('目标：') + ' ' + target : ''}${source}${count}\n${tr(info.transaction ? '当前有未提交事务。' : '本操作可能立即持久化。')}${sql}`
 }
 async function openText(win: BrowserWindow, title: string, limit = 4 * 1024 * 1024): Promise<FileImport | null> {
   const selected = await dialog.showOpenDialog(win, { title: tr(title), properties: ['openFile'], filters: [{ name: tr('数据文件'), extensions: ['csv', 'json', 'jsonl', 'sql', 'txt', 'conf'] }, { name: tr('所有文件'), extensions: ['*'] }] })
@@ -281,6 +294,15 @@ function registerIpc(): void {
   ipcMain.handle('compare:detail',handler((win,id:unknown,recordId:number)=>comparisons.detail(win.webContents.id,id,recordId)))
   ipcMain.handle('compare:cancel',handler((win,id:unknown)=>comparisons.cancel(win.webContents.id,id)))
   ipcMain.handle('compare:close',handler(win=>comparisons.closeOwner(win.webContents.id)))
+  ipcMain.handle('masked-transfer:preview',sessionHandler((win,id,input:unknown)=>migrations.previewMasked(win.webContents.id,id,sessions.maskingSourceConfig(id),input)))
+  ipcMain.handle('masked-transfer:discard',sessionHandler((win,id,planId:unknown)=>migrations.discardMasked(win.webContents.id,id,planId)))
+  ipcMain.handle('masked-transfer:run',sessionHandler(async(win,id,planId:unknown)=>{
+    const owner=win.webContents.id,plan=migrations.maskedConfirmation(owner,id,planId)
+    await confirm(win,'确认传输脱敏数据？',tr('源数据库')+': '+plan.sourceLabel+'\n'+tr('目标数据库')+': '+plan.targetLabel+'\n'+tr('记录数')+': '+plan.count+'\n'+tr('字段')+': '+plan.fields.join(', ')+'\n'+tr('追加数据，冲突时停止'))
+    if(!windows.has(owner)||quitting)throw Error('SESSION_CLOSED: 会话已关闭，请重新连接')
+    assertOwner(win,id)
+    return migrations.runMasked(owner,id,sessions.maskingSourceConfig(id),planId)
+  }))
   ipcMain.handle('migration:catalog',handler((win,id:unknown,database?:unknown)=>migrations.catalog(win.webContents.id,id,database)))
   ipcMain.handle('migration:preview',handler((win,request:unknown)=>migrations.preview(win.webContents.id,request)))
   ipcMain.handle('migration:fields',handler((win,id:unknown,database:unknown,name:unknown)=>migrations.fields(win.webContents.id,id,database,name)))
@@ -350,6 +372,7 @@ function registerIpc(): void {
     currentLocale = value
   }))
   ipcMain.handle('connections:list', handler(() => store.list()))
+  ipcMain.handle('connections:rename-group',handler((_win,previous:unknown,next:unknown)=>store.renameGroup(previous,next)))
   ipcMain.handle('connections:appearance', handler((_win, id: string, patch: unknown) => store.updateAppearance(id, patch)))
   ipcMain.handle('connections:edit', handler((_win, id: string) => store.edit(id)))
   ipcMain.handle('connections:save', handler((_win, config: ConnectionConfig, clearSecrets?: string[]) => store.save(config, clearSecrets)))
@@ -400,8 +423,10 @@ function registerIpc(): void {
     const info = sessions.info(id)
     if (writes(operation, info.writable, info.kind)) {
       if (!info.writable || !('confirmed' in operation) || operation.confirmed !== true) throw new Error('WRITE_CONFIRMATION_REQUIRED: 请先解锁会话，并主动确认写入')
+      if(operation.action==='mysql.objectBatch'||operation.action==='mongo.objectBatch'){if(isolated||info.transaction||!['mysql','mariadb','mongodb'].includes(info.kind))throw Error('INVALID_OPERATION');normalizeObjectBatch(info.kind as 'mysql'|'mariadb'|'mongodb',operation.database,operation.mode,operation.items)}
+      if(operation.action==='redis.ttlBatch')normalizeRedisTtlBatch(operation.keys,operation.ttl,operation.policy)
       if(operation.action==='mongo.alterCollection'&&!Object.keys(collectionChanges(operation.baseline.settings,operation.settings)).length)throw Error('OBJECT_DESIGN: 没有结构修改')
-      await confirm(win, operation.action === 'mongo.dropDatabase' || operation.action === 'mysql.dropDatabase' ? '确认永久删除整个数据库？' : operation.action==='mongo.dropCollection'?'确认永久删除集合？':operation.action==='mongo.clearCollection'?'确认清空集合全部文档？':operation.action==='mongo.scriptWrite'&&['deleteOne','deleteMany','findOneAndDelete'].includes(operation.method)?'确认删除符合筛选条件的文档？':'确认执行数据库写操作？', operationDetail(id, operation))
+      await confirm(win, operation.action==='mysql.objectBatch'||operation.action==='mongo.objectBatch'?'确认执行选中对象操作？':operation.action==='mysql.deleteBatch'||operation.action==='mongo.deleteBatch'?'确认删除选中的记录？':operation.action === 'mongo.dropDatabase' || operation.action === 'mysql.dropDatabase' ? '确认永久删除整个数据库？' : operation.action==='mongo.gridfsDelete'?'确认删除 GridFS 文件？':operation.action==='mongo.dropView'?'确认删除视图？':operation.action==='mongo.dropCollection'?'确认永久删除集合？':operation.action==='mongo.clearCollection'?'确认清空集合全部文档？':operation.action==='mongo.scriptWrite'&&['deleteOne','deleteMany','findOneAndDelete'].includes(operation.method)?'确认删除符合筛选条件的文档？':'确认执行数据库写操作？', operationDetail(id, operation))
     }
     assertOwner(win,id)
     const start=Date.now()
@@ -427,6 +452,11 @@ function registerIpc(): void {
   ipcMain.handle('clipboard:copy-text', handler((_win, value: unknown) => {
     if (typeof value !== 'string' || Buffer.byteLength(value, 'utf8') > 2 * 1024 * 1024) throw new Error('LIMIT_EXCEEDED: 剪贴板文本过大')
     clipboard.writeText(value)
+  }))
+  ipcMain.handle('clipboard:read-text', handler(async () => {
+    const value=await clipboard.readText()
+    if(Buffer.byteLength(value,'utf8')>2*1024*1024)throw new Error('LIMIT_EXCEEDED: 剪贴板文本过大')
+    return value
   }))
   ipcMain.handle('mongo:validate-document', handler((_win, document: string, original?: string) => validateMongoDocumentEdit(document, original)))
   ipcMain.handle('sessions:sqlite-backup',sessionHandler(async(win,id:string)=>{
@@ -489,6 +519,23 @@ function registerIpc(): void {
   ipcMain.handle('sessions:cli-stop',sessionHandler(async(_win,id)=>{
     const cli=nativeClis.get(id);if(!cli)return;cli.stop();await nativeCliJobs.get(id);nativeClis.delete(id)
   }))
+  ipcMain.handle('file-transfer:gridfs',sessionHandler(async(win,id,input:unknown)=>{
+    const info=sessions.info(id),request=normalizeGridFsTransfer(input),owner=win.webContents.id
+    if(info.kind!=='mongodb')throw Error('INVALID_OPERATION: 不支持的操作')
+    const upload=request.direction==='upload'
+    if(upload&&!info.writable)throw Error('READ_ONLY: 请先启用当前会话的写入权限')
+    const metadata=request.baseline?gridFsMetadata(request.baseline):undefined
+    if(metadata&&metadata.length===undefined)throw Error('GRIDFS: 文件或存储桶参数无效')
+    const selected=upload?await dialog.showOpenDialog(win,{properties:['openFile']}):await dialog.showSaveDialog(win,{defaultPath:gridFsSuggestedName(metadata?.name)})
+    const path='filePaths'in selected?selected.filePaths[0]:selected.filePath
+    if(selected.canceled||!path)return null
+    const stamp=upload?await stat(path):undefined
+    if(stamp&&(!stamp.isFile()||!Number.isSafeInteger(stamp.size)))throw Error('GRIDFS: 文件或存储桶参数无效')
+    const detail=info.name+' · '+info.displayHost+'\n'+request.database+'.'+request.entity+'\n'+basename(path)+'\n'+String(stamp?.size??metadata?.length)+' bytes'+(metadata?'\n'+request.baseline:'')
+    await confirm(win,upload?'确认上传 GridFS 文件？':'确认下载 GridFS 文件？',detail+'\n'+tr(upload?'失败或取消后可能残留数据块，请刷新核对。':'下载不会覆盖已有本地文件。'))
+    assertOwner(win,id)
+    return fileTransfers.startGridFs(owner,request,path,(signal,options)=>sessions.gridfsTransfer(id,request,path,signal,options),stamp?.size??metadata?.length,stamp?{dev:stamp.dev,ino:stamp.ino,size:stamp.size,mtimeMs:stamp.mtimeMs}:undefined)
+  }))
   ipcMain.handle('file-transfer:clickhouse',sessionHandler(async(win,id,input:unknown)=>{
     const info=sessions.info(id),request=normalizeClickHouseTransfer(input),owner=win.webContents.id
     if(info.kind!=='clickhouse')throw Error('INVALID_INPUT: ClickHouse transfer')
@@ -519,6 +566,9 @@ function registerIpc(): void {
     return sessions.clickhouseTransfer(id,input,path)
   }))
   ipcMain.handle('sessions:cancel', sessionHandler((_win, id: string) => disconnectOwned(id)))
+  ipcMain.handle('data-tool-profiles:list',sessionHandler((_win,id,database:string,entity:string,tool:DataTool)=>dataToolProfiles.list(dataToolScope(id,database,entity,tool))))
+  ipcMain.handle('data-tool-profiles:save',sessionHandler((_win,id,database:string,entity:string,tool:DataTool,draft:unknown,profileId?:string)=>dataToolProfiles.save(dataToolScope(id,database,entity,tool),draft,profileId)))
+  ipcMain.handle('data-tool-profiles:delete',sessionHandler((_win,id,database:string,entity:string,tool:DataTool,profileId:string)=>dataToolProfiles.remove(dataToolScope(id,database,entity,tool),profileId)))
   ipcMain.handle('browse-profiles:list',sessionHandler((_win,id,database:string,entity:string)=>browseProfiles.list(browseScope(id,database,entity))))
   ipcMain.handle('browse-profiles:save',sessionHandler((_win,id,database:string,entity:string,draft:unknown,profileId?:string)=>browseProfiles.save(browseScope(id,database,entity),draft,profileId)))
   ipcMain.handle('browse-profiles:delete',sessionHandler((_win,id,database:string,entity:string,profileId:string)=>browseProfiles.remove(browseScope(id,database,entity),profileId)))
@@ -552,6 +602,15 @@ function registerIpc(): void {
   ipcMain.handle('snippets:delete', handler((_win, id: string) => snippets.delete(id)))
   ipcMain.handle('files:import', handler(win => openText(win, '选择数据文件（最多4 MiB）')))
   ipcMain.handle('files:export', handler((win, name: string, content: string, format: 'csv' | 'json' | 'text') => saveText(win, name, content, format)))
+  ipcMain.handle('files:export-binary',handler(async(win,name:unknown,base64:unknown)=>{
+    if(typeof name!=='string'||!name||name.length>200||typeof base64!=='string'||base64.length>4*1024*1024||base64.length%4!==0||!/^[A-Za-z0-9+/]*={0,2}$/.test(base64))throw new Error('INVALID_INPUT: 无效的二进制数据')
+    const bytes=Buffer.from(base64,'base64')
+    if(bytes.toString('base64')!==base64)throw new Error('INVALID_INPUT: 无效的二进制数据')
+    const answer=await dialog.showSaveDialog(win,{title:tr('导出当前数据'),defaultPath:basename(name),filters:[{name:tr('所有文件'),extensions:['*']}]})
+    if(answer.canceled||!answer.filePath)return false
+    await writeFile(answer.filePath,bytes,{mode:0o600})
+    return true
+  }))
 }
 // Use the same approved generated artwork as the installed app bundle.
 function runtimeIconPath():string {

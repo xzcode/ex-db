@@ -12,7 +12,7 @@ export interface TableColumnDraft{
 export interface TableDraft{name:string;columns:TableColumnDraft[];engine?:string;encoding?:DatabaseEncoding;comment?:string;clickhouse?:ClickHouseDesignOptions}
 export const tableKinds=['mysql','mariadb','sqlite','clickhouse'] as const
 export function supportsTableDesigner(kind:DatabaseKind):kind is TableKind{return tableKinds.includes(kind as TableKind)}
-const mysqlTypes=['BIGINT','INT','SMALLINT','MEDIUMINT','TINYINT','DECIMAL','NUMERIC','FLOAT','DOUBLE','BOOLEAN','CHAR','VARCHAR','BINARY','VARBINARY','TEXT','TINYTEXT','MEDIUMTEXT','LONGTEXT','BLOB','TINYBLOB','MEDIUMBLOB','LONGBLOB','DATE','DATETIME','TIMESTAMP','TIME','YEAR','JSON','BIT','ENUM','SET']
+const mysqlTypes=['BIGINT','INT','SMALLINT','MEDIUMINT','TINYINT','DECIMAL','NUMERIC','FLOAT','DOUBLE','BOOLEAN','CHAR','VARCHAR','BINARY','VARBINARY','TEXT','TINYTEXT','MEDIUMTEXT','LONGTEXT','BLOB','TINYBLOB','MEDIUMBLOB','LONGBLOB','DATE','DATETIME','TIMESTAMP','TIME','YEAR','JSON','BIT','ENUM','SET','GEOMETRY','POINT','LINESTRING','POLYGON','MULTIPOINT','MULTILINESTRING','MULTIPOLYGON','GEOMETRYCOLLECTION']
 const sqliteTypes=['INTEGER','TEXT','REAL','NUMERIC','BLOB']
 const clickHouseTypes=['UInt8','UInt16','UInt32','UInt64','UInt128','UInt256','Int8','Int16','Int32','Int64','Int128','Int256','Float32','Float64','Decimal','Decimal32','Decimal64','Decimal128','Decimal256','String','FixedString','Date','Date32','DateTime','DateTime64','UUID','IPv4','IPv6','Bool','Array','Map','Tuple','LowCardinality']
 export const tableTypes=(kind:TableKind)=>kind==='sqlite'?sqliteTypes:kind==='clickhouse'?clickHouseTypes:mysqlTypes

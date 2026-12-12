@@ -2,20 +2,22 @@ import {openMongoClient} from '../mongo-client'
 import { metric,metrics } from '../../../shared/object-inspection'
 import type { MongoOperation } from '../../../shared/types'
 import { mongoCategory,mongoCategoryNodes,mongoCatalogNodes,type MongoCatalogEntry } from '../../../shared/mongo-catalog'
+import {transferGridFs} from '../../operations/mongo-gridfs'
 import { MongoOperations } from '../../operations/mongodb'
 import { describeMongoConnectionError } from '../mongo-diagnostics'
 import type { DatabaseAdapter,OperationAction } from './types'
 
-const actions=['mongo.find','mongo.createDatabase','mongo.dropDatabase','mongo.createCollection','mongo.collectionDesign','mongo.alterCollection','mongo.renameCollection','mongo.dropCollection','mongo.clearCollection','mongo.count','mongo.estimateCount','mongo.scriptWrite','mongo.aggregate','mongo.insert','mongo.replace','mongo.replaceBatch','mongo.delete','mongo.indexes','mongo.inspect','mongo.createIndex','mongo.dropIndex'] as const satisfies readonly OperationAction[]
+const actions=['mongo.find','mongo.createDatabase','mongo.dropDatabase','mongo.createCollection','mongo.viewDesign','mongo.previewView','mongo.createView','mongo.alterView','mongo.dropView','mongo.collectionDesign','mongo.alterCollection','mongo.renameCollection','mongo.dropCollection','mongo.clearCollection','mongo.objectBatch','mongo.count','mongo.estimateCount','mongo.scriptWrite','mongo.aggregate','mongo.explain','mongo.profile','mongo.insert','mongo.maskedAppend','mongo.replace','mongo.replaceBatch','mongo.delete','mongo.deleteBatch','mongo.indexes','mongo.inspect','mongo.createIndex','mongo.alterIndex','mongo.dropIndex','mongo.gridfsDelete','mongo.gridfsList'] as const satisfies readonly OperationAction[]
 export const mongoAdapter:DatabaseAdapter={
   kind:'mongodb',actions,connectionError:describeMongoConnectionError,
-  writes(input){return ['mongo.createDatabase','mongo.dropDatabase','mongo.createCollection','mongo.alterCollection','mongo.renameCollection','mongo.dropCollection','mongo.clearCollection','mongo.scriptWrite','mongo.insert','mongo.replace','mongo.replaceBatch','mongo.delete','mongo.createIndex','mongo.dropIndex'].includes(input.action)},
+  writes(input){return ['mongo.createDatabase','mongo.dropDatabase','mongo.createCollection','mongo.createView','mongo.alterView','mongo.dropView','mongo.alterCollection','mongo.renameCollection','mongo.dropCollection','mongo.clearCollection','mongo.objectBatch','mongo.scriptWrite','mongo.insert','mongo.maskedAppend','mongo.replace','mongo.replaceBatch','mongo.delete','mongo.deleteBatch','mongo.createIndex','mongo.alterIndex','mongo.dropIndex','mongo.gridfsDelete'].includes(input.action)},
   async connect({config,transport,tls}){
     const client=await openMongoClient(config,transport,tls)
     try{
       const operations=new MongoOperations(client)
       return {
         execute:(input,context)=>operations.execute(input as MongoOperation,context),
+        gridfsTransfer:(input,path,context,options)=>transferGridFs(client,input,path,context,options),
         async roots(){
           try{
             const data=await client.db().admin().listDatabases({nameOnly:true,authorizedDatabases:true,maxTimeMS:10000})
