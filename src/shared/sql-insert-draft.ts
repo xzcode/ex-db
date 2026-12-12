@@ -1,3 +1,4 @@
+import {validateSqlEditValue} from './sql-edit-validation'
 import type {MongoGridType} from './mongo-grid-draft'
 import type {OperationResult,SqlRow,SqlValue} from './types'
 import {sqlEditorType,validateSqlChoice} from './sql-choice'
@@ -18,7 +19,7 @@ export function newSqlInsertFields(structure:OperationResult,columns:string[]):I
   const extra=String(row.extra??row.Extra??'')
   const nullable=!['false','no','0'].includes(String(row.nullable??row.Null??'').toLowerCase())
   const automatic=/\bAUTO_INCREMENT\b/i.test(extra)
-  const generated=/\b(?:VIRTUAL|STORED|PERSISTENT) GENERATED\b/i.test(extra)
+  const generated=/\b(?:VIRTUAL|STORED|PERSISTENT) GENERATED\b|GENERATED\/HIDDEN|\bHIDDEN\b/i.test(extra)
   const hasDefault=String(row.hasDefault)==='true'
   const defaultValue=hasDefault?String(row.default??''):undefined
   const required=!nullable&&!automatic&&!generated&&!hasDefault
@@ -37,6 +38,7 @@ export function prepareSqlInsert(fields:InsertField[]):SqlRow{
   if(generated){if(mode!=='default')throw Error('INVALID_INPUT: 不可手动修改生成列');continue}
   if(mode==='default'){if(required)throw Error('请填写必填字段：'+name);continue}
   if(mode==='null'){if(!nullable)throw Error('字段不允许 NULL：'+name);out[name]=null;continue}
+  validateSqlEditValue(type,text)
   let value:SqlValue
   if(/^\s*(?:enum|set)\s*\(/i.test(type))value=validateSqlChoice(type,text)
   else if(sqlTemporalKind(type))value=validateSqlTemporal(type,text.trim())

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { t } from '../i18n'
 import Papa from 'papaparse'
+import {gridPasteDrafts,markedGridText} from '../../shared/grid-paste'
 import GridColumnSettings from './GridColumnSettings.vue'
 import {normalizeGridLayout,visibleGridColumns,gridRange,tsvCell,moveGridColumn,type GridLayout,type GridPoint} from '../../shared/grid-layout'
 import type {GridMenuAction,GridMenuCan,GridMenuRequest} from '../../shared/cell-menu'
@@ -54,6 +55,9 @@ const props = withDefaults(defineProps<{
   exportSelection?:boolean
   exactCell?:(row:number,field:string)=>string|undefined
   editableCellText?:(row:number,field:string)=>string|undefined
+  markedCellText?:(row:number,field:string)=>string|null|undefined
+  canUndoDraft?:boolean
+  canRedoDraft?:boolean
   actionColumns?: string[]
   columnSort?: SortRule[]
   inlineCell?:CellDraft
@@ -70,7 +74,7 @@ const props = withDefaults(defineProps<{
   cellMenu?:boolean
   cellMenuCan?:GridMenuCan
 }>(), { selected: -1, selectable: false, checked: () => [], offset: 0, showColors:true })
-const emit = defineEmits<{ specialCellView:[row:number,field:string];insertEditor:[field:string];cellMenuAction:[request:GridMenuRequest];insertValue:[field:string,text:string];insertMode:[field:string,mode:InsertMode];insertType:[field:string,type:MongoGridType];insertSave:[];insertCancel:[];cellView:[row:number,field:string];stageCells:[drafts:CellDraft[]];exportRows:[indices:number[]];layoutChange:[layout:GridLayout];inlineBegin:[row:number,field:string];inlineInput:[text:string];inlineFinish:[cancel:boolean];columnSelected:[field:string];columnEdit:[field:string]; columnAction:[action:ColumnAction,field:string]; select: [index: number]; open: [index: number]; check: [index: number]; checkAll: []; documentEdit: [index: number]; documentView: [index: number]; documentAction: [action: 'add' | 'copy-value' | 'copy-document' | 'duplicate' | 'delete' | 'null' | 'empty' | 'filter', index: number, field?: string] }>()
+const emit = defineEmits<{ specialCellView:[row:number,field:string];insertEditor:[field:string];cellMenuAction:[request:GridMenuRequest];insertValue:[field:string,text:string];insertMode:[field:string,mode:InsertMode];insertType:[field:string,type:MongoGridType];insertSave:[];insertCancel:[];cellView:[row:number,field:string];stageCells:[drafts:CellDraft[]];undoDraft:[];redoDraft:[];exportRows:[indices:number[]];layoutChange:[layout:GridLayout];inlineBegin:[row:number,field:string];inlineInput:[text:string];inlineFinish:[cancel:boolean];columnSelected:[field:string];columnEdit:[field:string]; columnAction:[action:ColumnAction,field:string]; select: [index: number]; open: [index: number]; check: [index: number]; checkAll: []; documentEdit: [index: number]; documentView: [index: number]; documentAction: [action: 'add' | 'copy-value' | 'copy-document' | 'duplicate' | 'delete' | 'null' | 'empty' | 'filter', index: number, field?: string] }>()
 const checkPageIndices=computed(()=>props.rows.map((_,i)=>i).filter(i=>!props.checkable||props.checkable(i)).slice(0,props.checkLimit??props.rows.length))
 const checkPageAll=computed(()=>checkPageIndices.value.length>0&&checkPageIndices.value.every(i=>props.checked.includes(i)))
 const mongo = computed(() => props.bsonTypes !== undefined)
@@ -343,20 +347,38 @@ function pasteRange(e:ClipboardEvent){
  e.preventDefault()
  pasteText(text,range.value?{row:range.value.top,column:range.value.left}:focus.value)
 }
+const pasteDialog=ref<{start:GridPoint;text:string;markers:boolean;error:string}>()
+const markedCopyError=ref('')
+const pastePreview=computed(()=>{const draft=pasteDialog.value;if(!draft)return undefined;try{return gridPasteDrafts(draft.text,draft.start,displayedColumns.value,props.rows.length,draft.markers)}catch{return undefined}})
 function pasteText(text:string,start:GridPoint){
- if(props.insertFields||!props.workspaceTools||start.column<0||start.row<0)return
- const parsed=Papa.parse<string[]>(text.replace(/\r?\n$/,''),{delimiter:'\t',skipEmptyLines:false})
- if(parsed.errors.length||!parsed.data.length){emit('stageCells',[]);return}
- const cells:CellDraft[]=[]
- for(const [r,values] of parsed.data.entries())for(const [c,value] of values.entries()){
-  const field=displayedColumns.value[start.column+c],row=start.row+r
-  if(!field||row>=props.rows.length){emit('stageCells',[]);return}
-  cells.push({row,field,text:value})
- }
- emit('stageCells',cells)
+ if(props.insertFields||!props.workspaceTools||!props.editableCellText)return
+ try{emit('stageCells',gridPasteDrafts(text,start,displayedColumns.value,props.rows.length))}catch{emit('stageCells',[])}
+}
+async function openPasteDialog(){
+ if(!focus.value||!props.editableCellText||props.insertFields)return
+ const start=range.value?{row:range.value.top,column:range.value.left}:{...focus.value},original=props.rows
+ let text=''
+ try{text=await window.dbex.readClipboardText()}catch{}
+ if(original!==props.rows||!props.editableCellText)return
+ pasteDialog.value={start,text,markers:false,error:''}
+}
+function applyPaste(){if(!pastePreview.value)return;emit('stageCells',pastePreview.value);pasteDialog.value=undefined}
+async function copyMarkedRange(){
+ if(!range.value||!props.markedCellText)return
+ const r=range.value,lines:string[]=[]
+ markedCopyError.value=''
+ try{
+  for(let row=r.top;row<=r.bottom;row++){
+   const values=displayedColumns.value.slice(r.left,r.right+1).map(field=>{const value=props.markedCellText!(row,field);if(value===undefined)throw Error('INVALID_INPUT');return tsvCell(markedGridText(value))})
+   lines.push(values.join('\t'))
+  }
+  await window.dbex.copyText(lines.join('\n'))
+ }catch{markedCopyError.value='当前选区无法安全复制'}
 }
 function keyGrid(e:KeyboardEvent){
  if(!props.workspaceTools||e.target!==scrollHost.value)return
+ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'&&props.editableCellText){e.preventDefault();if(e.shiftKey){if(props.canRedoDraft)emit('redoDraft')}else if(props.canUndoDraft)emit('undoDraft');return}
+ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='y'&&props.editableCellText){e.preventDefault();if(props.canRedoDraft)emit('redoDraft');return}
  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='f'){e.preventDefault();openFind();return}
  if(e.key==='F3'){e.preventDefault();if(showFind.value)nextMatch(e.shiftKey?-1:1);else openFind();return}
  if(e.key==='Escape'&&showFind.value){showFind.value=false;return}
@@ -413,23 +435,23 @@ function replaceMatches(single=false){
  if(drafts.length)emit('stageCells',drafts)
  searchIndex.value=-1
 }
-const fillDialog=ref<{range:ReturnType<typeof gridRange>;text:string}>()
+const fillDialog=ref<{range:ReturnType<typeof gridRange>;text:string;mode:'value'|'null'|'empty'}>()
 function openFill(initial=''){
  if(!range.value||rangeCount.value<2||!props.editableCellText||props.insertFields)return
- fillDialog.value={range:{...range.value},text:initial}
+ fillDialog.value={range:{...range.value},text:initial,mode:'value'}
 }
 function applyFill(){
  const d=fillDialog.value;if(!d||!props.editableCellText)return
  const drafts:CellDraft[]=[]
  for(let row=d.range.top;row<=d.range.bottom;row++)for(let col=d.range.left;col<=d.range.right;col++){
-  const field=displayedColumns.value[col];if(!field||props.editableCellText(row,field)===undefined){emit('stageCells',[]);return}
-  drafts.push({row,field,text:d.text})
+  const field=displayedColumns.value[col];if(!field||d.mode==='value'&&props.editableCellText(row,field)===undefined){emit('stageCells',[]);return}
+  drafts.push({row,field,text:d.mode==='null'?'null':d.mode==='empty'?'':d.text,...(d.mode==='value'?{}:{format:d.mode})})
  }
  emit('stageCells',drafts);fillDialog.value=undefined
 }
 const goPosition=ref<number|string>('')
 watch(()=>props.selected,value=>{if(value!==undefined&&value>=0)goPosition.value=value+1})
-watch(()=>props.rows,()=>{goPosition.value='';fillDialog.value=undefined})
+watch(()=>props.rows,()=>{goPosition.value='';fillDialog.value=undefined;pasteDialog.value=undefined})
 function goRecord(index:number){
  if(!props.rows.length||!displayedColumns.value.length||props.insertFields)return
  if(!Number.isInteger(index)||index<0||index>=props.rows.length)return
@@ -567,7 +589,7 @@ function display(value: unknown): string {
 
 <template>
   <div v-if="workspaceTools" class="grid-tools">
-    <button class="btn secondary small" :disabled="!focus" @click="focus&&emit('cellView',focus.row,displayedColumns[focus.column]!)">{{t('字段编辑器')}}</button><button class="btn secondary small" @click="settingsOpen=true">{{t('列管理')}}</button><button class="btn secondary small" @click="showFind?showFind=false:openFind()">{{t('查找替换')}}</button><button class="btn secondary small" :disabled="!rangeCount" @click="copyRange()">{{t('复制选区')}}</button><button v-if="exportSelection" class="btn secondary small" :disabled="!selectionRows.length" @click="emit('exportRows',selectionRows)">{{t('导出所选记录')}}</button><button v-if="editableCellText" class="btn secondary small" :disabled="rangeCount<2||!!insertFields" @click="openFill()">{{t('填充选区')}}</button><span class="muted-text">{{rangeCount?rangeCount+' '+t('个单元格'):''}}</span>
+    <button class="btn secondary small" :disabled="!focus" @click="focus&&emit('cellView',focus.row,displayedColumns[focus.column]!)">{{t('字段编辑器')}}</button><button class="btn secondary small" @click="settingsOpen=true">{{t('列管理')}}</button><button class="btn secondary small" @click="showFind?showFind=false:openFind()">{{t('查找替换')}}</button><button class="btn secondary small" :disabled="!rangeCount" @click="copyRange()">{{t('复制选区')}}</button><button v-if="exportSelection" class="btn secondary small" :disabled="!selectionRows.length" @click="emit('exportRows',selectionRows)">{{t('导出所选记录')}}</button><button v-if="markedCellText" class="btn secondary small" :disabled="!rangeCount" @click="copyMarkedRange">{{t('复制含 NULL 标记')}}</button><button v-if="editableCellText" class="btn secondary small" :disabled="!focus||!!insertFields" @click="openPasteDialog">{{t('粘贴选区')}}</button><button v-if="editableCellText" class="btn secondary small" :disabled="!canUndoDraft" @click="emit('undoDraft')">{{t('撤销修改')}}</button><button v-if="editableCellText" class="btn secondary small" :disabled="!canRedoDraft" @click="emit('redoDraft')">{{t('重做修改')}}</button><button v-if="editableCellText" class="btn secondary small" :disabled="rangeCount<2||!!insertFields" @click="openFill()">{{t('填充选区')}}</button><span v-if="markedCopyError" class="muted-text">{{t(markedCopyError)}}</span><span class="muted-text">{{rangeCount?rangeCount+' '+t('个单元格'):''}}</span>
     <button v-if="binaryCells||mongo" class="btn secondary small" :class="{selected:layout.showImages}" @click="saveLayout({...layout,showImages:!layout.showImages})">{{t('图片缩略图')}}</button>
     <div class="grid-record-nav" v-if="rows.length&&!insertFields">
       <button class="btn secondary small" :aria-label="t('首条记录')" :disabled="selected===0" @click="goRecord(0)">|‹</button>
@@ -649,7 +671,8 @@ function display(value: unknown): string {
         </template>
       </div>
       <div v-if="layoutDialog" class="modal-backdrop"><section class="dialog" role="dialog" :aria-label="t(layoutDialog.kind==='width'?'设置列宽':'设置行高')"><header class="dialog-header"><h2>{{t(layoutDialog.kind==='width'?'设置列宽':'设置行高')}}</h2></header><form @submit.prevent="applyLayoutDialog"><label class="field" style="padding:12px">{{t(layoutDialog.kind==='width'?'列宽':'行高')}}<input type="number" v-model.number="layoutDialog.value" :min="layoutDialog.kind==='width'?52:24" :max="layoutDialog.kind==='width'?1000:96" required/></label><footer class="dialog-footer"><button type="button" class="btn secondary" @click="layoutDialog=undefined">{{t('取消')}}</button><button type="submit" class="btn primary">{{t('确认')}}</button></footer></form></section></div>
-      <div v-if="fillDialog" class="modal-backdrop"><section class="dialog" role="dialog" :aria-label="t('填充选区')"><header class="dialog-header"><h2>{{t('填充选区')}}</h2><span class="muted-text">{{(fillDialog.range.bottom-fillDialog.range.top+1)*(fillDialog.range.right-fillDialog.range.left+1)}} {{t('个单元格')}}</span></header><form @submit.prevent="applyFill"><label class="field" style="padding:12px">{{t('字段值')}}<input v-model="fillDialog.text" autofocus spellcheck="false"/></label><footer class="dialog-footer"><button type="button" class="btn secondary" @click="fillDialog=undefined">{{t('取消')}}</button><button type="submit" class="btn primary">{{t('暂存修改')}}</button></footer></form></section></div>
+      <div v-if="pasteDialog" class="modal-backdrop"><section class="dialog" role="dialog" :aria-label="t('粘贴选区')" style="width:min(760px,94vw)"><header class="dialog-header"><h2>{{t('粘贴选区')}}</h2><span class="muted-text">{{pasteDialog.start.row+1}} · {{displayedColumns[pasteDialog.start.column]}}</span></header><div class="dialog-body"><textarea v-model="pasteDialog.text" :aria-label="t('剪贴板数据')" rows="9" spellcheck="false" style="width:100%;font:12px monospace"/><label class="inline-field"><input v-model="pasteDialog.markers" type="checkbox"/>{{t('识别 NULL 标记')}} (\N)</label><p class="compact-help">{{t('开启标记时，\\N 表示 NULL，双反斜杠表示字面反斜杠；空单元格仍是空字符串。')}}</p><p v-if="pastePreview" class="compact-help">{{pastePreview.length}} {{t('个单元格')}} · {{t('仅暂存，不立即写入数据库')}}</p><p v-else class="inline-message error">{{t('剪贴板每行的列数必须一致，且不能超出当前页。')}}</p></div><footer class="dialog-footer"><button class="btn secondary" @click="pasteDialog=undefined">{{t('取消')}}</button><button class="btn primary" :disabled="!pastePreview" @click="applyPaste">{{t('暂存修改')}}</button></footer></section></div>
+      <div v-if="fillDialog" class="modal-backdrop"><section class="dialog" role="dialog" :aria-label="t('填充选区')"><header class="dialog-header"><h2>{{t('填充选区')}}</h2><span class="muted-text">{{(fillDialog.range.bottom-fillDialog.range.top+1)*(fillDialog.range.right-fillDialog.range.left+1)}} {{t('个单元格')}}</span></header><form @submit.prevent="applyFill"><div style="padding:12px"><label class="field">{{t('值模式')}}<select v-model="fillDialog.mode"><option value="value">{{t('值')}}</option><option value="null">NULL</option><option value="empty">{{t('空字符串')}}</option></select></label><label v-if="fillDialog.mode==='value'" class="field">{{t('字段值')}}<input v-model="fillDialog.text" autofocus spellcheck="false"/></label></div><footer class="dialog-footer"><button type="button" class="btn secondary" @click="fillDialog=undefined">{{t('取消')}}</button><button type="submit" class="btn primary">{{t('暂存修改')}}</button></footer></form></section></div>
       <div v-if="rowMenu&&cellMenu" ref="menuHost" :class="['connection-context-menu','grid-cell-menu',mongo?'mongo-row-menu':'sql-row-menu']" :style="{left:rowMenu.x+'px',top:rowMenu.y+'px'}" @contextmenu.prevent @pointerdown.stop>
         <button class="context-action" :disabled="!canMenu('empty')" @pointerenter="rowSubmenu=undefined" @click="cellAction('empty')">{{t('设为空字符串')}}</button>
         <button class="context-action" :disabled="!canMenu('null')" @pointerenter="rowSubmenu=undefined" @click="cellAction('null')">{{t('设为 NULL')}}</button>
@@ -662,7 +685,7 @@ function display(value: unknown): string {
           <button v-if="mongo" class="context-action" :disabled="!canMenu('add')" @pointerenter="rowSubmenu=undefined" @click="cellAction('add')">{{t('新增文档')}}…</button>
           <button v-if="mongo" class="context-action" :disabled="!canMenu('view')" @pointerenter="rowSubmenu=undefined" @click="cellAction('view')">{{t('查看文档')}}</button>
           <button v-if="mongo" class="context-action" :disabled="!canMenu('edit')" @pointerenter="rowSubmenu=undefined" @click="cellAction('edit')">{{t('编辑文档')}}…</button>
-          <button v-if="mongo" class="context-action" :disabled="!canMenu('duplicate')" @pointerenter="rowSubmenu=undefined" @click="cellAction('duplicate')">{{t('复制为新文档')}}…</button>
+          <button class="context-action" :disabled="!canMenu('duplicate')" @pointerenter="rowSubmenu=undefined" @click="cellAction('duplicate')">{{t(mongo?'复制为新文档':'复制为新记录')}}…</button>
           <button class="context-action danger" :disabled="!canMenu('delete')" @pointerenter="rowSubmenu=undefined" @click="cellAction('delete')">{{t(mongo?'删除文档':'删除记录')}}…</button>
         </template>
         <div class="context-menu-divider"/>

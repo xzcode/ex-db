@@ -1,3 +1,4 @@
+import {validateSqlEditValue} from '../../shared/sql-edit-validation'
 import {normalizeObjectBatch,objectBatchError,type ObjectBatchResult} from '../../shared/object-batch'
 import {mysqlTableRenameSql} from '../../shared/mysql-table-rename'
 import {executeServerProgram} from './program-design'
@@ -231,6 +232,7 @@ export class MysqlOperations {
       case 'mysql.query': return this.executeSql(operation, context, signal)
       case 'mysql.browse': return this.browse(operation, signal)
       case 'mysql.profile':return this.profile(operation,signal)
+      case 'mysql.insertBatch':return this.insertBatch(operation,context,signal)
       case 'mysql.binaryInsert':return this.binaryInsert(operation,context,signal)
       case 'mysql.binaryUpdate':return this.binaryUpdate(operation,context,signal)
       case 'mysql.mixedUpdateBatch':return this.mixedUpdateBatch(operation,context,signal)
@@ -548,6 +550,42 @@ export class MysqlOperations {
   private assertBinaryTable(database:string,structure:Structure,operation:'insert'|'update'){
     const cap=mysqlObjectCapabilities(structure.tableType,structure.engine,structure.primaryKeys.length>0)
     if(protectedDatabase(this.kind,database)||!cap[operation]||this.transaction&&!cap.transactional)throw Error('READ_ONLY: 无法安全修改二进制字段')
+  }
+  private async insertBatch(operation:Extract<MysqlOperation,{action:'mysql.insertBatch'}>,context:OperationContext,signal:AbortSignal){
+    requireWrite(context)
+    if(!Array.isArray(operation.rows)||!operation.rows.length||operation.rows.length>100||Buffer.byteLength(JSON.stringify(operation.rows))>MAX_BYTES)throw Error('GRID_INSERT: 新增批次超过 2 MiB')
+    const structure=await this.structure(operation.database,operation.entity,signal)
+    this.assertBinaryTable(operation.database,structure,'insert')
+    if(structure.engine.toUpperCase()!=='INNODB')throw Error('TRANSACTION_REQUIRED: 批量导入仅支持 InnoDB 表，确保失败可以回滚')
+    const rows=operation.rows.map(row=>{
+      const scalar=sqlRow(row.values,'新增记录'),binary=this.binaryValues(row.binaryValues,structure,true)
+      this.validateColumns(scalar,structure,true)
+      for(const c of structure.columns){
+        const hasScalar=Object.hasOwn(scalar,c.name),hasBinary=Object.hasOwn(binary,c.name)
+        const generated=/\b(?:VIRTUAL|STORED|PERSISTENT) GENERATED\b|HIDDEN/i.test(c.extra)
+        if(hasScalar&&hasBinary||generated&&(hasScalar||hasBinary)||hasScalar&&scalar[c.name]===null&&!c.nullable||hasScalar&&sqlBinarySpec(c.type)&&scalar[c.name]!==null)throw Error('INVALID_INPUT: 无法安全修改二进制字段')
+        if(hasScalar&&scalar[c.name]!==null)validateSqlEditValue(c.type,String(scalar[c.name]))
+      }
+      return {...scalar,...binary}
+    })
+    const existing=this.transaction
+    await this.query(existing?'SAVEPOINT dbex_insert_batch':'START TRANSACTION READ WRITE',[],signal,1,false)
+    let completed=0
+    try{
+      for(const row of rows){
+        checkAborted(signal)
+        const fields=Object.keys(row)
+        const reply=await this.query('INSERT INTO '+quoteIdentifier(operation.database)+'.'+quoteIdentifier(operation.entity)+' ('+fields.map(quoteIdentifier).join(', ')+') VALUES ('+fields.map(()=>'?').join(', ')+')',fields.map(f=>row[f]!),signal,1)
+        if(reply.header?.affectedRows!==1)throw Error('GRID_INSERT: 新增结果未确认，请刷新核对')
+        completed++
+      }
+      await this.query(existing?'RELEASE SAVEPOINT dbex_insert_batch':'COMMIT',[],signal,1,false)
+      return {...emptyResult('操作已完成',completed),gridBatch:{total:rows.length,completed,atomic:true}}
+    }catch(error){
+      if(!this.closed&&!signal.aborted){try{await this.query(existing?'ROLLBACK TO SAVEPOINT dbex_insert_batch':'ROLLBACK',[],signal,1,false);if(existing)await this.query('RELEASE SAVEPOINT dbex_insert_batch',[],signal,1,false)}catch{this.destroy();throw Error('BATCH_UNCERTAIN: 写入结果待核对，请重新连接。')}}
+      else throw Error('BATCH_UNCERTAIN: 写入结果待核对，请重新连接。')
+      throw error
+    }
   }
   private async binaryInsert(operation:Extract<MysqlOperation,{action:'mysql.binaryInsert'}>,context:OperationContext,signal:AbortSignal){
     requireWrite(context)

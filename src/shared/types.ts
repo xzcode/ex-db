@@ -172,6 +172,7 @@ export interface OperationResult extends DataPreview {
 }
 interface Confirmed { confirmed?: boolean }
 interface Entity { database: string; entity: string }
+export interface SqlInsertBatchRow {values:SqlRow;binaryValues:import('./sql-binary').SqlBinaryValues}
 export interface SqlGridDelete {key:SqlRow;original:SqlRow}
 export interface SqlGridEdit extends SqlGridDelete {changes:SqlRow}
 export interface MongoGridEdit {original:string;document:string}
@@ -193,6 +194,7 @@ export type MysqlOperation =
   | ({ action: 'mysql.browse'; filter: BrowseFilter; countOnly?: boolean; limit?: number; offset?: number } & Entity)
   | ({ action: 'mysql.insert'; values: SqlRow } & Entity & Confirmed)
   | ({action:'mysql.binaryInsert';values:SqlRow;binaryValues:import('./sql-binary').SqlBinaryValues} & Entity & Confirmed)
+  | ({action:'mysql.insertBatch';rows:SqlInsertBatchRow[]} & Entity & Confirmed)
   | ({action:'mysql.binaryUpdate';edit:import('./sql-binary').SqlBinaryEdit} & Entity & Confirmed)
   | ({action:'mysql.mixedUpdateBatch';edits:import('./sql-binary').SqlMixedEdit[]} & Entity & Confirmed)
   | ({action:'mysql.profile';field:string;filter:BrowseFilter} & Entity)

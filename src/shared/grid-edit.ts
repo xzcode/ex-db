@@ -1,3 +1,4 @@
+import {validateSqlEditValue} from './sql-edit-validation'
 import {sqlMixedOriginal,sqlBinaryOriginal,parseSqlBinaryDraft,type SqlMixedEdit} from './sql-binary'
 import {sqlChoiceSpec,validateSqlChoice,sqlEditorType} from './sql-choice'
 import {sqlTemporalKind,validateSqlTemporal} from './sql-temporal'
@@ -67,6 +68,7 @@ export function sqlCellValue(kind:DatabaseKind,type:string,text:string,original:
   }
   throw new Error('表格编辑值与原始字段类型不匹配。')
  }
+ if(text!==String(original))validateSqlEditValue(type,text)
  if(sqlTemporalKind(type))return value===String(original)?value:validateSqlTemporal(type,value)
  if(/^(?:TINYINT|SMALLINT|MEDIUMINT|INT|INTEGER|BIGINT|YEAR)\b/i.test(type)){
   if(!/^-?\d+$/.test(value))throw new Error('表格编辑值与原始字段类型不匹配。')

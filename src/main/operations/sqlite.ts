@@ -189,7 +189,7 @@ export class SqliteOperations {
   execute(op:MysqlOperation,ctx:OperationContext):OperationResult{
     checkAborted(ctx.signal)
     const policy=op.action==='mysql.query'?inspectSqliteSql(op.sql):undefined
-    const writing=policy?.mode==='write'||['program.save','program.drop','mysql.alterTable','mysql.createTable','mysql.begin','mysql.commit','mysql.insert','mysql.update','mysql.updateBatch','mysql.delete','mysql.deleteBatch','mysql.import'].includes(op.action)
+    const writing=policy?.mode==='write'||['program.save','program.drop','mysql.alterTable','mysql.createTable','mysql.begin','mysql.commit','mysql.insert','mysql.insertBatch','mysql.update','mysql.updateBatch','mysql.delete','mysql.deleteBatch','mysql.import'].includes(op.action)
     if(writing){requireWrite(ctx);this.writable();this.db.exec('PRAGMA query_only=OFF')}
     try{
       switch(op.action){
@@ -238,7 +238,7 @@ export class SqliteOperations {
               const list=indexFields.get(column.name)||[];list.push(indexName+(index.unique_index?' (unique)':''));indexFields.set(column.name,list)
             }
           }
-          return {columns:['name','type','nullable','key','extra','default','indexes'],rows:fields.slice(0,500).map(f=>({name:f.name,type:f.type,nullable:f.notnull?'NO':'YES',key:f.pk?'PRI':'',extra:f.hidden?'GENERATED/HIDDEN':'',default:displayCell(f.dflt_value),indexes:displayCell((indexFields.get(f.name)||[]).join(', '))})),primaryKeys:this.keys(fields),objectCapabilities:(()=>{const row=this.statement('SELECT type FROM pragma_table_list WHERE schema=? AND name=?').get(op.database,op.entity);const table=row?.type==='table',key=this.keys(fields).length>0;return {insert:table,update:table&&key,delete:table&&key,import:table,transactional:table}})(),truncated:fields.length>500||indexes.length>500}
+          return {columns:['name','type','nullable','key','extra','default','indexes'],rows:fields.slice(0,500).map(f=>({name:f.name,type:f.type,nullable:f.notnull?'NO':'YES',key:f.pk?'PRI':'',extra:f.hidden?'GENERATED/HIDDEN':'',default:displayCell(f.dflt_value),hasDefault:String(f.dflt_value!==null),indexes:displayCell((indexFields.get(f.name)||[]).join(', '))})),primaryKeys:this.keys(fields),objectCapabilities:(()=>{const row=this.statement('SELECT type FROM pragma_table_list WHERE schema=? AND name=?').get(op.database,op.entity);const table=row?.type==='table',key=this.keys(fields).length>0;return {insert:table,update:table&&key,delete:table&&key,import:table,transactional:table}})(),truncated:fields.length>500||indexes.length>500}
         }
         case 'mysql.inspect':{
           const row=this.object(op.database,op.entity),fields=this.fields(op.database,op.entity)
@@ -255,6 +255,13 @@ export class SqliteOperations {
           if(this.transaction)this.db.exec('ROLLBACK');this.transaction=false;return {...emptyResult('事务已回滚'),transaction:false}
         case 'mysql.insert':{
           const n=this.insert(op.database,op.entity,op.values,this.writableFields(op.database,op.entity));return {...emptyResult('语句已执行',n),transaction:this.transaction}
+        }
+        case 'mysql.insertBatch':{
+          if(!Array.isArray(op.rows)||!op.rows.length||op.rows.length>100||Buffer.byteLength(JSON.stringify(op.rows))>MAX_BYTES)throw Error('GRID_INSERT: 新增批次超过 2 MiB')
+          const fields=this.writableFields(op.database,op.entity)
+          const rows=op.rows.map(row=>{if(!row.binaryValues||Object.keys(row.binaryValues).length)throw Error('INVALID_INPUT: 无法安全修改二进制字段');return sqlRow(row.values,'新增记录')})
+          const count=this.atomic(()=>rows.reduce((n,row)=>{checkAborted(ctx.signal);if(Object.keys(row).length)return n+this.insert(op.database,op.entity,row,fields);const reply=this.statement('INSERT INTO '+target(op.database,op.entity)+' DEFAULT VALUES').run();return n+Number(reply.changes)},0))
+          return {...emptyResult('操作已完成',count),transaction:this.transaction,gridBatch:{total:rows.length,completed:count,atomic:true}}
         }
         case 'mysql.import':{
           if(!Array.isArray(op.rows)||!op.rows.length||op.rows.length>500)throw new Error('INVALID_INPUT: 每批导入 1–500 条 EJSON 文档')
