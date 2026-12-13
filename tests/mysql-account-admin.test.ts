@@ -1,0 +1,132 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {randomUUID} from 'node:crypto'
+import mysql from 'mysql2/promise'
+import {MysqlOperations} from '../src/main/operations/mysql'
+import {executeMysqlAccount,type MysqlAccountDriver} from '../src/main/operations/mysql-account-admin'
+import {mysqlPrincipalSql,mysqlGrantSql,mysqlAccountProtected,sanitizeMysqlGrants,normalizeMysqlGrantChange,type MysqlGrantChange,type MysqlPrincipal} from '../src/shared/mysql-account-admin'
+import {adapterAllowsAction,adapterOperationWrites} from '../src/main/connections/adapters'
+const read={writable:false,confirmed:false},write={writable:true,confirmed:true}
+const principal:MysqlPrincipal={user:'app_reader',host:'localhost',kind:'account'}
+const sample:MysqlGrantChange={account:principal,revision:'a'.repeat(64),mode:'grant',database:'app',table:'users',privileges:['SELECT','INSERT']}
+const data=(values:unknown[][])=>({values,truncated:false})
+test('B8 scoped DCL quotes identities, rejects global/system scopes and does not accept arbitrary privilege text',()=>{
+ assert.equal(mysqlGrantSql('mysql',sample),'GRANT INSERT, SELECT ON '+String.fromCharCode(96)+'app'+String.fromCharCode(96)+'.'+String.fromCharCode(96)+'users'+String.fromCharCode(96)+' TO '+mysqlPrincipalSql('mysql',principal))
+ assert.equal(mysqlPrincipalSql('mariadb',{user:'reporting',host:'',kind:'role'}),String.fromCharCode(96)+'reporting'+String.fromCharCode(96))
+ assert.throws(()=>mysqlPrincipalSql('mysql',{user:'role',host:'',kind:'role'}))
+ assert.throws(()=>mysqlGrantSql('mysql',{...sample,database:'mysql'}),/MYSQL_ACCOUNT/)
+ assert.throws(()=>mysqlGrantSql('mysql',{...sample,database:'*',table:undefined}),/MYSQL_ACCOUNT/)
+ assert.throws(()=>mysqlGrantSql('mysql',{...sample,database:'app_users',table:undefined}),/MYSQL_ACCOUNT/)
+ assert.doesNotThrow(()=>mysqlGrantSql('mysql',{...sample,database:'app_users'}))
+ for(const privilege of ['ALL PRIVILEGES','GRANT OPTION','SELECT; DROP USER root','FILE','CREATE USER'])assert.throws(()=>normalizeMysqlGrantChange('mysql',{...sample,privileges:[privilege]}))
+ assert(mysqlAccountProtected({user:'root',host:'%',kind:'account'},'admin@localhost'))
+ assert(mysqlAccountProtected(principal,'app_reader@localhost'))
+ assert.equal(adapterAllowsAction('sqlite','mysql.accounts'),false)
+ assert.equal(adapterAllowsAction('mysql','mysql.accounts'),true)
+ assert.equal(adapterOperationWrites('mysql',{action:'mysql.changeGrant',change:sample},true),true)
+ assert.equal(adapterOperationWrites('mariadb',{action:'mysql.accountGrants',account:principal},false),false)
+})
+test('B8 sanitizes credential-bearing MariaDB grant lines rather than returning authentication hashes',()=>{
+ const safe=sanitizeMysqlGrants(["GRANT USAGE ON *.* TO 'u'@'localhost' IDENTIFIED BY PASSWORD '*FIXTURE_SECRET_HASH'","GRANT SELECT ON app.users TO 'u'@'localhost'","GRANT reporting TO 'u'@'localhost'","SET DEFAULT ROLE reporting FOR 'u'@'localhost'"])
+ assert.equal(safe.redacted,1)
+ assert.equal(safe.grants.length,3)
+ assert(!JSON.stringify(safe).includes('FIXTURE_SECRET_HASH'))
+})
+function fixture(){
+ const commands:string[]=[]
+ let nativeGrants=["GRANT USAGE ON *.* TO 'app_reader'@'localhost'"]
+ const driver:MysqlAccountDriver={transactionActive:false,query:async(sql,params)=>{
+  commands.push(sql)
+  if(sql==='SELECT CURRENT_USER()')return data([['root@localhost']])
+  if(sql.startsWith('SELECT User,Host,plugin'))return data([['app_reader','localhost','caching_sha2_password','N','N']])
+  if(sql.startsWith('SHOW GRANTS'))return data(nativeGrants.map(s=>[s]))
+  if(sql.startsWith('SELECT SCHEMA_NAME'))return data([[params[0]]])
+  if(sql.startsWith('SELECT TABLE_NAME'))return data([[params[1]]])
+  if(sql.startsWith('GRANT ')||sql.startsWith('REVOKE '))return data([])
+  throw Error('unexpected query')
+ }}
+ return {driver,commands,setGrants:(grants:string[])=>{nativeGrants=grants}}
+}
+test('B8 account writes require explicit confirmation and fresh account snapshot, never modify grant tables',async()=>{
+ const f=fixture(),run=(op:Parameters<typeof executeMysqlAccount>[1],ctx=read)=>executeMysqlAccount('mysql',op,ctx,f.driver)
+ const list=await run({action:'mysql.accounts',search:'reader'})
+ assert.equal(list.mysqlAccountPage?.accounts[0]?.user,'app_reader')
+ const snap=(await run({action:'mysql.accountGrants',account:principal})).mysqlGrantSnapshot!
+ const change={...sample,revision:snap.revision}
+ const count=f.commands.length
+ await assert.rejects(run({action:'mysql.changeGrant',change},read),/READ_ONLY/)
+ assert.equal(f.commands.length,count)
+ await assert.rejects(run({action:'mysql.changeGrant',change},{writable:true,confirmed:false}),/CONFIRMATION_REQUIRED/)
+ f.setGrants([...snap.grants,'GRANT SELECT ON app.users TO app_reader@localhost'])
+ await assert.rejects(run({action:'mysql.changeGrant',change},write),/EDIT_CONFLICT/)
+ assert(!f.commands.some(sql=>sql.startsWith('GRANT ')))
+ const fresh=(await run({action:'mysql.accountGrants',account:principal})).mysqlGrantSnapshot!
+ await run({action:'mysql.changeGrant',change:{...change,revision:fresh.revision}},write)
+ assert.equal(f.commands.at(-1),mysqlGrantSql('mysql',{...change,revision:fresh.revision}))
+ assert(!f.commands.some(sql=>/\b(?:UPDATE|INSERT INTO|DELETE FROM)\s+mysql\./i.test(sql)))
+ f.driver.transactionActive=true
+ await assert.rejects(run({action:'mysql.changeGrant',change},write),/TRANSACTION_ACTIVE/)
+})
+test('B8 restricted catalog access still permits inspecting current account grants',async()=>{
+ const driver:MysqlAccountDriver={transactionActive:false,query:async(sql)=>{
+  if(sql==='SELECT CURRENT_USER()')return data([['limited@localhost']])
+  if(sql==='SHOW GRANTS')return data([["GRANT USAGE ON *.* TO 'limited'@'localhost'"]])
+  throw Object.assign(Error('denied'),{code:'ER_TABLEACCESS_DENIED_ERROR'})
+ }}
+ const list=await executeMysqlAccount('mysql',{action:'mysql.accounts'},read,driver)
+ assert.equal(list.mysqlAccountPage?.restricted,true)
+ const grants=await executeMysqlAccount('mysql',{action:'mysql.accountGrants'},read,driver)
+ assert.equal(grants.mysqlGrantSnapshot?.editable,false)
+ assert.equal(grants.mysqlGrantSnapshot?.current,'limited@localhost')
+})
+test('B8 MariaDB refuses legacy auto-creation via GRANT and recognizes native roles',async()=>{
+ const queries:string[]=[]
+ const role:MysqlPrincipal={user:'reporting',host:'',kind:'role'}
+ const driver:MysqlAccountDriver={transactionActive:false,query:async(sql,params)=>{
+  queries.push(sql)
+  if(sql==='SELECT CURRENT_USER()')return data([['admin@localhost']])
+  if(sql.startsWith('SELECT User,Host,plugin'))return data([['reporting','','','Y','']])
+  if(sql.startsWith('SHOW GRANTS'))return data([['GRANT USAGE ON *.* TO reporting']])
+  if(sql.startsWith('SELECT SCHEMA_NAME'))return data([[params[0]]])
+  if(sql.startsWith('SELECT TABLE_NAME'))return data([[params[1]]])
+  if(sql==='SELECT @@SESSION.sql_mode')return data([['STRICT_TRANS_TABLES']])
+  throw Error('unexpected query')
+ }}
+ const snapshot=(await executeMysqlAccount('mariadb',{action:'mysql.accountGrants',account:role},read,driver)).mysqlGrantSnapshot!
+ assert.equal(snapshot.account?.kind,'role')
+ await assert.rejects(executeMysqlAccount('mariadb',{action:'mysql.changeGrant',change:{...sample,account:role,revision:snapshot.revision}},write,driver),/NO_AUTO_CREATE_USER/)
+ assert(!queries.some(sql=>sql.startsWith('GRANT ')))
+})
+for(const engine of ['mysql','mariadb'] as const){
+ const enabled=engine==='mysql'?process.env.DB_EX_INTEGRATION==='1':process.env.DB_EX_ACCOUNT_MARIADB==='1'
+ test('B8 real '+engine+' scoped grants affect only the explicitly reviewed account and table',{skip:!enabled,timeout:90000},async()=>{
+  const uri=engine==='mysql'?(process.env.MYSQL_URL||'mysql://root:dbex-test@127.0.0.1:3306'):(process.env.MARIADB_URL||'mysql://root:dbex-test@127.0.0.1:3306')
+  assert(['127.0.0.1','localhost','[::1]'].includes(new URL(uri).hostname))
+  const client=await mysql.createConnection({uri,dateStrings:true,supportBigNumbers:true,bigNumberStrings:true,multipleStatements:false})
+  const id=randomUUID().replace(/-/g,'').slice(0,16),db='dbex_b8_'+id,user='dbex_b8_'+id,account:MysqlPrincipal={user,host:'localhost',kind:'account'}
+  const ops=new MysqlOperations(client,engine),q=String.fromCharCode(96),quoted=mysqlPrincipalSql(engine,account)
+  try{
+   await client.query('CREATE DATABASE '+q+db+q)
+   await client.query('CREATE TABLE '+q+db+q+'.records(id INT PRIMARY KEY)')
+   await client.query('CREATE TABLE '+q+db+q+'.untouched(id INT PRIMARY KEY)')
+   await client.query('CREATE USER '+quoted+' ACCOUNT LOCK')
+   const list=(await ops.execute({action:'mysql.accounts',search:user},read)).mysqlAccountPage!
+   assert.equal(list.accounts.length,1);assert.equal(list.accounts[0]?.host,'localhost')
+   const before=(await ops.execute({action:'mysql.accountGrants',account},read)).mysqlGrantSnapshot!
+   assert(before.editable)
+   const change:MysqlGrantChange={account,revision:before.revision,mode:'grant',database:db,table:'records',privileges:['SELECT']}
+   await assert.rejects(ops.execute({action:'mysql.changeGrant',change},read),/READ_ONLY/)
+   await ops.execute({action:'mysql.changeGrant',change},write)
+   const after=(await ops.execute({action:'mysql.accountGrants',account},read)).mysqlGrantSnapshot!
+   assert(after.grants.some(grant=>/GRANT SELECT/.test(grant)&&grant.includes('records')))
+   assert(!after.grants.some(grant=>grant.includes('untouched')))
+   await assert.rejects(ops.execute({action:'mysql.changeGrant',change:{...change,mode:'revoke'}},write),/EDIT_CONFLICT/)
+   await ops.execute({action:'mysql.changeGrant',change:{...change,mode:'revoke',revision:after.revision}},write)
+   const revoked=(await ops.execute({action:'mysql.accountGrants',account},read)).mysqlGrantSnapshot!
+   assert(!revoked.grants.some(grant=>/GRANT SELECT/.test(grant)&&grant.includes('records')))
+   if(engine==='mysql')assert.equal(list.accounts[0]?.locked,true)
+   const current=(await ops.execute({action:'mysql.accountGrants'},read)).mysqlGrantSnapshot!
+   assert.equal(current.editable,false)
+  }finally{await client.query('DROP USER IF EXISTS '+quoted).catch(()=>{});await client.query('DROP DATABASE IF EXISTS '+q+db+q).catch(()=>{});await client.end().catch(()=>{})}
+ })
+}

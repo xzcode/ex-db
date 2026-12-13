@@ -182,6 +182,18 @@ async function installBridge(page: Page) {
         if(op.action==='mongo.collectionDesign')return {columns:[],rows:[],collectionDesign:{database:op.database,entity:op.entity,revision:'fixture-collection',identity:'fixture-id',settings:{validator:'{}',validationLevel:'strict',validationAction:'error'},options:'{}',indexes:['{"name":"_id_","key":{"_id":1}}'],writable:true}}
         if(op.action==='mongo.alterCollection')return {columns:[],rows:[],message:'集合结构已保存'}
         if(op.action==='redis.createKey'||op.action==='redis.designKey'||op.action==='redis.editMember')return {columns:[],rows:[],message:'操作已完成'}
+        if(op.action==='mysql.accounts'){
+          const accounts=[{user:'root',host:'localhost',kind:'account',plugin:'caching_sha2_password',locked:false,protected:true},{user:'app_reader',host:'localhost',kind:'account',plugin:'caching_sha2_password',locked:false,protected:false},{user:'app_reader',host:'%',kind:'account',plugin:'caching_sha2_password',locked:true,protected:false}].filter(a=>!op.search||a.user.includes(op.search)||a.host.includes(op.search))
+          return {columns:[],rows:[],queryReadOnly:true,mysqlAccountPage:{engine:id==='maria'?'mariadb':'mysql',current:'root@localhost',accounts:(window as any).__dbexRestrictedAccount?[]:accounts,restricted:!!(window as any).__dbexRestrictedAccount}}
+        }
+        if(op.action==='mysql.accountGrants'){
+          const account=op.account?{...op.account,plugin:'caching_sha2_password',locked:op.account.host==='%',protected:op.account.user==='root'}:undefined
+          return {columns:[],rows:[],queryReadOnly:true,mysqlGrantSnapshot:{account,current:'root@localhost',grants:['GRANT USAGE ON *.* TO fixture'],redacted:1,revision:'a'.repeat(64),editable:!!account&&!account.protected}}
+        }
+        if(op.action==='mysql.changeGrant'){
+          if((window as any).__dbexGrantDeclined){(window as any).__dbexGrantDeclined=false;throw Error('CONFIRMATION_CANCELLED: DBEX_USER_DECLINED')}
+          return {columns:[],rows:[],affectedRows:1,message:'授权操作已提交'}
+        }
         if(op.action==='mysql.databaseOptions')return {columns:[],rows:[],databaseOptions:{defaultCharset:'utf8mb4',defaultCollation:'utf8mb4_general_ci',defaultEngine:'InnoDB',serverVersion:'8.4.0',charsets:[{name:'utf8mb4',defaultCollation:'utf8mb4_general_ci'},{name:'latin1',defaultCollation:'latin1_swedish_ci'}],collations:[{name:'utf8mb4_general_ci',charset:'utf8mb4'},{name:'utf8mb4_bin',charset:'utf8mb4'},{name:'latin1_swedish_ci',charset:'latin1'}],engines:['InnoDB','MyISAM']}}
         if(op.action==='mysql.createTable'||op.action==='clickhouse.createTable'||op.action==='mongo.createCollection'){
          const key=id+':'+op.database,name=op.definition?.name||op.entity
@@ -782,7 +794,7 @@ test('MongoDB uses per-value BSON colors, nested document types and saved custom
   await expect(grid.locator('tr[data-row-index="2"] [data-bson-type="Double"]')).toBeVisible()
   await expect(grid.locator('tr[data-row-index="0"] [data-bson-type="Null"]')).toContainText('NULL')
   await expect(grid.locator('tr[data-row-index="2"] [data-bson-type="Missing"]').first()).toBeVisible()
-  await grid.locator('tr[data-row-index="0"]').dblclick()
+  await grid.locator('tr[data-row-index="0"] td.number-cell:not(:has(input[type="checkbox"]))').dblclick()
   const viewer = page.getByRole('dialog', { name: '查看文档' })
   await expect(viewer).toBeVisible()
   await viewer.getByRole('button', { name: 'nested', exact: true }).click()
@@ -799,6 +811,8 @@ test('MongoDB uses per-value BSON colors, nested document types and saved custom
   await settings.getByRole('button', { name: '保存', exact: true }).click()
   await expect(grid.locator('[data-bson-type="Int32"]')).toHaveAttribute('data-bson-color', '#123abc')
   await page.reload()
+  // Wait for application startup, not just the rendered connection list.
+  await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls?.some((c:any)=>c.action==='restoreWorkspaceWindows')||false)).toBe(true)
   await connect(page, 'Mongo Local'); await openUsers(page)
   await expect(page.locator('.workbench:visible [data-bson-type="Int32"]')).toHaveAttribute('data-bson-color', '#123abc')
   await page.getByRole('button', { name: 'BSON 类型配色', exact: true }).click()
@@ -4922,4 +4936,52 @@ test('B7 field editor keeps an original SQL NULL distinct from an explicit empty
  await w.getByRole('button',{name:'保存全部修改',exact:true}).click()
  const op=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mysql.updateBatch').at(-1))
  expect(op.edits[0].changes.email).toBe('')
+})
+
+
+test('B8 MySQL account manager distinguishes Host, protects current account and reviews scoped grants',async({page})=>{
+ await connect(page,'MySQL Local')
+ await page.getByRole('button',{name:'用户与权限',exact:true}).click()
+ const panel=page.getByRole('dialog',{name:'用户与权限',exact:true})
+ const rows=panel.locator('.account-list-table tbody tr')
+ await expect(rows).toHaveCount(3)
+ await rows.filter({hasText:'root'}).click()
+ await expect(panel).toContainText('当前登录账户及系统账户不允许在此修改')
+ await panel.getByLabel('搜索账户或 Host',{exact:true}).fill('app_reader')
+ await panel.getByRole('button',{name:'搜索',exact:true}).click()
+ await expect(rows).toHaveCount(2)
+ await rows.filter({hasText:'%'}).click()
+ await expect(panel).toContainText('已锁定')
+ await expect(panel).toContainText('含认证信息或不支持的授权语句已隐藏')
+ await expect(panel.getByLabel('SELECT',{exact:true})).toBeDisabled()
+ await panel.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await panel.getByLabel('目标数据库',{exact:true}).fill('app')
+ await panel.getByLabel('目标数据表',{exact:true}).fill('users')
+ await panel.getByLabel('SELECT',{exact:true}).check()
+ await panel.getByRole('button',{name:'审阅授权语句',exact:true}).click()
+ await expect(panel.locator('.grant-review')).toContainText('GRANT SELECT')
+ await expect(panel.locator('.grant-review')).toContainText('app_reader')
+ expect(await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mysql.changeGrant').length)).toBe(0)
+ await page.evaluate(()=>{(window as any).__dbexGrantDeclined=true})
+ await panel.getByRole('button',{name:'确认授予权限',exact:true}).click()
+ await expect(panel.getByRole('button',{name:'确认授予权限',exact:true})).toBeEnabled()
+ await panel.getByRole('button',{name:'确认授予权限',exact:true}).click()
+ await expect(panel).toContainText('授权操作已提交')
+ await expect(panel.getByRole('button',{name:'确认授予权限',exact:true})).toBeDisabled()
+ const call=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mysql.changeGrant').at(-1))
+ expect(call).toMatchObject({change:{account:{user:'app_reader',host:'%',kind:'account'},mode:'grant',database:'app',table:'users',privileges:['SELECT'],revision:'a'.repeat(64)},confirmed:true})
+ await panel.getByRole('button',{name:'刷新授权',exact:true}).click()
+ await expect(panel.getByLabel('SELECT',{exact:true})).toBeEnabled()
+ await panel.locator('.dialog-footer').getByRole('button',{name:'关闭',exact:true}).click()
+ await expect(panel).toHaveCount(0)
+})
+test('B8 limited account can view current grants without catalog access',async({page})=>{
+ await page.evaluate(()=>{(window as any).__dbexRestrictedAccount=true})
+ await connect(page,'MySQL Local')
+ await page.getByRole('button',{name:'用户与权限',exact:true}).click()
+ const panel=page.getByRole('dialog',{name:'用户与权限',exact:true})
+ await expect(panel).toContainText('缺少账户目录读取权限')
+ await panel.getByRole('button',{name:'查看当前账户授权',exact:true}).click()
+ await expect(panel.locator('.account-grants')).toContainText('GRANT USAGE')
+ await expect(panel.locator('.grant-editor')).toHaveCount(0)
 })

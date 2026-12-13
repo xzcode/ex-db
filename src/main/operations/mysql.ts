@@ -1,3 +1,4 @@
+import {executeMysqlAccount} from './mysql-account-admin'
 import {validateSqlEditValue} from '../../shared/sql-edit-validation'
 import {normalizeObjectBatch,objectBatchError,type ObjectBatchResult} from '../../shared/object-batch'
 import {mysqlTableRenameSql} from '../../shared/mysql-table-rename'
@@ -168,6 +169,7 @@ export class MysqlOperations {
   }
   private async run(operation: MysqlOperation, context: OperationContext, signal: AbortSignal): Promise<OperationResult> {
     switch (operation.action) {
+      case 'mysql.accounts':case 'mysql.accountGrants':case 'mysql.changeGrant':return executeMysqlAccount(this.kind,operation,{...context,signal},{transactionActive:this.transaction,query:(sql,parameters,limit,prepared)=>this.query(sql,parameters,signal,limit,prepared,true)})
       case 'program.list':case 'program.load':case 'program.save':case 'program.drop':return executeServerProgram(this.kind,operation,context,{
        transactionActive:this.transaction,invalidate:()=>this.destroy(),
        query:async(sql,limit)=>{const result=await this.query(sql,[],signal,limit??1000,false);if(result.truncated)throw Error('PROGRAM_DESIGN: 对象定义过大，无法完整读取');return this.records(result)},

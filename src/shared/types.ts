@@ -136,6 +136,8 @@ export interface OperationResult extends DataPreview {
   redisMemorySkippedUnsupported?:boolean
   redisConsoleReply?:import('./redis-console').RedisConsoleReply
   redisTopology?:import('./redis-topology-inspection').RedisTopologySnapshot
+  mysqlAccountPage?:import('./mysql-account-admin').MysqlAccountPage
+  mysqlGrantSnapshot?:import('./mysql-account-admin').MysqlGrantSnapshot
   redisTtlBatch?:import('./redis-key-management').RedisTtlBatchResult
   redisType?: string
   ttl?: number
@@ -177,6 +179,7 @@ export interface SqlGridDelete {key:SqlRow;original:SqlRow}
 export interface SqlGridEdit extends SqlGridDelete {changes:SqlRow}
 export interface MongoGridEdit {original:string;document:string}
 export type MysqlOperation =
+  | import('./mysql-account-admin').MysqlAccountOperation
   | import('./program-design').ProgramOperation
   | ({action:'mariadb.object';view:'sequence'|'history'|'partitions';limit?:number;offset?:number} & Entity)
   | ({action:'mariadb.sequenceRestart';value:string} & Entity & Confirmed)

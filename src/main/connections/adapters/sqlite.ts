@@ -1,3 +1,4 @@
+import {mysqlAccountActions} from '../../../shared/mysql-account-admin'
 import type { MysqlOperation } from '../../../shared/types'
 import { inspectSqliteSql } from '../../operations/sqlite-policy'
 import { SqliteClient } from '../../operations/sqlite-client'
@@ -8,7 +9,7 @@ export const sqliteAdapter:DatabaseAdapter={
   kind:'sqlite',
   // Compatibility: the existing relational IPC uses mysql.* action names,
   // but local files cannot create or drop server-level databases.
-  actions:mysqlActions.filter(action=>action!=='mysql.databaseOptions'&&action!=='mysql.createDatabase'&&action!=='mysql.dropDatabase'&&action!=='mysql.binaryInsert'&&action!=='mysql.binaryUpdate'&&action!=='mysql.mixedUpdateBatch'&&action!=='mysql.profile'&&action!=='mysql.maskedAppend'&&action!=='mysql.generateTables'&&action!=='mysql.objectBatch'&&action!=='mysql.partitionInfo'),
+  actions:mysqlActions.filter(action=>!(mysqlAccountActions as readonly string[]).includes(action)&&action!=='mysql.databaseOptions'&&action!=='mysql.createDatabase'&&action!=='mysql.dropDatabase'&&action!=='mysql.binaryInsert'&&action!=='mysql.binaryUpdate'&&action!=='mysql.mixedUpdateBatch'&&action!=='mysql.profile'&&action!=='mysql.maskedAppend'&&action!=='mysql.generateTables'&&action!=='mysql.objectBatch'&&action!=='mysql.partitionInfo'),
   rollback:{action:'mysql.rollback'},
   writes(input){return input.action==='mysql.query'?inspectSqliteSql(input.sql).mode==='write':['program.save','program.drop','mysql.alterTable','mysql.createTable','mysql.insert','mysql.insertBatch','mysql.update','mysql.updateBatch','mysql.delete','mysql.deleteBatch','mysql.import','mysql.begin','mysql.commit'].includes(input.action)},
   async connect({config,sqliteProcessFactory,sqliteModulePath}){
