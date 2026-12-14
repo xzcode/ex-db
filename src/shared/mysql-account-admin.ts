@@ -116,6 +116,15 @@ export function mysqlLifecyclePreview(engine:MysqlAccountEngine,input:unknown){
 }
 
 export function sameMysqlPrincipal(a:MysqlPrincipal,b:MysqlPrincipal){return a.user===b.user&&a.host===b.host&&a.kind===b.kind}
+/** MariaDB CREATE ROLE normally grants admin membership to its creator.
+ * An explicit drop may remove that sole current-admin edge, but not any
+ * unrelated member or a current/system role identity. Default references
+ * are checked separately on the server. */
+export function mysqlRoleDropEligible(engine:MysqlAccountEngine,account:MysqlAccountRow,members:MysqlRoleEdge[],current:string){
+ if(account.protected||mysqlAccountProtected(account,current))return false
+ if(engine==='mysql')return account.locked===true&&members.length===0
+ return account.kind==='role'&&(members.length===0||members.length===1&&members[0]!.admin&&members[0]!.principal.kind==='account'&&members[0]!.principal.user+'@'+members[0]!.principal.host===current)
+}
 export function normalizeMysqlRoleChange(engine:MysqlAccountEngine,input:unknown):MysqlRoleChange{
  if(!input||typeof input!=='object'||Array.isArray(input))throw invalid()
  const c=input as MysqlRoleChange

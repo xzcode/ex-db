@@ -1802,6 +1802,7 @@ export const en: Readonly<Record<string, string>> = {
   "MYSQL_ACCOUNT: 删除前请锁定 MySQL 账户并移除全部角色成员": "MYSQL_ACCOUNT: Lock the MySQL account and remove all direct members before dropping",
   "MYSQL_ACCOUNT: 请先清除该角色的默认角色引用": "MYSQL_ACCOUNT: Clear references to this default role first",
   "MYSQL_ACCOUNT: 默认角色必须是直接授予的角色": "MYSQL_ACCOUNT: Default roles must be directly granted",
+  "删除此角色也会移除当前管理员的原生管理授权。": "Dropping this role also removes its native administrative assignment to the current administrator.",
   "用户与权限": "Users and privileges",
   "当前登录账户": "Current login account",
   "查看当前账户授权": "View current account grants",

@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto'
-import {mysqlAccountSearch,mysqlAccountProtected,mysqlPrincipalSql,normalizeMysqlPrincipal,normalizeMysqlGrantChange,mysqlGrantSql,sanitizeMysqlGrants,normalizeMysqlLifecycle,mysqlLifecyclePreview,normalizeMysqlRoleChange,mysqlRoleSql,sameMysqlPrincipal,type MysqlRoleEdge,type MysqlRoleGraph,type MysqlAccountEngine,type MysqlAccountOperation,type MysqlAccountRow,type MysqlGrantSnapshot,type MysqlPrincipal} from '../../shared/mysql-account-admin'
+import {mysqlAccountSearch,mysqlAccountProtected,mysqlPrincipalSql,normalizeMysqlPrincipal,normalizeMysqlGrantChange,mysqlGrantSql,sanitizeMysqlGrants,normalizeMysqlLifecycle,mysqlLifecyclePreview,normalizeMysqlRoleChange,mysqlRoleSql,sameMysqlPrincipal,mysqlRoleDropEligible,type MysqlRoleEdge,type MysqlRoleGraph,type MysqlAccountEngine,type MysqlAccountOperation,type MysqlAccountRow,type MysqlGrantSnapshot,type MysqlPrincipal} from '../../shared/mysql-account-admin'
 import type {OperationResult,SqlValue} from '../../shared/types'
 import {requireWrite,checkAborted,emptyResult,type OperationContext} from './common'
 type NativeRows={values:unknown[][];truncated:boolean}
@@ -80,9 +80,9 @@ export async function executeMysqlAccount(engine:MysqlAccountEngine,operation:My
    if(found.truncated||found.values.length)throw Error('EDIT_CONFLICT: 账户已存在，请刷新')
   }else if(c.mode==='drop'){
    const g=await fresh(c.role,c.revision)
-   // MySQL has no persistent role/user discriminator. Require a locked
-   // authorization ID, explicit identity, and no direct grantees.
-   if(engine==='mysql'&&g.account.locked!==true||g.members.length)throw Error('MYSQL_ACCOUNT: 删除前请锁定 MySQL 账户并移除全部角色成员')
+   // For MariaDB allow only the sole implicit current administrator
+   // assignment as an exception to the no-direct-grantees rule.
+   if(!mysqlRoleDropEligible(engine,g.account,g.members,current as string))throw Error('MYSQL_ACCOUNT: 删除前请锁定 MySQL 账户并移除全部角色成员')
    if(engine==='mariadb'){
     // MariaDB retains default-role records after revocation/drop. Refuse
     // deletion while any account still records this role as its default.

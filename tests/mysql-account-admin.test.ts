@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto'
 import mysql from 'mysql2/promise'
 import {MysqlOperations} from '../src/main/operations/mysql'
 import {executeMysqlAccount,type MysqlAccountDriver} from '../src/main/operations/mysql-account-admin'
-import {mysqlPrincipalSql,mysqlGrantSql,mysqlAccountProtected,sanitizeMysqlGrants,normalizeMysqlGrantChange,normalizeMysqlLifecycle,mysqlLifecyclePreview,normalizeMysqlRoleChange,mysqlRoleSql,type MysqlRoleChange,type MysqlLifecycleChange,type MysqlGrantChange,type MysqlPrincipal} from '../src/shared/mysql-account-admin'
+import {mysqlPrincipalSql,mysqlGrantSql,mysqlAccountProtected,sanitizeMysqlGrants,normalizeMysqlGrantChange,normalizeMysqlLifecycle,mysqlLifecyclePreview,normalizeMysqlRoleChange,mysqlRoleSql,mysqlRoleDropEligible,type MysqlRoleChange,type MysqlLifecycleChange,type MysqlGrantChange,type MysqlPrincipal} from '../src/shared/mysql-account-admin'
 import {adapterAllowsAction,adapterOperationWrites} from '../src/main/connections/adapters'
 const read={writable:false,confirmed:false},write={writable:true,confirmed:true}
 const principal:MysqlPrincipal={user:'app_reader',host:'localhost',kind:'account'}
@@ -302,11 +302,18 @@ for(const engine of ['mysql','mariadb'] as const){
    await change({mode:'default',account,roles:[],revision:(await graph(account)).revision})
    await change({mode:'revoke',account,role,revision:(await graph(account)).revision})
    assert(!(await graph(account)).granted.some(e=>e.principal.user===role.user))
-   // MariaDB automatically grants the newly created role to its administrator.
-   // Do not revoke protected root via the app; the fixture cleans up natively.
-   if(engine==='mysql')await change({mode:'drop',role,revision:(await graph(role)).revision,typedIdentity:roleSql})
-   else await client.query('DROP ROLE '+roleSql)
+   await change({mode:'drop',role,revision:(await graph(role)).revision,typedIdentity:roleSql})
    assert(!(await ops.execute({action:'mysql.accounts',search:role.user},read)).mysqlAccountPage!.accounts.some(r=>r.user===role.user))
   }finally{await client.query('DROP USER IF EXISTS '+accountSql).catch(()=>{});await client.query('DROP ROLE IF EXISTS '+roleSql).catch(()=>{});await client.end().catch(()=>{})}
  })
 }
+
+test('B8 MariaDB role drop allows only sole current admin assignment and rejects other members',()=>{
+ const role={user:'reporter',host:'',kind:'role' as const,plugin:'',protected:false}
+ const admin={user:'operator',host:'localhost',kind:'account' as const}
+ const sole=[{principal:admin,admin:true}]
+ assert(mysqlRoleDropEligible('mariadb',role,sole,'operator@localhost'))
+ assert(!mysqlRoleDropEligible('mariadb',role,sole,'other@localhost'))
+ assert(!mysqlRoleDropEligible('mariadb',role,[{principal:admin,admin:false}],'operator@localhost'))
+ assert(!mysqlRoleDropEligible('mariadb',role,[...sole,{principal:{...admin,user:'other'},admin:false}],'operator@localhost'))
+})

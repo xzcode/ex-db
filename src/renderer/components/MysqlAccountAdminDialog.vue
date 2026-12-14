@@ -2,7 +2,7 @@
 import {computed,onMounted,onBeforeUnmount,ref} from 'vue'
 import {t,localize} from '../i18n'
 import {displayOperationError} from '../../shared/confirmation-cancel'
-import {mysqlDatabasePrivileges,mysqlTablePrivileges,mysqlGrantSql,normalizeMysqlGrantChange,normalizeMysqlLifecycle,mysqlLifecyclePreview,mysqlPrincipalSql,normalizeMysqlRoleChange,mysqlRoleSql,sameMysqlPrincipal,type MysqlRoleGraph,type MysqlRoleChange,type MysqlPrincipal,type MysqlLifecycleChange,type MysqlAccountEngine,type MysqlAccountPage,type MysqlAccountRow,type MysqlGrantSnapshot,type MysqlScopedPrivilege,type MysqlGrantChange} from '../../shared/mysql-account-admin'
+import {mysqlDatabasePrivileges,mysqlTablePrivileges,mysqlGrantSql,normalizeMysqlGrantChange,normalizeMysqlLifecycle,mysqlLifecyclePreview,mysqlPrincipalSql,normalizeMysqlRoleChange,mysqlRoleSql,sameMysqlPrincipal,mysqlRoleDropEligible,type MysqlRoleGraph,type MysqlRoleChange,type MysqlPrincipal,type MysqlLifecycleChange,type MysqlAccountEngine,type MysqlAccountPage,type MysqlAccountRow,type MysqlGrantSnapshot,type MysqlScopedPrivilege,type MysqlGrantChange} from '../../shared/mysql-account-admin'
 import type {SessionInfo} from '../../shared/types'
 const props=defineProps<{session:SessionInfo;databases:string[]}>()
 const emit=defineEmits<{close:[];session:[session:SessionInfo];busyChange:[value:boolean];disconnect:[]}>()
@@ -37,7 +37,7 @@ const lifePreview=computed(()=>lifeReviewed.value&&lifeRequest.value?mysqlLifecy
 function clearLife(){lifeMode.value='';lifeUser.value='';lifeHost.value='localhost';lifePassword.value='';lifePasswordAgain.value='';lifeLocked.value=false;lifeTyped.value='';lifeReviewed.value=false}
 const roleCanEdit=computed(()=>canStartLife.value&&!lifeMode.value)
 const roleCanMutate=computed(()=>roleCanEdit.value&&!!roleGraph.value?.editable&&!!detail.value?.account&&sameMysqlPrincipal(roleGraph.value.account,detail.value.account))
-const roleCanDrop=computed(()=>roleCanMutate.value&&!!roleGraph.value&&!roleGraph.value.members.length&&(engine.value==='mysql'?roleGraph.value.account.locked===true:roleGraph.value.account.kind==='role'))
+const roleCanDrop=computed(()=>roleCanMutate.value&&!!roleGraph.value&&mysqlRoleDropEligible(engine.value,roleGraph.value.account,roleGraph.value.members,page.value?.current||''))
 const roleIdentity=computed(()=>roleGraph.value?mysqlPrincipalSql(engine.value,roleGraph.value.account):'')
 const roleRequest=computed<MysqlRoleChange|undefined>(()=>{
  if(!roleMode.value||!roleCanEdit.value)return
@@ -205,6 +205,7 @@ onBeforeUnmount(()=>{clearLife();disposed=true;emit('busyChange',false)})
     </template>
     <template v-if="roleMode==='drop'">
      <p class="inline-message error">{{t('删除角色可能删除账户及其授权；请检查依赖对象。')}}</p>
+     <p v-if="engine==='mariadb'&&roleGraph?.members.length" class="compact-help">{{t('删除此角色也会移除当前管理员的原生管理授权。')}}</p>
      <label class="field">{{t('输入完整账户标识以确认删除')}}<input v-model="roleTyped" :aria-label="t('输入完整账户标识以确认删除')" :placeholder="roleIdentity" :disabled="busy"/></label>
     </template>
     <pre v-if="rolePreview" class="grant-review">{{rolePreview}}</pre>
