@@ -138,6 +138,8 @@ export interface OperationResult extends DataPreview {
   redisTopology?:import('./redis-topology-inspection').RedisTopologySnapshot
   redisAclCatalog?:import('./redis-acl-admin').RedisAclCatalog
   redisAclSnapshot?:import('./redis-acl-admin').RedisAclSnapshot
+  chAccountPage?:import('./clickhouse-account-admin').ChAccountPage
+  chAccountSnapshot?:import('./clickhouse-account-admin').ChAccountSnapshot
   mysqlAccountPage?:import('./mysql-account-admin').MysqlAccountPage
   mysqlGrantSnapshot?:import('./mysql-account-admin').MysqlGrantSnapshot
   mysqlRoleGraph?:import('./mysql-account-admin').MysqlRoleGraph
@@ -282,6 +284,7 @@ export type ClickHouseChange =
 export type ClickHouseTransferFormat='csv'|'jsonl'|'parquet'|'native'
 export interface ClickHouseTransfer {database:string;entity:string;direction:'import'|'export';format:ClickHouseTransferFormat;fields?:string[];filter?:{field:string;value:string}}
 export type ClickHouseOperation =
+  | import('./clickhouse-account-admin').ChAccountOperation
   | import('./program-design').ProgramOperation
   | ({action:'clickhouse.tableDesign'} & Entity)
   | ({action:'clickhouse.alterTable';baseline:import('./object-design').TableDesignSnapshot;changes:import('./object-design').TableChange[]} & Entity & Confirmed)

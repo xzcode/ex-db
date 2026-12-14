@@ -156,7 +156,7 @@ async function installBridge(page: Page) {
         return []
       },
       async execute(id: string, op: any) {
-        calls.push({ sessionId: id, ...op, ...(['mysql.accountLifecycle','mongo.changeAccount','redis.aclChange'].includes(op.action)&&op.change?.password?{change:{...op.change,password:'[REDACTED]'}}:{}) })
+        calls.push({ sessionId: id, ...op, ...(['mysql.accountLifecycle','mongo.changeAccount','redis.aclChange','clickhouse.changeAccount'].includes(op.action)&&op.change?.password?{change:{...op.change,password:'[REDACTED]'}}:{}) })
         if(op.action==='mysql.objectBatch'||op.action==='mongo.objectBatch'){const created=op.items.filter((item:any)=>item.target).map((item:any)=>item.target);createdObjects[id+':'+op.database]=[...(createdObjects[id+':'+op.database]||[]),...created];return {columns:[],rows:[],affectedRows:op.items.length,objectBatch:{total:op.items.length,completed:op.items.map((item:any)=>item.entity),created},message:'操作已完成'}}
         if(op.action==='mysql.renameTable'){renamedObjects[id+':'+op.database+':'+op.entity]=op.newName;return {columns:[],rows:[],message:'操作已完成'}}
         if(op.action==='mysql.tableDesign'||op.action==='clickhouse.tableDesign'){
@@ -182,6 +182,15 @@ async function installBridge(page: Page) {
         if(op.action==='mongo.collectionDesign')return {columns:[],rows:[],collectionDesign:{database:op.database,entity:op.entity,revision:'fixture-collection',identity:'fixture-id',settings:{validator:'{}',validationLevel:'strict',validationAction:'error'},options:'{}',indexes:['{"name":"_id_","key":{"_id":1}}'],writable:true}}
         if(op.action==='mongo.alterCollection')return {columns:[],rows:[],message:'集合结构已保存'}
         if(op.action==='redis.createKey'||op.action==='redis.designKey'||op.action==='redis.editMember')return {columns:[],rows:[],message:'操作已完成'}
+        if(op.action==='clickhouse.accountCatalog'){
+          const accounts=(op.kind==='user'?[{kind:'user',name:'default',id:'11111111-2222-3333-4444-555555555555',storage:'users_xml',protected:true},{kind:'user',name:'reader',id:'22222222-2222-3333-4444-555555555555',storage:'local_directory',protected:false}]:[{kind:'role',name:'reporting',id:'33333333-2222-3333-4444-555555555555',storage:'local_directory',protected:false}])
+          return {columns:[],rows:[],queryReadOnly:true,chAccountPage:{current:'default',kind:op.kind,accounts}}
+        }
+        if(op.action==='clickhouse.accountDetail'){
+          const protectedAccount=op.target.name==='default',account={...op.target,id:'22222222-2222-3333-4444-555555555555',storage:protectedAccount?'users_xml':'local_directory',protected:protectedAccount}
+          return {columns:[],rows:[],queryReadOnly:true,chAccountSnapshot:{account,authTypes:op.target.kind==='user'?['sha256_password']:[],hostIps:[],hostNames:[],hostRegex:[],hostLike:[],granted:[{role:'reporting',default:false,admin:false}],members:[],privileges:[],revision:'e'.repeat(64),editable:!protectedAccount,passwordEditable:!protectedAccount&&op.target.kind==='user'}}
+        }
+        if(op.action==='clickhouse.changeAccount')return {columns:[],rows:[],affectedRows:1,message:'ClickHouse 用户或角色操作已提交'}
         if(op.action==='redis.aclCatalog')return {columns:[],rows:[],queryReadOnly:true,redisAclCatalog:{node:op.node||'127.0.0.1:6379',serverId:'a'.repeat(40),current:'default',users:['default','reader']}}
         if(op.action==='redis.aclDetail')return {columns:[],rows:[],queryReadOnly:true,redisAclSnapshot:{node:op.node||'127.0.0.1:6379',serverId:'a'.repeat(40),current:'default',user:op.user,flags:['on'],passwordCount:1,commands:'-@all +get',keys:'~app:*',channels:'',selectors:[],revision:'d'.repeat(64),editable:op.user!=='default'}}
         if(op.action==='redis.aclChange')return {columns:[],rows:[],affectedRows:1,message:'Redis ACL 操作已提交'}
@@ -5177,4 +5186,31 @@ test('B8 Redis ACL manager protects default, masks password and submits scoped c
  await form.getByLabel('get',{exact:true}).check()
  await form.getByRole('button',{name:'审阅账户操作',exact:true}).click()
  await expect(form.locator('pre')).toContainText('+get')
+})
+
+test('B8 ClickHouse RBAC manager reviews explicit scopes and protects config identities',async({page})=>{
+ await connect(page,'ClickHouse Local')
+ await page.getByRole('button',{name:'用户与权限',exact:true}).click()
+ const panel=page.getByRole('dialog',{name:'用户与权限',exact:true})
+ const rows=panel.locator('.ch-account-table tbody tr')
+ await rows.filter({hasText:'default'}).click()
+ await expect(panel).toContainText('当前身份仅供查看')
+ await panel.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await rows.filter({hasText:'reader'}).click()
+ await panel.getByRole('button',{name:'设置默认角色',exact:true}).click()
+ const form=panel.locator('.ch-account-editor')
+ await form.getByLabel('reporting',{exact:true}).check()
+ await form.getByRole('button',{name:'审阅账户操作',exact:true}).click()
+ await expect(form.locator('pre')).toContainText('SET DEFAULT ROLE')
+ await form.getByRole('button',{name:'确认执行',exact:true}).click()
+ await expect(panel).toContainText('请刷新账户列表后继续')
+ await panel.getByRole('button',{name:'刷新',exact:true}).click()
+ await panel.getByRole('button',{name:'角色',exact:true}).click()
+ await rows.filter({hasText:'reporting'}).click()
+ await panel.getByRole('button',{name:'授予权限',exact:true}).click()
+ await form.getByLabel('目标数据库',{exact:true}).fill('app')
+ await form.getByLabel('目标数据表',{exact:true}).fill('records')
+ await form.getByLabel('SELECT',{exact:true}).check()
+ await form.getByRole('button',{name:'审阅账户操作',exact:true}).click()
+ await expect(form.locator('pre')).toContainText('GRANT SELECT ON "app"."records"')
 })
