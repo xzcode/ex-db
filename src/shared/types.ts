@@ -139,6 +139,8 @@ export interface OperationResult extends DataPreview {
   mysqlAccountPage?:import('./mysql-account-admin').MysqlAccountPage
   mysqlGrantSnapshot?:import('./mysql-account-admin').MysqlGrantSnapshot
   mysqlRoleGraph?:import('./mysql-account-admin').MysqlRoleGraph
+  mongoAccountPage?:import('./mongo-account-admin').MongoAccountPage
+  mongoAccountSnapshot?:import('./mongo-account-admin').MongoAccountSnapshot
   redisTtlBatch?:import('./redis-key-management').RedisTtlBatchResult
   redisType?: string
   ttl?: number
@@ -214,6 +216,7 @@ export interface MongoFindSettings {hint?:string;collation?:string;batchSize?:nu
 export type MongoExplainQuery = {mode:'find';filter?:string;projection?:string;sort?:string;offset?:number;limit?:number;settings?:MongoFindSettings}|{mode:'aggregate';pipeline:string;limit?:number}
 export type MongoScriptWriteMethod='updateOne'|'updateMany'|'replaceOne'|'deleteOne'|'deleteMany'|'findOneAndUpdate'|'findOneAndReplace'|'findOneAndDelete'
 export type MongoOperation =
+  | import('./mongo-account-admin').MongoAdminOperation
   | ({ action: 'mongo.createDatabase'; database: string; initialCollection: string } & Confirmed)
   | ({ action: 'mongo.dropDatabase'; database: string } & Confirmed)
   | ({ action: 'mongo.createCollection';settings?:import('./collection-design').CollectionSettings } & Entity & Confirmed)

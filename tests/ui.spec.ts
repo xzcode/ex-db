@@ -156,7 +156,7 @@ async function installBridge(page: Page) {
         return []
       },
       async execute(id: string, op: any) {
-        calls.push({ sessionId: id, ...op, ...(op.action==='mysql.accountLifecycle'&&op.change?.password?{change:{...op.change,password:'[REDACTED]'}}:{}) })
+        calls.push({ sessionId: id, ...op, ...(['mysql.accountLifecycle','mongo.changeAccount'].includes(op.action)&&op.change?.password?{change:{...op.change,password:'[REDACTED]'}}:{}) })
         if(op.action==='mysql.objectBatch'||op.action==='mongo.objectBatch'){const created=op.items.filter((item:any)=>item.target).map((item:any)=>item.target);createdObjects[id+':'+op.database]=[...(createdObjects[id+':'+op.database]||[]),...created];return {columns:[],rows:[],affectedRows:op.items.length,objectBatch:{total:op.items.length,completed:op.items.map((item:any)=>item.entity),created},message:'操作已完成'}}
         if(op.action==='mysql.renameTable'){renamedObjects[id+':'+op.database+':'+op.entity]=op.newName;return {columns:[],rows:[],message:'操作已完成'}}
         if(op.action==='mysql.tableDesign'||op.action==='clickhouse.tableDesign'){
@@ -182,6 +182,18 @@ async function installBridge(page: Page) {
         if(op.action==='mongo.collectionDesign')return {columns:[],rows:[],collectionDesign:{database:op.database,entity:op.entity,revision:'fixture-collection',identity:'fixture-id',settings:{validator:'{}',validationLevel:'strict',validationAction:'error'},options:'{}',indexes:['{"name":"_id_","key":{"_id":1}}'],writable:true}}
         if(op.action==='mongo.alterCollection')return {columns:[],rows:[],message:'集合结构已保存'}
         if(op.action==='redis.createKey'||op.action==='redis.designKey'||op.action==='redis.editMember')return {columns:[],rows:[],message:'操作已完成'}
+        if(op.action==='mongo.accountCatalog'){
+          const accounts=(op.kind==='user'?[{kind:'user',db:op.database,name:'operator',builtin:false,protected:true,roles:[]},{kind:'user',db:op.database,name:'reader',builtin:false,protected:false,roles:[{db:op.database,role:'reporting'}]}]:[{kind:'role',db:op.database,name:'reporting',builtin:false,protected:false,roles:[]},{kind:'role',db:op.database,name:'read',builtin:true,protected:true,roles:[]}]).filter(a=>!op.search||a.name.includes(op.search))
+          return {columns:[],rows:[],queryReadOnly:true,mongoAccountPage:{database:op.database,kind:op.kind,accounts,current:[{kind:'user',db:op.database,name:'operator'}]}}
+        }
+        if(op.action==='mongo.accountDetail'){
+          const account={...op.target,builtin:op.target.kind==='role'&&op.target.name==='read',protected:['operator','read'].includes(op.target.name),roles:op.target.kind==='user'?[{db:op.target.db,role:'reporting'}]:[]}
+          return {columns:[],rows:[],queryReadOnly:true,mongoAccountSnapshot:{account,mechanisms:op.target.kind==='user'?['SCRAM-SHA-256']:[],inheritedRoles:account.roles,privileges:[],inheritedPrivileges:[],revision:'c'.repeat(64),editable:!account.protected,passwordEditable:op.target.kind==='user'&&!account.protected}}
+        }
+        if(op.action==='mongo.changeAccount'){
+          if((window as any).__dbexMongoAccountDeclined){(window as any).__dbexMongoAccountDeclined=false;throw Error('CONFIRMATION_CANCELLED: DBEX_USER_DECLINED')}
+          return {columns:[],rows:[],affectedRows:1,message:'MongoDB 用户或角色操作已提交'}
+        }
         if(op.action==='mysql.accounts'){
           const accounts=[{user:'root',host:'localhost',kind:'account',plugin:'caching_sha2_password',locked:false,protected:true},{user:'app_reader',host:'localhost',kind:'account',plugin:'caching_sha2_password',locked:false,protected:false},{user:'app_reader',host:'%',kind:'account',plugin:'caching_sha2_password',locked:true,protected:false}].filter(a=>!op.search||a.user.includes(op.search)||a.host.includes(op.search))
           return {columns:[],rows:[],queryReadOnly:true,mysqlAccountPage:{engine:id==='maria'?'mariadb':'mysql',current:'root@localhost',accounts:(window as any).__dbexRestrictedAccount?[]:accounts,restricted:!!(window as any).__dbexRestrictedAccount}}
@@ -5092,4 +5104,47 @@ test('B8 role manager reviews explicit default roles and requires refresh after 
  await expect(panel).toContainText('请刷新账户列表后继续')
  const call=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mysql.changeRole').at(-1))
  expect(call).toMatchObject({change:{mode:'default',account:{user:'app_reader',host:'localhost',kind:'account'},roles:[{user:'reporting',host:'%',kind:'account'}],revision:'b'.repeat(64)},confirmed:true})
+})
+
+test('B8 Mongo account manager scopes identities, masks create-user preview and protects current user',async({page})=>{
+ await connect(page,'Mongo Local')
+ await page.getByRole('button',{name:'用户与权限',exact:true}).click()
+ const panel=page.getByRole('dialog',{name:'用户与权限',exact:true})
+ const create=panel.getByRole('button',{name:'创建用户',exact:true})
+ await expect(create).toBeDisabled()
+ await panel.getByLabel('认证数据库',{exact:true}).fill('app')
+ await panel.getByLabel('认证数据库',{exact:true}).press('Enter')
+ const rows=panel.locator('.mongo-account-table tbody tr')
+ await expect(rows).toHaveCount(2)
+ await rows.filter({hasText:'operator'}).click()
+ await expect(panel).toContainText('当前身份仅供查看')
+ await expect(panel.getByRole('button',{name:'删除用户',exact:true})).toHaveCount(0)
+ await panel.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await create.click()
+ const form=panel.locator('.mongo-account-editor')
+ const secret='fixture-'+Date.now()
+ await form.getByLabel('账户名称',{exact:true}).fill('new_reader')
+ await form.getByLabel('新密码',{exact:true}).fill(secret)
+ await form.getByLabel('确认新密码',{exact:true}).fill(secret)
+ await form.getByLabel('同时授予初始角色').check()
+ await form.getByLabel('角色名称',{exact:true}).fill('read')
+ await form.getByRole('button',{name:'审阅账户操作',exact:true}).click()
+ await expect(form.locator('.grant-review')).toContainText('[REDACTED]')
+ await expect(form.locator('.grant-review')).not.toContainText(secret)
+ await page.evaluate(()=>{(window as any).__dbexMongoAccountDeclined=true})
+ await form.getByRole('button',{name:'确认执行',exact:true}).click()
+ await expect(form.getByRole('button',{name:'确认执行',exact:true})).toBeEnabled()
+ await form.getByRole('button',{name:'确认执行',exact:true}).click()
+ await expect(create).toBeDisabled()
+ await expect(panel).toContainText('请刷新账户列表后继续')
+ const call=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mongo.changeAccount').at(-1))
+ expect(call).toMatchObject({database:'app',change:{mode:'createUser',target:{kind:'user',db:'app',name:'new_reader'},password:'[REDACTED]',roles:[{db:'app',role:'read'}]},confirmed:true})
+ await panel.getByRole('button',{name:'刷新',exact:true}).click()
+ await panel.getByRole('button',{name:'角色',exact:true}).click()
+ await rows.filter({hasText:'reporting'}).click()
+ await panel.getByRole('button',{name:'授予权限',exact:true}).click()
+ await form.getByLabel('目标集合',{exact:true}).fill('records')
+ await form.getByLabel('find',{exact:true}).check()
+ await form.getByRole('button',{name:'审阅账户操作',exact:true}).click()
+ await expect(form.locator('.grant-review')).toContainText('grantPrivilegesToRole')
 })

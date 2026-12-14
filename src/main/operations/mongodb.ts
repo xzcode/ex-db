@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto'
+import {executeMongoAccount,nativeMongoAccountDriver} from './mongo-account-admin'
 import {verifiedGridFs,gridFsFileFilter,deleteGridFs} from './mongo-gridfs'
 import {mongoReadStages} from '../../shared/mongo-read-stages'
 import {normalizeMongoView,mongoViewChanged,type MongoViewDraft,type MongoViewSnapshot} from '../../shared/mongo-view-design'
@@ -263,6 +264,7 @@ export class MongoOperations {
     if(!info||!['collection','view','timeseries'].includes(info.type||''))throw Error('MONGO_VIEW: 来源集合或视图不存在')
   }
   private async run(operation: MongoOperation, context: OperationContext, signal: AbortSignal): Promise<OperationResult> {
+    if(operation.action==='mongo.accountCatalog'||operation.action==='mongo.accountDetail'||operation.action==='mongo.changeAccount')return executeMongoAccount(operation,{...context,signal},nativeMongoAccountDriver(this.client,signal))
     const database = resourceName(operation.database, '数据库')
     if(operation.action==='mongo.gridfsList'){
       const {files}=await verifiedGridFs(this.client,database,operation.entity,signal)
