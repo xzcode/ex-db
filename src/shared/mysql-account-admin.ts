@@ -18,7 +18,8 @@ export interface MysqlRoleGraph{account:MysqlAccountRow;granted:MysqlRoleEdge[];
 export type MysqlRoleChange=
  | {mode:'create';role:MysqlPrincipal}
  | {mode:'drop';role:MysqlPrincipal;revision:string;typedIdentity:string}
- | {mode:'grant'|'revoke';account:MysqlPrincipal;role:MysqlPrincipal;revision:string}
+ | {mode:'grant';account:MysqlPrincipal;role:MysqlPrincipal;revision:string}
+ | {mode:'revoke';account:MysqlPrincipal;role:MysqlPrincipal;revision:string}
  | {mode:'default';account:MysqlPrincipal;roles:MysqlPrincipal[];revision:string}
 export type MysqlAccountOperation={action:'mysql.accounts';search?:string;offset?:number}|{action:'mysql.accountGrants';account?:MysqlPrincipal}|({action:'mysql.changeGrant';change:MysqlGrantChange;confirmed?:boolean})|({action:'mysql.accountLifecycle';change:MysqlLifecycleChange;confirmed?:boolean})|{action:'mysql.roleGraph';account:MysqlPrincipal}|{action:'mysql.changeRole';change:MysqlRoleChange;confirmed?:boolean}
 export const mysqlAccountActions=['mysql.accounts','mysql.accountGrants','mysql.changeGrant','mysql.accountLifecycle','mysql.roleGraph','mysql.changeRole'] as const
