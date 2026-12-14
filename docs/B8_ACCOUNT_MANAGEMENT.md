@@ -27,3 +27,13 @@
 - Reconstructed the pending Tokyo work from the exact GitHub parent because the development host was inaccessible. Added focused validation, real disposable MySQL/MariaDB authentication tests (existing environment gates), and Playwright lifecycle coverage. The reconstructed candidate has not completed fresh typecheck, build, or full CI; do not treat it as accepted or released.
 
 Next increment after verification: native role membership and default-role management.
+
+## Third increment: native role relationships and default roles
+
+- MySQL authorization IDs remain user/host accounts, not heuristically classified roles. MariaDB uses native named roles. CREATE ROLE, direct grant/revoke without ADMIN OPTION, direct incoming/outgoing memberships, and explicit default-role selection (multiple MySQL; one MariaDB or NONE). No SET ROLE on the current connection, mandatory-role/global settings, or effective privilege expansion.
+- Load direct relationships from MySQL role_edges/default_roles or MariaDB roles_mapping/default_role with exact identities. Show existing ADMIN OPTION without changing it. Refuse incomplete snapshots (over 500 relationships per direction) rather than allow unreviewed writes. Native permissions are required for system metadata reads.
+- One native DCL statement per write, explicit session unlock/confirmation, refreshed snapshot, current/system/PUBLIC account protections, no open transaction, no grant-table writes. Direct role revocation requires clearing a corresponding default first. DROP ROLE requires a typed identity, zero direct members and no default-role references; MySQL additionally requires a locked authorization ID (not proof of role identity). MariaDB CREATE ROLE can natively grant the administrator membership; protected current/system members cannot be revoked from this visual tool, so such roles may require an administrator's explicit SQL workflow for deletion. The snapshot is best-effort rather than atomic CAS. Native role inheritance can affect other accounts and is not a privilege calculator.
+- Verify with unit/driver fixtures, native MySQL/MariaDB opt-in cases and desktop UI coverage. B8.2 exact-head integrated CI and macOS ad-hoc packaging succeeded; five specialized workflows were skipped. Fresh B8.3 CI and real-engine acceptance remain required.
+- Native references: https://dev.mysql.com/doc/refman/8.4/en/roles.html ; https://dev.mysql.com/doc/refman/8.4/en/set-default-role.html ; https://mariadb.com/docs/server/reference/sql-statements/account-management-sql-statements/set-default-role ; https://mariadb.com/docs/server/reference/system-tables/the-mysql-database-tables/mysql-roles_mapping-table .
+
+Next increment: MongoDB native user and role administration.

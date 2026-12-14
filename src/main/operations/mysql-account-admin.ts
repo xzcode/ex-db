@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto'
-import {mysqlAccountSearch,mysqlAccountProtected,mysqlPrincipalSql,normalizeMysqlPrincipal,normalizeMysqlGrantChange,mysqlGrantSql,sanitizeMysqlGrants,normalizeMysqlLifecycle,mysqlLifecyclePreview,type MysqlAccountEngine,type MysqlAccountOperation,type MysqlAccountRow,type MysqlGrantSnapshot,type MysqlPrincipal} from '../../shared/mysql-account-admin'
+import {mysqlAccountSearch,mysqlAccountProtected,mysqlPrincipalSql,normalizeMysqlPrincipal,normalizeMysqlGrantChange,mysqlGrantSql,sanitizeMysqlGrants,normalizeMysqlLifecycle,mysqlLifecyclePreview,normalizeMysqlRoleChange,mysqlRoleSql,sameMysqlPrincipal,type MysqlRoleEdge,type MysqlRoleGraph,type MysqlAccountEngine,type MysqlAccountOperation,type MysqlAccountRow,type MysqlGrantSnapshot,type MysqlPrincipal} from '../../shared/mysql-account-admin'
 import type {OperationResult,SqlValue} from '../../shared/types'
 import {requireWrite,checkAborted,emptyResult,type OperationContext} from './common'
 type NativeRows={values:unknown[][];truncated:boolean}
@@ -14,7 +14,7 @@ const selectColumns=(engine:MysqlAccountEngine)=>engine==='mysql'?'User,Host,plu
 const permissionDenied=(e:unknown)=>['ER_TABLEACCESS_DENIED_ERROR','ER_DBACCESS_DENIED_ERROR','ER_COLUMNACCESS_DENIED_ERROR','ER_ACCESS_DENIED_ERROR','ER_SPECIFIC_ACCESS_DENIED_ERROR'].includes(String((e as {code?:unknown})?.code))
 export async function executeMysqlAccount(engine:MysqlAccountEngine,operation:MysqlAccountOperation,context:OperationContext,driver:MysqlAccountDriver):Promise<OperationResult>{
  const query=driver.query
- if(operation.action==='mysql.changeGrant'||operation.action==='mysql.accountLifecycle'){
+ if(operation.action==='mysql.changeGrant'||operation.action==='mysql.accountLifecycle'||operation.action==='mysql.changeRole'){
   requireWrite(context)
   if(driver.transactionActive)throw Error('TRANSACTION_ACTIVE: 当前已有未完成事务')
  }
@@ -35,6 +35,81 @@ export async function executeMysqlAccount(engine:MysqlAccountEngine,operation:My
   const safe=sanitizeMysqlGrants(raw.values.map(row=>row[0]))
   const revision=createHash('sha256').update(JSON.stringify({account:actual??null,...safe})).digest('hex')
   return {account:actual,current:current as string,...safe,revision,editable:!!actual&&!actual.protected}
+ }
+ async function roleGraph(input:MysqlPrincipal):Promise<MysqlRoleGraph>{
+  const actual=await account(input)
+  const bound=async(sql:string,params:SqlValue[])=>{
+   const result=await query(sql,params,501,true)
+   if(result.truncated||result.values.length>500)throw Error('MYSQL_ACCOUNT: 角色关系过多或读取不完整，禁止修改')
+   return result.values
+  }
+  const edge=(row:unknown[],kind:'account'|'role'):MysqlRoleEdge=>{
+   if(typeof row[0]!=='string'||typeof row[1]!=='string'||!['Y','N'].includes(String(row[2])))throw fail()
+   return {principal:normalizeMysqlPrincipal({user:row[0],host:row[1],kind},engine),admin:row[2]==='Y'}
+  }
+  const args=[actual.user,actual.host]
+  let granted:MysqlRoleEdge[],members:MysqlRoleEdge[],defaults:MysqlPrincipal[]
+  if(engine==='mysql'){
+   granted=(await bound('SELECT FROM_USER,FROM_HOST,WITH_ADMIN_OPTION FROM mysql.role_edges WHERE BINARY TO_USER=BINARY ? AND BINARY TO_HOST=BINARY ? ORDER BY BINARY FROM_USER,BINARY FROM_HOST LIMIT 501',args)).map(r=>edge(r,'account'))
+   members=(await bound('SELECT TO_USER,TO_HOST,WITH_ADMIN_OPTION FROM mysql.role_edges WHERE BINARY FROM_USER=BINARY ? AND BINARY FROM_HOST=BINARY ? ORDER BY BINARY TO_USER,BINARY TO_HOST LIMIT 501',args)).map(r=>edge(r,'account'))
+   defaults=(await bound('SELECT DEFAULT_ROLE_USER,DEFAULT_ROLE_HOST FROM mysql.default_roles WHERE BINARY USER=BINARY ? AND BINARY HOST=BINARY ? ORDER BY BINARY DEFAULT_ROLE_USER,BINARY DEFAULT_ROLE_HOST LIMIT 501',args)).map(r=>normalizeMysqlPrincipal({user:r[0],host:r[1],kind:'account'},engine))
+  }else{
+   granted=(await bound("SELECT Role,'' AS role_host,Admin_option FROM mysql.roles_mapping WHERE BINARY User=BINARY ? AND BINARY Host=BINARY ? ORDER BY BINARY Role LIMIT 501",args)).map(r=>edge(r,'role'))
+   members=actual.kind==='role'?(await bound('SELECT m.User,m.Host,m.Admin_option,u.is_role FROM mysql.roles_mapping m LEFT JOIN mysql.user u ON BINARY u.User=BINARY m.User AND BINARY u.Host=BINARY m.Host WHERE BINARY m.Role=BINARY ? ORDER BY BINARY m.User,BINARY m.Host LIMIT 501',[actual.user])).map(r=>{
+    if(!['Y','N'].includes(String(r[3])))throw fail()
+    return edge(r,r[3]==='Y'?'role':'account')
+   }):[]
+   defaults=actual.kind==='account'&&actual.defaultRole?[normalizeMysqlPrincipal({user:actual.defaultRole,host:'',kind:'role'},engine)]:[]
+  }
+  const snapshot={account:actual,granted,members,defaults}
+  return {...snapshot,revision:createHash('sha256').update(JSON.stringify(snapshot)).digest('hex'),editable:!actual.protected}
+ }
+ if(operation.action==='mysql.roleGraph')return {...emptyResult(''),queryReadOnly:true,mysqlRoleGraph:await roleGraph(operation.account)}
+ if(operation.action==='mysql.changeRole'){
+  const c=normalizeMysqlRoleChange(engine,operation.change)
+  const protect=(p:MysqlPrincipal)=>{if(mysqlAccountProtected(p,current))throw Error('MYSQL_ACCOUNT: 当前登录账户及系统账户不允许在此修改')}
+  const fresh=async(p:MysqlPrincipal,revision:string)=>{
+   protect(p)
+   const g=await roleGraph(p)
+   if(!g.editable||g.revision!==revision)throw Error('EDIT_CONFLICT: 角色关系已变化，请刷新后重试')
+   return g
+  }
+  if(c.mode==='create'){
+   protect(c.role)
+   const found=await query('SELECT User,Host FROM mysql.user WHERE BINARY User=BINARY ? AND BINARY Host=BINARY ? LIMIT 2',[c.role.user,c.role.host],2,true)
+   if(found.truncated||found.values.length)throw Error('EDIT_CONFLICT: 账户已存在，请刷新')
+  }else if(c.mode==='drop'){
+   const g=await fresh(c.role,c.revision)
+   // MySQL has no persistent role/user discriminator. Require a locked
+   // authorization ID, explicit identity, and no direct grantees.
+   if(engine==='mysql'&&g.account.locked!==true||g.members.length)throw Error('MYSQL_ACCOUNT: 删除前请锁定 MySQL 账户并移除全部角色成员')
+   if(engine==='mariadb'){
+    // MariaDB retains default-role records after revocation/drop. Refuse
+    // deletion while any account still records this role as its default.
+    const usage=await query("SELECT User,Host FROM mysql.user WHERE BINARY default_role=BINARY ? LIMIT 1",[c.role.user],1,true)
+    if(usage.truncated||usage.values.length)throw Error('MYSQL_ACCOUNT: 请先清除该角色的默认角色引用')
+   }else{
+    const usage=await query('SELECT USER,HOST FROM mysql.default_roles WHERE BINARY DEFAULT_ROLE_USER=BINARY ? AND BINARY DEFAULT_ROLE_HOST=BINARY ? LIMIT 1',[c.role.user,c.role.host],1,true)
+    if(usage.truncated||usage.values.length)throw Error('MYSQL_ACCOUNT: 请先清除该角色的默认角色引用')
+   }
+  }else{
+   const g=await fresh(c.account,c.revision)
+   const has=(p:MysqlPrincipal)=>g.granted.some(e=>sameMysqlPrincipal(e.principal,p))
+   if(c.mode==='default'){
+    for(const role of c.roles){protect(role);await account(role);if(!has(role))throw Error('MYSQL_ACCOUNT: 默认角色必须是直接授予的角色')}
+   }else{
+    protect(c.role);await account(c.role)
+    if(has(c.role)!==(c.mode==='revoke'))throw Error('EDIT_CONFLICT: 角色关系已变化，请刷新后重试')
+    if(c.mode==='revoke'&&g.defaults.some(r=>sameMysqlPrincipal(r,c.role)))throw Error('MYSQL_ACCOUNT: 请先清除该角色的默认角色引用')
+    if(engine==='mariadb'&&c.mode==='grant'){
+     const mode=await query('SELECT @@SESSION.sql_mode',[],1,false)
+     if(mode.truncated||typeof mode.values[0]?.[0]!=='string'||!mode.values[0][0].split(',').includes('NO_AUTO_CREATE_USER'))throw Error('MYSQL_ACCOUNT: MariaDB 必须启用 NO_AUTO_CREATE_USER')
+    }
+   }
+  }
+  checkAborted(context.signal)
+  await query(mysqlRoleSql(engine,c),[],1,false)
+  return emptyResult('角色操作已提交',1)
  }
  if(operation.action==='mysql.accounts'){
   const search=mysqlAccountSearch(operation.search,operation.offset)

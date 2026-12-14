@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto'
 import mysql from 'mysql2/promise'
 import {MysqlOperations} from '../src/main/operations/mysql'
 import {executeMysqlAccount,type MysqlAccountDriver} from '../src/main/operations/mysql-account-admin'
-import {mysqlPrincipalSql,mysqlGrantSql,mysqlAccountProtected,sanitizeMysqlGrants,normalizeMysqlGrantChange,normalizeMysqlLifecycle,mysqlLifecyclePreview,type MysqlLifecycleChange,type MysqlGrantChange,type MysqlPrincipal} from '../src/shared/mysql-account-admin'
+import {mysqlPrincipalSql,mysqlGrantSql,mysqlAccountProtected,sanitizeMysqlGrants,normalizeMysqlGrantChange,normalizeMysqlLifecycle,mysqlLifecyclePreview,normalizeMysqlRoleChange,mysqlRoleSql,type MysqlRoleChange,type MysqlLifecycleChange,type MysqlGrantChange,type MysqlPrincipal} from '../src/shared/mysql-account-admin'
 import {adapterAllowsAction,adapterOperationWrites} from '../src/main/connections/adapters'
 const read={writable:false,confirmed:false},write={writable:true,confirmed:true}
 const principal:MysqlPrincipal={user:'app_reader',host:'localhost',kind:'account'}
@@ -220,5 +220,93 @@ for(const engine of ['mysql','mariadb'] as const){
    const list=(await ops.execute({action:'mysql.accounts',search:user},read)).mysqlAccountPage!
    assert(!list.accounts.some(a=>a.user===user))
   }finally{await client.query('DROP USER IF EXISTS '+quoted).catch(()=>{});await client.end().catch(()=>{})}
+ })
+}
+
+test('B8 native role SQL distinguishes MySQL account identity and MariaDB role/default syntax',()=>{
+ const myRole:MysqlPrincipal={user:'reporter',host:'%',kind:'account'}
+ const mariaRole:MysqlPrincipal={user:'reporter',host:'',kind:'role'}
+ const revision='a'.repeat(64)
+ assert.equal(mysqlRoleSql('mysql',{mode:'grant',account:principal,role:myRole,revision}),'GRANT '+mysqlPrincipalSql('mysql',myRole)+' TO '+mysqlPrincipalSql('mysql',principal))
+ assert.equal(mysqlRoleSql('mariadb',{mode:'default',account:principal,roles:[mariaRole],revision}),'SET DEFAULT ROLE '+mysqlPrincipalSql('mariadb',mariaRole)+' FOR '+mysqlPrincipalSql('mariadb',principal))
+ assert.equal(mysqlRoleSql('mysql',{mode:'default',account:principal,roles:[],revision}),'SET DEFAULT ROLE NONE TO '+mysqlPrincipalSql('mysql',principal))
+ assert.throws(()=>normalizeMysqlRoleChange('mariadb',{mode:'default',account:principal,roles:[mariaRole,{...mariaRole,user:'other'}],revision}))
+ assert.throws(()=>normalizeMysqlRoleChange('mysql',{mode:'grant',account:principal,role:principal,revision}))
+ assert.throws(()=>normalizeMysqlRoleChange('mariadb',{mode:'create',role:{...mariaRole,user:'PUBLIC'}}))
+ assert.throws(()=>normalizeMysqlRoleChange('mysql',{mode:'drop',role:myRole,revision,typedIdentity:'reporter'}))
+ assert.equal(adapterAllowsAction('sqlite','mysql.roleGraph'),false)
+ assert.equal(adapterOperationWrites('mysql',{action:'mysql.roleGraph',account:principal},false),false)
+ assert.equal(adapterOperationWrites('mariadb',{action:'mysql.changeRole',change:{mode:'create',role:mariaRole}},true),true)
+})
+test('B8 role graph and writes verify exact direct edges, defaults, snapshot and confirmation',async()=>{
+ const role:MysqlPrincipal={user:'reporter',host:'%',kind:'account'}
+ const commands:string[]=[]
+ let granted=false,defaulted=false
+ const driver:MysqlAccountDriver={transactionActive:false,query:async(sql,params)=>{
+  commands.push(sql)
+  if(sql==='SELECT CURRENT_USER()')return data([['root@localhost']])
+  if(sql.startsWith('SELECT User,Host,plugin'))return data([[params[0],params[1],'caching_sha2_password',params[0]===role.user?'Y':'N','N']])
+  if(sql.startsWith('SELECT FROM_USER,FROM_HOST'))return data(granted&&params[0]===principal.user?[[role.user,role.host,'N']]:[])
+  if(sql.startsWith('SELECT TO_USER,TO_HOST'))return data(granted&&params[0]===role.user?[[principal.user,principal.host,'N']]:[])
+  if(sql.startsWith('SELECT DEFAULT_ROLE_USER'))return data(defaulted&&params[0]===principal.user?[[role.user,role.host]]:[])
+  if(sql.startsWith('GRANT ')){granted=true;return data([])}
+  if(sql.startsWith('REVOKE ')){granted=false;return data([])}
+  if(sql.startsWith('SET DEFAULT ROLE ')){defaulted=!sql.startsWith('SET DEFAULT ROLE NONE');return data([])}
+  throw Error('unexpected query')
+ }}
+ const graph=async(account=principal)=>(await executeMysqlAccount('mysql',{action:'mysql.roleGraph',account},read,driver)).mysqlRoleGraph!
+ const change=(c:MysqlRoleChange,ctx=write)=>executeMysqlAccount('mysql',{action:'mysql.changeRole',change:c},ctx,driver)
+ const old=await graph()
+ const grant:MysqlRoleChange={mode:'grant',account:principal,role,revision:old.revision}
+ await assert.rejects(change(grant,read),/READ_ONLY/)
+ await assert.rejects(change(grant,{writable:true,confirmed:false}),/CONFIRMATION_REQUIRED/)
+ await assert.rejects(change({...grant,role:{...role,user:'root'}}),/MYSQL_ACCOUNT/)
+ await change(grant)
+ await assert.rejects(change(grant),/EDIT_CONFLICT/)
+ const current=await graph()
+ assert.deepEqual(current.granted,[{principal:role,admin:false}])
+ assert.deepEqual((await graph(role)).members,[{principal,admin:false}])
+ await assert.rejects(change({mode:'default',account:principal,roles:[{...role,user:'other'}],revision:current.revision}),/直接授予/)
+ await change({mode:'default',account:principal,roles:[role],revision:current.revision})
+ await assert.rejects(change({mode:'revoke',account:principal,role,revision:(await graph()).revision}),/默认角色/)
+ await assert.rejects(change({mode:'drop',role,revision:(await graph(role)).revision,typedIdentity:mysqlPrincipalSql('mysql',role)}),/角色成员/)
+ await change({mode:'default',account:principal,roles:[],revision:(await graph()).revision})
+ await change({mode:'revoke',account:principal,role,revision:(await graph()).revision})
+ assert.equal((await graph()).granted.length,0)
+ assert(!commands.some(q=>/^(UPDATE|INSERT|DELETE) /i.test(q)))
+})
+for(const engine of ['mysql','mariadb'] as const){
+ const enabled=engine==='mysql'?process.env.DB_EX_INTEGRATION==='1':process.env.DB_EX_ACCOUNT_MARIADB==='1'
+ test('B8 real '+engine+' role lifecycle, grant direction and defaults',{skip:!enabled,timeout:90000},async()=>{
+  const uri=engine==='mysql'?(process.env.MYSQL_URL||'mysql://root:dbex-test@127.0.0.1:3306'):(process.env.MARIADB_URL||'mysql://root:dbex-test@127.0.0.1:3306')
+  assert(['127.0.0.1','localhost','[::1]'].includes(new URL(uri).hostname))
+  const client=await mysql.createConnection({uri,dateStrings:true,supportBigNumbers:true,bigNumberStrings:true,multipleStatements:false})
+  const suffix=randomUUID().replace(/-/g,'').slice(0,12)
+  const account:MysqlPrincipal={user:'dbex_ru_'+suffix,host:'localhost',kind:'account'}
+  const role:MysqlPrincipal={user:'dbex_rr_'+suffix,host:engine==='mysql'?'%':'',kind:engine==='mysql'?'account':'role'}
+  const accountSql=mysqlPrincipalSql(engine,account),roleSql=mysqlPrincipalSql(engine,role)
+  const ops=new MysqlOperations(client,engine)
+  const graph=async(p:MysqlPrincipal)=>(await ops.execute({action:'mysql.roleGraph',account:p},read)).mysqlRoleGraph!
+  const change=(c:MysqlRoleChange)=>ops.execute({action:'mysql.changeRole',change:c},write)
+  try{
+   await client.query('CREATE USER '+accountSql+' ACCOUNT LOCK')
+   if(engine==='mariadb')await client.query("SET SESSION sql_mode='NO_AUTO_CREATE_USER'")
+   await change({mode:'create',role})
+   const before=await graph(account)
+   await change({mode:'grant',account,role,revision:before.revision})
+   const after=await graph(account)
+   assert(after.granted.some(e=>e.principal.user===role.user&&e.principal.host===role.host))
+   assert((await graph(role)).members.some(e=>e.principal.user===account.user&&e.principal.host===account.host))
+   await change({mode:'default',account,roles:[role],revision:after.revision})
+   assert((await graph(account)).defaults.some(r=>r.user===role.user))
+   await change({mode:'default',account,roles:[],revision:(await graph(account)).revision})
+   await change({mode:'revoke',account,role,revision:(await graph(account)).revision})
+   assert(!(await graph(account)).granted.some(e=>e.principal.user===role.user))
+   // MariaDB automatically grants the newly created role to its administrator.
+   // Do not revoke protected root via the app; the fixture cleans up natively.
+   if(engine==='mysql')await change({mode:'drop',role,revision:(await graph(role)).revision,typedIdentity:roleSql})
+   else await client.query('DROP ROLE '+roleSql)
+   assert(!(await ops.execute({action:'mysql.accounts',search:role.user},read)).mysqlAccountPage!.accounts.some(r=>r.user===role.user))
+  }finally{await client.query('DROP USER IF EXISTS '+accountSql).catch(()=>{});await client.query('DROP ROLE IF EXISTS '+roleSql).catch(()=>{});await client.end().catch(()=>{})}
  })
 }

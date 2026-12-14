@@ -190,6 +190,15 @@ async function installBridge(page: Page) {
           const account=op.account?{...op.account,plugin:'caching_sha2_password',locked:op.account.host==='%',protected:op.account.user==='root'}:undefined
           return {columns:[],rows:[],queryReadOnly:true,mysqlGrantSnapshot:{account,current:'root@localhost',grants:['GRANT USAGE ON *.* TO fixture'],redacted:1,revision:'a'.repeat(64),editable:!!account&&!account.protected}}
         }
+        if(op.action==='mysql.roleGraph'){
+          const account={...op.account,plugin:'caching_sha2_password',locked:false,protected:op.account.user==='root'}
+          const role={user:'reporting',host:'%',kind:'account'}
+          return {columns:[],rows:[],queryReadOnly:true,mysqlRoleGraph:{account,granted:[{principal:role,admin:false}],members:[],defaults:[],revision:'b'.repeat(64),editable:!account.protected}}
+        }
+        if(op.action==='mysql.changeRole'){
+          if((window as any).__dbexRoleDeclined){(window as any).__dbexRoleDeclined=false;throw Error('CONFIRMATION_CANCELLED: DBEX_USER_DECLINED')}
+          return {columns:[],rows:[],affectedRows:1,message:'角色操作已提交'}
+        }
         if(op.action==='mysql.accountLifecycle'){
           if((window as any).__dbexLifeDeclined){(window as any).__dbexLifeDeclined=false;throw Error('CONFIRMATION_CANCELLED: DBEX_USER_DECLINED')}
           return {columns:[],rows:[],affectedRows:1,message:'账户操作已提交'}
@@ -5056,4 +5065,31 @@ test('B8 lifecycle reviews masked account changes, checks passwords and typed de
  expect(calls.map((c:any)=>c.change.mode)).toEqual(['create','create','drop'])
  expect(calls[0].change.password).toBe('[REDACTED]')
  expect(calls.at(-1).change.account).toMatchObject({user:'app_reader',host:'localhost'})
+})
+
+test('B8 role manager reviews explicit default roles and requires refresh after native submission',async({page})=>{
+ await connect(page,'MySQL Local')
+ await page.getByRole('button',{name:'用户与权限',exact:true}).click()
+ const panel=page.getByRole('dialog',{name:'用户与权限',exact:true})
+ await expect(panel.getByRole('button',{name:'创建角色',exact:true})).toBeDisabled()
+ const rows=panel.locator('.account-list-table tbody tr')
+ await rows.filter({hasText:'app_reader'}).filter({hasText:'localhost'}).click()
+ await panel.getByRole('button',{name:'加载角色关系',exact:true}).click()
+ const rolePanel=panel.locator('.role-panel')
+ await expect(rolePanel).toContainText('reporting')
+ await expect(rolePanel.getByRole('button',{name:'设置默认角色',exact:true})).toBeDisabled()
+ await panel.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await panel.getByRole('button',{name:'加载角色关系',exact:true}).click()
+ await rolePanel.getByRole('button',{name:'设置默认角色',exact:true}).click()
+ const form=panel.locator('.role-editor')
+ await form.getByRole('checkbox').check()
+ await form.getByRole('button',{name:'审阅角色操作',exact:true}).click()
+ await expect(form.locator('.grant-review')).toContainText('SET DEFAULT ROLE')
+ await page.evaluate(()=>{(window as any).__dbexRoleDeclined=true})
+ await form.getByRole('button',{name:'确认执行',exact:true}).click()
+ await expect(form.getByRole('button',{name:'确认执行',exact:true})).toBeEnabled()
+ await form.getByRole('button',{name:'确认执行',exact:true}).click()
+ await expect(panel).toContainText('请刷新账户列表后继续')
+ const call=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mysql.changeRole').at(-1))
+ expect(call).toMatchObject({change:{mode:'default',account:{user:'app_reader',host:'localhost',kind:'account'},roles:[{user:'reporting',host:'%',kind:'account'}],revision:'b'.repeat(64)},confirmed:true})
 })

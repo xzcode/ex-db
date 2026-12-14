@@ -138,6 +138,7 @@ export interface OperationResult extends DataPreview {
   redisTopology?:import('./redis-topology-inspection').RedisTopologySnapshot
   mysqlAccountPage?:import('./mysql-account-admin').MysqlAccountPage
   mysqlGrantSnapshot?:import('./mysql-account-admin').MysqlGrantSnapshot
+  mysqlRoleGraph?:import('./mysql-account-admin').MysqlRoleGraph
   redisTtlBatch?:import('./redis-key-management').RedisTtlBatchResult
   redisType?: string
   ttl?: number

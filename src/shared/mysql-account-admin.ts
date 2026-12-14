@@ -13,8 +13,15 @@ export type MysqlLifecycleChange =
  | {mode:'password';account:MysqlPrincipal;revision:string;password:string}
  | {mode:'lock'|'unlock';account:MysqlPrincipal;revision:string}
  | {mode:'drop';account:MysqlPrincipal;revision:string;typedIdentity:string}
-export type MysqlAccountOperation={action:'mysql.accounts';search?:string;offset?:number}|{action:'mysql.accountGrants';account?:MysqlPrincipal}|({action:'mysql.changeGrant';change:MysqlGrantChange;confirmed?:boolean})|({action:'mysql.accountLifecycle';change:MysqlLifecycleChange;confirmed?:boolean})
-export const mysqlAccountActions=['mysql.accounts','mysql.accountGrants','mysql.changeGrant','mysql.accountLifecycle'] as const
+export interface MysqlRoleEdge{principal:MysqlPrincipal;admin:boolean}
+export interface MysqlRoleGraph{account:MysqlAccountRow;granted:MysqlRoleEdge[];members:MysqlRoleEdge[];defaults:MysqlPrincipal[];revision:string;editable:boolean}
+export type MysqlRoleChange=
+ | {mode:'create';role:MysqlPrincipal}
+ | {mode:'drop';role:MysqlPrincipal;revision:string;typedIdentity:string}
+ | {mode:'grant'|'revoke';account:MysqlPrincipal;role:MysqlPrincipal;revision:string}
+ | {mode:'default';account:MysqlPrincipal;roles:MysqlPrincipal[];revision:string}
+export type MysqlAccountOperation={action:'mysql.accounts';search?:string;offset?:number}|{action:'mysql.accountGrants';account?:MysqlPrincipal}|({action:'mysql.changeGrant';change:MysqlGrantChange;confirmed?:boolean})|({action:'mysql.accountLifecycle';change:MysqlLifecycleChange;confirmed?:boolean})|{action:'mysql.roleGraph';account:MysqlPrincipal}|{action:'mysql.changeRole';change:MysqlRoleChange;confirmed?:boolean}
+export const mysqlAccountActions=['mysql.accounts','mysql.accountGrants','mysql.changeGrant','mysql.accountLifecycle','mysql.roleGraph','mysql.changeRole'] as const
 const invalid=()=>Error('MYSQL_ACCOUNT: 账户或授权参数无效')
 const text=(value:unknown,max:number,empty=false):string=>{
  if(typeof value!=='string'||(!empty&&!value)||new TextEncoder().encode(value).length>max||/[\u0000-\u001f\u007f]/.test(value))throw invalid()
@@ -34,7 +41,7 @@ export function mysqlPrincipalSql(engine:MysqlAccountEngine,input:unknown){
  return p.kind==='role'?quote(p.user):quote(p.user)+'@'+quote(p.host)
 }
 export function mysqlAccountProtected(account:MysqlPrincipal,current:string){
- return !account.user||['root','mysql.sys','mysql.session','mysql.infoschema','mariadb.sys'].includes(account.user.toLowerCase())||account.user+'@'+account.host===current
+ return !account.user||['root','mysql.sys','mysql.session','mysql.infoschema','mariadb.sys','public'].includes(account.user.toLowerCase())||account.user+'@'+account.host===current
 }
 export function mysqlAccountSearch(search:unknown,offset:unknown){
  const query=search===undefined?'':text(search,400,true)
@@ -106,4 +113,39 @@ function lifecycleStatement(engine:MysqlAccountEngine,c:MysqlLifecycleChange,sec
 /** Safe for renderer/native confirmation previews and copy. Never contains the password. */
 export function mysqlLifecyclePreview(engine:MysqlAccountEngine,input:unknown){
  return lifecycleStatement(engine,normalizeMysqlLifecycle(engine,input),"'[REDACTED]'")
+}
+
+export function sameMysqlPrincipal(a:MysqlPrincipal,b:MysqlPrincipal){return a.user===b.user&&a.host===b.host&&a.kind===b.kind}
+export function normalizeMysqlRoleChange(engine:MysqlAccountEngine,input:unknown):MysqlRoleChange{
+ if(!input||typeof input!=='object'||Array.isArray(input))throw invalid()
+ const c=input as MysqlRoleChange
+ const principal=(value:unknown,role=false)=>{
+  const p=normalizeMysqlPrincipal(value,engine)
+  if(mysqlAccountProtected(p,'')||p.kind==='account'&&!p.host||role&&engine==='mariadb'&&p.kind!=='role')throw invalid()
+  return p
+ }
+ if(c.mode==='create')return {mode:'create',role:principal(c.role,true)}
+ if(!/^[a-f0-9]{64}$/.test(c.revision))throw invalid()
+ if(c.mode==='drop'){
+  const role=principal(c.role,true)
+  if(c.typedIdentity!==mysqlPrincipalSql(engine,role))throw Error('MYSQL_ACCOUNT: 请准确输入账户标识以确认删除')
+  return {mode:'drop',role,revision:c.revision,typedIdentity:c.typedIdentity}
+ }
+ const account=principal(c.account)
+ if(c.mode==='grant'||c.mode==='revoke'){
+  const role=principal(c.role,true)
+  if(sameMysqlPrincipal(account,role))throw invalid()
+  return {mode:c.mode,account,role,revision:c.revision}
+ }
+ if(c.mode!=='default'||account.kind!=='account'||!Array.isArray(c.roles)||c.roles.length>(engine==='mariadb'?1:50))throw invalid()
+ const roles=c.roles.map(role=>principal(role,true))
+ if(roles.some(role=>sameMysqlPrincipal(account,role))||new Set(roles.map(r=>JSON.stringify(r))).size!==roles.length)throw invalid()
+ return {mode:'default',account,roles,revision:c.revision}
+}
+export function mysqlRoleSql(engine:MysqlAccountEngine,input:unknown){
+ const c=normalizeMysqlRoleChange(engine,input)
+ if(c.mode==='create'||c.mode==='drop')return (c.mode==='create'?'CREATE ROLE ':'DROP ROLE ')+mysqlPrincipalSql(engine,c.role)
+ const account=mysqlPrincipalSql(engine,c.account)
+ if(c.mode==='grant'||c.mode==='revoke')return (c.mode==='grant'?'GRANT ':'REVOKE ')+mysqlPrincipalSql(engine,c.role)+(c.mode==='grant'?' TO ':' FROM ')+account
+ return 'SET DEFAULT ROLE '+(c.roles.length?c.roles.map(role=>mysqlPrincipalSql(engine,role)).join(', '):'NONE')+(engine==='mysql'?' TO ':' FOR ')+account
 }
