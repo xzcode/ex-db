@@ -35,3 +35,9 @@
 - 12 distinct targeted UI cases passed across initial and corrected-selector reruns, including existing inline inserts and range edit, SQL duplicate/multi-row insert, confirmation decline preserving reviewed drafts, NULL-aware paste/undo/redo, native field file import/export and SQL NULL-to-empty conversion.
 - The final candidate has a new opt-in real MySQL insertBatch fixture for CI. New batch insertion has not yet received fresh native MySQL/MariaDB verification; previous MariaDB deletion fixture remained opt-in and skipped. Full final-head CI and installers remain outstanding.
 - This completes the six planned B7 feature groups within the supported engines and existing safety boundaries. SQLite binary writes and SQL rows without exact originals are not enabled by this work; SQL row duplication is for MySQL/MariaDB, not SQLite. Undo/redo is local draft history, not a rollback of committed writes or persistent cross-session history. Next: B8 user/role and privilege management.
+
+### BSON row-header regression follow-up
+
+- The full CI run on `f5208e0` passed 160 of 161 UI cases; the intermittent BSON viewer test failed after a row-number double-click, before inspecting BSON content. The Tokyo focused baseline rerun passed three times after restoring browser library paths, so the layout hypothesis is not a confirmed root cause.
+- Keep the selection-count toolbar slot at a fixed width, assign a distinct record-number cell, route its double-click directly to the existing open action, and stop batch-checkbox double-click propagation. Extend the regression suite to check record opening and selection layout at a narrower viewport.
+- Fresh GitHub CI is required. No BSON conversion, document-write or selection eligibility rules change.
