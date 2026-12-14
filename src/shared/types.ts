@@ -136,6 +136,8 @@ export interface OperationResult extends DataPreview {
   redisMemorySkippedUnsupported?:boolean
   redisConsoleReply?:import('./redis-console').RedisConsoleReply
   redisTopology?:import('./redis-topology-inspection').RedisTopologySnapshot
+  redisAclCatalog?:import('./redis-acl-admin').RedisAclCatalog
+  redisAclSnapshot?:import('./redis-acl-admin').RedisAclSnapshot
   mysqlAccountPage?:import('./mysql-account-admin').MysqlAccountPage
   mysqlGrantSnapshot?:import('./mysql-account-admin').MysqlGrantSnapshot
   mysqlRoleGraph?:import('./mysql-account-admin').MysqlRoleGraph
@@ -251,6 +253,7 @@ export type MongoOperation =
   | ({action:'mongo.gridfsDelete';baseline:string} & Entity & Confirmed)
 export type RedisValueType = 'string' | 'hash' | 'list' | 'set' | 'zset' | 'stream'
 export type RedisOperation =
+  | import('./redis-acl-admin').RedisAclOperation
   | {action:'redis.getBinary';key:string;cursor?:string;offset?:number;pattern?:string}
   | ({action:'redis.setBinary';key:string;value:import('./redis-binary').RedisByteInput;expected:import('./redis-binary').RedisStringOriginal} & Confirmed)
   | ({action:'redis.createKey';definition:import('./redis-design').RedisCreateDraft} & Confirmed)

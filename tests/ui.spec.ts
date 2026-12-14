@@ -156,7 +156,7 @@ async function installBridge(page: Page) {
         return []
       },
       async execute(id: string, op: any) {
-        calls.push({ sessionId: id, ...op, ...(['mysql.accountLifecycle','mongo.changeAccount'].includes(op.action)&&op.change?.password?{change:{...op.change,password:'[REDACTED]'}}:{}) })
+        calls.push({ sessionId: id, ...op, ...(['mysql.accountLifecycle','mongo.changeAccount','redis.aclChange'].includes(op.action)&&op.change?.password?{change:{...op.change,password:'[REDACTED]'}}:{}) })
         if(op.action==='mysql.objectBatch'||op.action==='mongo.objectBatch'){const created=op.items.filter((item:any)=>item.target).map((item:any)=>item.target);createdObjects[id+':'+op.database]=[...(createdObjects[id+':'+op.database]||[]),...created];return {columns:[],rows:[],affectedRows:op.items.length,objectBatch:{total:op.items.length,completed:op.items.map((item:any)=>item.entity),created},message:'操作已完成'}}
         if(op.action==='mysql.renameTable'){renamedObjects[id+':'+op.database+':'+op.entity]=op.newName;return {columns:[],rows:[],message:'操作已完成'}}
         if(op.action==='mysql.tableDesign'||op.action==='clickhouse.tableDesign'){
@@ -182,6 +182,9 @@ async function installBridge(page: Page) {
         if(op.action==='mongo.collectionDesign')return {columns:[],rows:[],collectionDesign:{database:op.database,entity:op.entity,revision:'fixture-collection',identity:'fixture-id',settings:{validator:'{}',validationLevel:'strict',validationAction:'error'},options:'{}',indexes:['{"name":"_id_","key":{"_id":1}}'],writable:true}}
         if(op.action==='mongo.alterCollection')return {columns:[],rows:[],message:'集合结构已保存'}
         if(op.action==='redis.createKey'||op.action==='redis.designKey'||op.action==='redis.editMember')return {columns:[],rows:[],message:'操作已完成'}
+        if(op.action==='redis.aclCatalog')return {columns:[],rows:[],queryReadOnly:true,redisAclCatalog:{node:op.node||'127.0.0.1:6379',serverId:'a'.repeat(40),current:'default',users:['default','reader']}}
+        if(op.action==='redis.aclDetail')return {columns:[],rows:[],queryReadOnly:true,redisAclSnapshot:{node:op.node||'127.0.0.1:6379',serverId:'a'.repeat(40),current:'default',user:op.user,flags:['on'],passwordCount:1,commands:'-@all +get',keys:'~app:*',channels:'',selectors:[],revision:'d'.repeat(64),editable:op.user!=='default'}}
+        if(op.action==='redis.aclChange')return {columns:[],rows:[],affectedRows:1,message:'Redis ACL 操作已提交'}
         if(op.action==='mongo.accountCatalog'){
           const accounts=(op.kind==='user'?[{kind:'user',db:op.database,name:'operator',builtin:false,protected:true,roles:[]},{kind:'user',db:op.database,name:'reader',builtin:false,protected:false,roles:[{db:op.database,role:'reporting'}]}]:[{kind:'role',db:op.database,name:'reporting',builtin:false,protected:false,roles:[]},{kind:'role',db:op.database,name:'read',builtin:true,protected:true,roles:[]}]).filter(a=>!op.search||a.name.includes(op.search))
           return {columns:[],rows:[],queryReadOnly:true,mongoAccountPage:{database:op.database,kind:op.kind,accounts,current:[{kind:'user',db:op.database,name:'operator'}]}}
@@ -5147,4 +5150,31 @@ test('B8 Mongo account manager scopes identities, masks create-user preview and 
  await form.getByLabel('find',{exact:true}).check()
  await form.getByRole('button',{name:'审阅账户操作',exact:true}).click()
  await expect(form.locator('.grant-review')).toContainText('grantPrivilegesToRole')
+})
+
+test('B8 Redis ACL manager protects default, masks password and submits scoped command rules',async({page})=>{
+ await connect(page,'Redis Local')
+ await page.getByRole('button',{name:'用户与权限',exact:true}).click()
+ const panel=page.getByRole('dialog',{name:'用户与权限',exact:true})
+ const create=panel.getByRole('button',{name:'创建用户',exact:true})
+ await expect(create).toBeDisabled()
+ await panel.locator('.acl-users').getByRole('button',{name:/default/}).click()
+ await expect(panel).toContainText('当前身份仅供查看')
+ await panel.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await create.click()
+ const form=panel.locator('.acl-editor'),secret='fixture-only-'+Date.now()
+ await form.getByLabel('账户名称',{exact:true}).fill('new_reader')
+ await form.getByLabel('新密码',{exact:true}).fill(secret)
+ await form.getByLabel('确认新密码',{exact:true}).fill(secret)
+ await form.getByRole('button',{name:'审阅账户操作',exact:true}).click()
+ await expect(form.locator('pre')).toContainText('[REDACTED]')
+ await expect(form.locator('pre')).not.toContainText(secret)
+ await form.getByRole('button',{name:'确认执行',exact:true}).click()
+ await expect(panel).toContainText('请刷新账户列表后继续')
+ await panel.getByRole('button',{name:'刷新',exact:true}).click()
+ await panel.locator('.acl-users').getByRole('button',{name:'reader',exact:true}).click()
+ await panel.getByRole('button',{name:'允许指定命令',exact:true}).click()
+ await form.getByLabel('get',{exact:true}).check()
+ await form.getByRole('button',{name:'审阅账户操作',exact:true}).click()
+ await expect(form.locator('pre')).toContainText('+get')
 })

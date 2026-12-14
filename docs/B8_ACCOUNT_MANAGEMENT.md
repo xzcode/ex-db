@@ -53,3 +53,9 @@ The existing MariaDB 10.11/11.4 disposable fixture now runs the three B8 real-en
 B8.3 previous candidate ef44210 failed TypeScript before integration (combined grant/revoke mode); split discriminated variants in 794fecac. Fresh cumulative CI remains required.
 
 Next increment: Redis ACL administration.
+
+## Fifth increment: Redis ACL management
+
+- Redis 7+ node-local catalog, exact user lookup, root rules and read-only selectors; native ACL WHOAMI/USERS/GETUSER. Mask password hashes; display count only. Explicit user creation, password replacement, enable/disable/delete, allow/deny selected ordinary commands, add concrete key/channel glob rules and explicit clear of root patterns. No arbitrary ACL rules, administrative command grants, passwordless creation, selector rewrites, or automatic ACL SAVE. A disabled account can retain existing connections; deletion disconnects them. Existing selectors may still grant access independently.
+- Select only existing connected master-pool members or the current standalone/Sentinel endpoint. Pin node ID, server run_id, current username and hash-based revision before DCL. Protect default/current user, enforce native confirmation and no automatic retry. This is a best-effort snapshot, not a Redis CAS; ACL SETUSER changes are node-local, not a cross-node transaction. Server-side persistence remains the operator's responsibility.
+- Add focused unit/driver, real Redis 7 and UI tests. Final-head acceptance pending. References: https://redis.io/docs/latest/commands/acl-getuser/ ; https://redis.io/docs/latest/commands/acl-setuser/ .

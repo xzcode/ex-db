@@ -1,4 +1,5 @@
 import {parseRedisClusterTopology,parseRedisReplicationTopology,type RedisTopologyConnection,type RedisTopologyMode} from '../../shared/redis-topology-inspection'
+import {executeRedisAcl} from './redis-acl-admin'
 import {redisConsoleReply} from '../../shared/redis-console'
 import {MUTATIONS,validateRedisCommand,redisCommandWrites} from '../../shared/redis-command-policy'
 export {validateRedisCommand,redisCommandWrites} from '../../shared/redis-command-policy'
@@ -85,6 +86,19 @@ export class RedisOperations {
   }
   private async run(op: RedisOperation, ctx: Context): Promise<OperationResult> {
     switch (op.action) {
+      case 'redis.aclCatalog':case 'redis.aclDetail':case 'redis.aclChange':{
+        const wanted=op.action==='redis.aclChange'?op.scope.node:op.node
+        const selected=wanted===undefined?(this.nodes().find(n=>n.status==='ready')||this.nodes()[0]):this.node(wanted)
+        if(!selected)throw Error('REDIS_ACL: 当前没有可用的 ACL 节点')
+        if(selected.status==='wait')void selected.connect().catch(()=>{})
+        const deadline=Date.now()+5000
+        while(String(selected.status)!=='ready'&&['connecting','connect','reconnecting','wait'].includes(selected.status)&&Date.now()<deadline){
+          if(ctx.signal?.aborted)throw Error('CANCELLED: 操作已取消')
+          await new Promise(resolve=>setTimeout(resolve,50))
+        }
+        if(String(selected.status)!=='ready')throw Error('REDIS_ACL: 当前没有可用的 ACL 节点')
+        return executeRedisAcl(op,ctx,{node:selected.options.host+':'+selected.options.port,call:(...parts)=>selected.callBuffer(parts[0]!,...parts.slice(1))})
+      }
       case 'redis.topology': {
         const masters=this.nodes()
         const selected=op.node===undefined?(masters.find(node=>node.status==='ready')||masters[0]):this.node(op.node)
