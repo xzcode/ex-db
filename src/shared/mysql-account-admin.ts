@@ -8,8 +8,13 @@ export const mysqlTablePrivileges=['SELECT','INSERT','UPDATE','DELETE','CREATE',
 export const mysqlDatabasePrivileges=[...mysqlTablePrivileges,'EXECUTE','CREATE ROUTINE','ALTER ROUTINE','EVENT','CREATE TEMPORARY TABLES','LOCK TABLES'] as const
 export type MysqlScopedPrivilege=typeof mysqlDatabasePrivileges[number]
 export type MysqlGrantChange={account:MysqlPrincipal;revision:string;mode:'grant'|'revoke';database:string;table?:string;privileges:MysqlScopedPrivilege[]}
-export type MysqlAccountOperation={action:'mysql.accounts';search?:string;offset?:number}|{action:'mysql.accountGrants';account?:MysqlPrincipal}|({action:'mysql.changeGrant';change:MysqlGrantChange;confirmed?:boolean})
-export const mysqlAccountActions=['mysql.accounts','mysql.accountGrants','mysql.changeGrant'] as const
+export type MysqlLifecycleChange =
+ | {mode:'create';account:MysqlPrincipal;password:string;locked:boolean}
+ | {mode:'password';account:MysqlPrincipal;revision:string;password:string}
+ | {mode:'lock'|'unlock';account:MysqlPrincipal;revision:string}
+ | {mode:'drop';account:MysqlPrincipal;revision:string;typedIdentity:string}
+export type MysqlAccountOperation={action:'mysql.accounts';search?:string;offset?:number}|{action:'mysql.accountGrants';account?:MysqlPrincipal}|({action:'mysql.changeGrant';change:MysqlGrantChange;confirmed?:boolean})|({action:'mysql.accountLifecycle';change:MysqlLifecycleChange;confirmed?:boolean})
+export const mysqlAccountActions=['mysql.accounts','mysql.accountGrants','mysql.changeGrant','mysql.accountLifecycle'] as const
 const invalid=()=>Error('MYSQL_ACCOUNT: 账户或授权参数无效')
 const text=(value:unknown,max:number,empty=false):string=>{
  if(typeof value!=='string'||(!empty&&!value)||new TextEncoder().encode(value).length>max||/[\u0000-\u001f\u007f]/.test(value))throw invalid()
@@ -67,4 +72,38 @@ export function normalizeMysqlGrantChange(engine:MysqlAccountEngine,input:unknow
 export function mysqlGrantSql(engine:MysqlAccountEngine,input:unknown){
  const c=normalizeMysqlGrantChange(engine,input)
  return (c.mode==='grant'?'GRANT ':'REVOKE ')+c.privileges.join(', ')+' ON '+quote(c.database)+'.'+(c.table===undefined?'*':quote(c.table))+(c.mode==='grant'?' TO ':' FROM ')+mysqlPrincipalSql(engine,c.account)
+}
+
+/** Typed lifecycle operations; never accept arbitrary SQL or authentication plugins. */
+export function normalizeMysqlLifecycle(engine:MysqlAccountEngine,input:unknown):MysqlLifecycleChange{
+ if(!input||typeof input!=='object'||Array.isArray(input))throw invalid()
+ const c=input as MysqlLifecycleChange
+ const account=normalizeMysqlPrincipal(c.account,engine)
+ if(account.kind!=='account'||!account.host||mysqlAccountProtected(account,''))throw Error('MYSQL_ACCOUNT: 当前登录账户及系统账户不允许在此修改')
+ if(c.mode==='create'){
+  const password=text(c.password,512)
+  if(typeof c.locked!=='boolean')throw invalid()
+  return {mode:c.mode,account,password,locked:c.locked}
+ }
+ if(!['password','lock','unlock','drop'].includes(c.mode)||!/^[a-f0-9]{64}$/.test(c.revision))throw invalid()
+ if(c.mode==='password')return {mode:c.mode,account,revision:c.revision,password:text(c.password,512)}
+ if(c.mode==='drop'){
+  if(c.typedIdentity!==mysqlPrincipalSql(engine,account))throw Error('MYSQL_ACCOUNT: 请准确输入账户标识以确认删除')
+  return {mode:c.mode,account,revision:c.revision,typedIdentity:c.typedIdentity}
+ }
+ return {mode:c.mode,account,revision:c.revision}
+}
+function lifecycleStatement(engine:MysqlAccountEngine,c:MysqlLifecycleChange,secretLiteral:string){
+ const identity=mysqlPrincipalSql(engine,c.account)
+ switch(c.mode){
+  case 'create':return 'CREATE USER '+identity+' IDENTIFIED BY '+secretLiteral+(c.locked?' ACCOUNT LOCK':'')
+  case 'password':return 'ALTER USER '+identity+' IDENTIFIED BY '+secretLiteral
+  case 'lock':return 'ALTER USER '+identity+' ACCOUNT LOCK'
+  case 'unlock':return 'ALTER USER '+identity+' ACCOUNT UNLOCK'
+  case 'drop':return 'DROP USER '+identity
+ }
+}
+/** Safe for renderer/native confirmation previews and copy. Never contains the password. */
+export function mysqlLifecyclePreview(engine:MysqlAccountEngine,input:unknown){
+ return lifecycleStatement(engine,normalizeMysqlLifecycle(engine,input),"'[REDACTED]'")
 }

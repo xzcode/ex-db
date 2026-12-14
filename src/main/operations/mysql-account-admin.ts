@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto'
-import {mysqlAccountSearch,mysqlAccountProtected,mysqlPrincipalSql,normalizeMysqlPrincipal,normalizeMysqlGrantChange,mysqlGrantSql,sanitizeMysqlGrants,type MysqlAccountEngine,type MysqlAccountOperation,type MysqlAccountRow,type MysqlGrantSnapshot,type MysqlPrincipal} from '../../shared/mysql-account-admin'
+import {mysqlAccountSearch,mysqlAccountProtected,mysqlPrincipalSql,normalizeMysqlPrincipal,normalizeMysqlGrantChange,mysqlGrantSql,sanitizeMysqlGrants,normalizeMysqlLifecycle,mysqlLifecyclePreview,type MysqlAccountEngine,type MysqlAccountOperation,type MysqlAccountRow,type MysqlGrantSnapshot,type MysqlPrincipal} from '../../shared/mysql-account-admin'
 import type {OperationResult,SqlValue} from '../../shared/types'
 import {requireWrite,checkAborted,emptyResult,type OperationContext} from './common'
 type NativeRows={values:unknown[][];truncated:boolean}
@@ -14,7 +14,7 @@ const selectColumns=(engine:MysqlAccountEngine)=>engine==='mysql'?'User,Host,plu
 const permissionDenied=(e:unknown)=>['ER_TABLEACCESS_DENIED_ERROR','ER_DBACCESS_DENIED_ERROR','ER_COLUMNACCESS_DENIED_ERROR','ER_ACCESS_DENIED_ERROR','ER_SPECIFIC_ACCESS_DENIED_ERROR'].includes(String((e as {code?:unknown})?.code))
 export async function executeMysqlAccount(engine:MysqlAccountEngine,operation:MysqlAccountOperation,context:OperationContext,driver:MysqlAccountDriver):Promise<OperationResult>{
  const query=driver.query
- if(operation.action==='mysql.changeGrant'){
+ if(operation.action==='mysql.changeGrant'||operation.action==='mysql.accountLifecycle'){
   requireWrite(context)
   if(driver.transactionActive)throw Error('TRANSACTION_ACTIVE: 当前已有未完成事务')
  }
@@ -48,6 +48,42 @@ export async function executeMysqlAccount(engine:MysqlAccountEngine,operation:My
   }
  }
  if(operation.action==='mysql.accountGrants')return {...emptyResult(''),queryReadOnly:true,mysqlGrantSnapshot:await grants(operation.account)}
+ if(operation.action==='mysql.accountLifecycle'){
+  const c=normalizeMysqlLifecycle(engine,operation.change)
+  if(mysqlAccountProtected(c.account,current))throw Error('MYSQL_ACCOUNT: 当前登录账户及系统账户不允许在此修改')
+  if(c.mode==='create'){
+   const existing=await query('SELECT User,Host FROM mysql.user WHERE BINARY User=BINARY ? AND BINARY Host=BINARY ? LIMIT 2',[c.account.user,c.account.host],2,true)
+   if(existing.truncated||existing.values.length)throw Error('EDIT_CONFLICT: 账户已存在，请刷新')
+  }else{
+   const before=await grants(c.account)
+   if(!before.editable)throw Error('MYSQL_ACCOUNT: 当前登录账户及系统账户不允许在此修改')
+   if(before.revision!==c.revision)throw Error('EDIT_CONFLICT: 账户授权已变化，请刷新后重试')
+   // This editor supports password-based authentication, not external auth plugins.
+   if(c.mode==='password'&&!['mysql_native_password','caching_sha2_password','sha256_password'].includes(before.account?.plugin||''))throw Error('MYSQL_ACCOUNT: 当前认证插件不支持可视化密码修改')
+  }
+  let sql=mysqlLifecyclePreview(engine,c)
+  if(c.mode==='create'||c.mode==='password'){
+   // Native DCL uses an actual SQL literal; escape it for this physical session.
+   const mode=await query('SELECT @@SESSION.sql_mode',[],1,false)
+   if(mode.truncated||typeof mode.values[0]?.[0]!=='string')throw fail()
+   const noBackslash=mode.values[0][0].split(',').includes('NO_BACKSLASH_ESCAPES')
+   const literal="'"+(noBackslash?c.password:c.password.replaceAll('\\','\\\\')).replaceAll("'","''")+"'"
+   const target=mysqlPrincipalSql(engine,c.account)
+   sql=(c.mode==='create'?'CREATE USER ':'ALTER USER ')+target+' IDENTIFIED BY '+literal+(c.mode==='create'&&c.locked?' ACCOUNT LOCK':'')
+  }
+  checkAborted(context.signal)
+  try{await query(sql,[],1,false)}
+  catch(e){
+   checkAborted(context.signal)
+   if(c.mode==='create'||c.mode==='password'){
+    // A native error may echo the query or literal. Never return the original message.
+    const code=String((e as {code?:unknown})?.code??'UNKNOWN').replace(/[^a-zA-Z0-9_-]/g,'').slice(0,80)
+    throw Error('MYSQL_ACCOUNT: 账户或密码操作失败（'+code+'）。请检查服务器版本、权限及密码策略')
+   }
+   throw e
+  }
+  return emptyResult('账户操作已提交',1)
+ }
  const change=normalizeMysqlGrantChange(engine,operation.change)
  const before=await grants(change.account)
  if(!before.editable)throw Error('MYSQL_ACCOUNT: 当前登录账户及系统账户不允许在此修改')

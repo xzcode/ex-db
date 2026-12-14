@@ -156,7 +156,7 @@ async function installBridge(page: Page) {
         return []
       },
       async execute(id: string, op: any) {
-        calls.push({ sessionId: id, ...op })
+        calls.push({ sessionId: id, ...op, ...(op.action==='mysql.accountLifecycle'&&op.change?.password?{change:{...op.change,password:'[REDACTED]'}}:{}) })
         if(op.action==='mysql.objectBatch'||op.action==='mongo.objectBatch'){const created=op.items.filter((item:any)=>item.target).map((item:any)=>item.target);createdObjects[id+':'+op.database]=[...(createdObjects[id+':'+op.database]||[]),...created];return {columns:[],rows:[],affectedRows:op.items.length,objectBatch:{total:op.items.length,completed:op.items.map((item:any)=>item.entity),created},message:'操作已完成'}}
         if(op.action==='mysql.renameTable'){renamedObjects[id+':'+op.database+':'+op.entity]=op.newName;return {columns:[],rows:[],message:'操作已完成'}}
         if(op.action==='mysql.tableDesign'||op.action==='clickhouse.tableDesign'){
@@ -189,6 +189,10 @@ async function installBridge(page: Page) {
         if(op.action==='mysql.accountGrants'){
           const account=op.account?{...op.account,plugin:'caching_sha2_password',locked:op.account.host==='%',protected:op.account.user==='root'}:undefined
           return {columns:[],rows:[],queryReadOnly:true,mysqlGrantSnapshot:{account,current:'root@localhost',grants:['GRANT USAGE ON *.* TO fixture'],redacted:1,revision:'a'.repeat(64),editable:!!account&&!account.protected}}
+        }
+        if(op.action==='mysql.accountLifecycle'){
+          if((window as any).__dbexLifeDeclined){(window as any).__dbexLifeDeclined=false;throw Error('CONFIRMATION_CANCELLED: DBEX_USER_DECLINED')}
+          return {columns:[],rows:[],affectedRows:1,message:'账户操作已提交'}
         }
         if(op.action==='mysql.changeGrant'){
           if((window as any).__dbexGrantDeclined){(window as any).__dbexGrantDeclined=false;throw Error('CONFIRMATION_CANCELLED: DBEX_USER_DECLINED')}
@@ -5007,4 +5011,49 @@ test('B7 row number opens BSON viewer without checkbox double-click bubbling or 
  expect(Math.abs(before!.y-after!.y)).toBeLessThanOrEqual(1)
  await number.dblclick()
  await expect(viewer).toBeVisible()
+})
+
+test('B8 lifecycle reviews masked account changes, checks passwords and typed deletion, and requires refresh',async({page})=>{
+ await connect(page,'MySQL Local')
+ await page.getByRole('button',{name:'用户与权限',exact:true}).click()
+ const panel=page.getByRole('dialog',{name:'用户与权限',exact:true})
+ const create=panel.getByRole('button',{name:'创建用户',exact:true})
+ await expect(create).toBeDisabled()
+ await panel.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await create.click()
+ const form=panel.locator('.account-lifecycle')
+ await form.getByLabel('账户名称',{exact:true}).fill('fixture_user')
+ const fixturePassword='fixture-only-'+Date.now()
+ await form.getByLabel('新密码',{exact:true}).fill(fixturePassword)
+ await form.getByLabel('确认新密码',{exact:true}).fill('different')
+ await expect(form.getByRole('button',{name:'审阅账户操作'})).toBeDisabled()
+ await form.getByLabel('确认新密码',{exact:true}).fill(fixturePassword)
+ await form.getByLabel('创建后锁定账户').check()
+ await form.getByRole('button',{name:'审阅账户操作'}).click()
+ await expect(form.locator('.grant-review')).toContainText('CREATE USER')
+ await expect(form.locator('.grant-review')).toContainText('[REDACTED]')
+ await expect(form.locator('.grant-review')).not.toContainText(fixturePassword)
+ await page.evaluate(()=>{(window as any).__dbexLifeDeclined=true})
+ await form.getByRole('button',{name:'确认执行',exact:true}).click()
+ await expect(form.getByRole('button',{name:'确认执行',exact:true})).toBeEnabled()
+ await form.getByRole('button',{name:'确认执行',exact:true}).click()
+ await expect(panel).toContainText('账户操作已提交')
+ await expect(create).toBeDisabled()
+ await panel.getByRole('button',{name:'刷新',exact:true}).click()
+ const rows=panel.locator('.account-list-table tbody tr')
+ await rows.filter({hasText:'root'}).click()
+ await expect(panel.getByRole('button',{name:'删除用户',exact:true})).toHaveCount(0)
+ await rows.filter({hasText:'app_reader'}).filter({hasText:'localhost'}).click()
+ await panel.getByRole('button',{name:'删除用户',exact:true}).click()
+ await form.getByLabel('输入完整账户标识以确认删除',{exact:true}).fill('wrong')
+ await expect(form.getByRole('button',{name:'审阅账户操作'})).toBeDisabled()
+ await form.getByLabel('输入完整账户标识以确认删除',{exact:true}).fill(String.fromCharCode(96)+'app_reader'+String.fromCharCode(96)+'@'+String.fromCharCode(96)+'localhost'+String.fromCharCode(96))
+ await form.getByRole('button',{name:'审阅账户操作'}).click()
+ await expect(form.locator('.grant-review')).toContainText('DROP USER')
+ await form.getByRole('button',{name:'确认执行',exact:true}).click()
+ await expect(panel).toContainText('请刷新账户列表后继续')
+ const calls=await page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='mysql.accountLifecycle'))
+ expect(calls.map((c:any)=>c.change.mode)).toEqual(['create','create','drop'])
+ expect(calls[0].change.password).toBe('[REDACTED]')
+ expect(calls.at(-1).change.account).toMatchObject({user:'app_reader',host:'localhost'})
 })

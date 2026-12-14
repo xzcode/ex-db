@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto'
 import mysql from 'mysql2/promise'
 import {MysqlOperations} from '../src/main/operations/mysql'
 import {executeMysqlAccount,type MysqlAccountDriver} from '../src/main/operations/mysql-account-admin'
-import {mysqlPrincipalSql,mysqlGrantSql,mysqlAccountProtected,sanitizeMysqlGrants,normalizeMysqlGrantChange,type MysqlGrantChange,type MysqlPrincipal} from '../src/shared/mysql-account-admin'
+import {mysqlPrincipalSql,mysqlGrantSql,mysqlAccountProtected,sanitizeMysqlGrants,normalizeMysqlGrantChange,normalizeMysqlLifecycle,mysqlLifecyclePreview,type MysqlLifecycleChange,type MysqlGrantChange,type MysqlPrincipal} from '../src/shared/mysql-account-admin'
 import {adapterAllowsAction,adapterOperationWrites} from '../src/main/connections/adapters'
 const read={writable:false,confirmed:false},write={writable:true,confirmed:true}
 const principal:MysqlPrincipal={user:'app_reader',host:'localhost',kind:'account'}
@@ -128,5 +128,97 @@ for(const engine of ['mysql','mariadb'] as const){
    const current=(await ops.execute({action:'mysql.accountGrants'},read)).mysqlGrantSnapshot!
    assert.equal(current.editable,false)
   }finally{await client.query('DROP USER IF EXISTS '+quoted).catch(()=>{});await client.query('DROP DATABASE IF EXISTS '+q+db+q).catch(()=>{});await client.end().catch(()=>{})}
+ })
+}
+
+test('B8 lifecycle masks credentials, validates exact identities and requires a typed drop',()=>{
+ const secret=randomUUID()+String.fromCharCode(39,92)+'fixture'
+ const create:MysqlLifecycleChange={mode:'create',account:principal,password:secret,locked:true}
+ const preview=mysqlLifecyclePreview('mysql',create)
+ assert.match(preview,/^CREATE USER .* IDENTIFIED BY .* ACCOUNT LOCK$/)
+ assert(!preview.includes(secret))
+ assert.throws(()=>normalizeMysqlLifecycle('mysql',{...create,account:{...principal,user:'root'}}))
+ assert.throws(()=>normalizeMysqlLifecycle('mysql',{...create,account:{...principal,host:''}}))
+ assert.throws(()=>normalizeMysqlLifecycle('mysql',{...create,password:''}))
+ assert.throws(()=>normalizeMysqlLifecycle('mariadb',{...create,account:{user:'r',host:'',kind:'role'}}))
+ assert.throws(()=>normalizeMysqlLifecycle('mysql',{mode:'drop',account:principal,revision:'a'.repeat(64),typedIdentity:principal.user}))
+ assert.equal(mysqlLifecyclePreview('mysql',{mode:'drop',account:principal,revision:'a'.repeat(64),typedIdentity:mysqlPrincipalSql('mysql',principal)}),'DROP USER '+mysqlPrincipalSql('mysql',principal))
+ assert.equal(adapterOperationWrites('mysql',{action:'mysql.accountLifecycle',change:create},true),true)
+ assert.equal(adapterAllowsAction('sqlite','mysql.accountLifecycle'),false)
+})
+test('B8 lifecycle protects accounts, checks revisions and duplicates, and redacts native errors',async()=>{
+ let exists=false,broken=false,mode='',locked='N'
+ const queries:string[]=[]
+ const secret=randomUUID()+String.fromCharCode(39,92)
+ const driver:MysqlAccountDriver={transactionActive:false,query:async(sql)=>{
+  queries.push(sql.startsWith('CREATE USER ')||sql.includes(' IDENTIFIED BY ')?'PASSWORD_DCL':sql)
+  if(sql==='SELECT CURRENT_USER()')return data([['operator@localhost']])
+  if(sql.startsWith('SELECT User,Host FROM mysql.user'))return data(exists?[[principal.user,principal.host]]:[])
+  if(sql.startsWith('SELECT User,Host,plugin'))return data(exists?[[principal.user,principal.host,'caching_sha2_password',locked,'N']]:[])
+  if(sql.startsWith('SHOW GRANTS'))return data([['GRANT USAGE ON *.* TO fixture']])
+  if(sql==='SELECT @@SESSION.sql_mode')return data([[mode]])
+  if(sql.startsWith('CREATE USER ')){if(broken)throw Object.assign(Error('LEAK: '+secret),{code:'ER_CANNOT_USER'});exists=true;return data([])}
+  if(sql.startsWith('ALTER USER ')){if(sql.endsWith(' ACCOUNT LOCK'))locked='Y';if(sql.endsWith(' ACCOUNT UNLOCK'))locked='N';return data([])}
+  if(sql.startsWith('DROP USER ')){exists=false;return data([])}
+  throw Error('unexpected query')
+ }}
+ const run=(change:MysqlLifecycleChange,context=write)=>executeMysqlAccount('mysql',{action:'mysql.accountLifecycle',change},context,driver)
+ const create:MysqlLifecycleChange={mode:'create',account:principal,password:secret,locked:false}
+ await assert.rejects(run(create,read),/READ_ONLY/)
+ await assert.rejects(run(create,{writable:true,confirmed:false}),/CONFIRMATION_REQUIRED/)
+ await assert.rejects(run({...create,account:{...principal,user:'operator'}}),/MYSQL_ACCOUNT/)
+ driver.transactionActive=true
+ await assert.rejects(run(create),/TRANSACTION_ACTIVE/)
+ driver.transactionActive=false
+ broken=true
+ await assert.rejects(run(create),e=>e instanceof Error&&!e.message.includes(secret)&&e.message.includes('ER_CANNOT_USER'))
+ broken=false
+ await run(create)
+ await assert.rejects(run(create),/EDIT_CONFLICT/)
+ const load=async()=>(await executeMysqlAccount('mysql',{action:'mysql.accountGrants',account:principal},read,driver)).mysqlGrantSnapshot!
+ const snap=await load()
+ await run({mode:'lock',account:principal,revision:snap.revision})
+ await assert.rejects(run({mode:'unlock',account:principal,revision:snap.revision}),/EDIT_CONFLICT/)
+ await run({mode:'unlock',account:principal,revision:(await load()).revision})
+ mode='NO_BACKSLASH_ESCAPES'
+ await run({mode:'password',account:principal,revision:(await load()).revision,password:secret})
+ await run({mode:'drop',account:principal,revision:(await load()).revision,typedIdentity:mysqlPrincipalSql('mysql',principal)})
+ assert.equal(exists,false)
+ assert(!JSON.stringify(queries).includes(secret))
+ assert(!queries.some(sql=>/^(UPDATE|INSERT|DELETE) /i.test(sql)))
+})
+for(const engine of ['mysql','mariadb'] as const){
+ const enabled=engine==='mysql'?process.env.DB_EX_INTEGRATION==='1':process.env.DB_EX_ACCOUNT_MARIADB==='1'
+ test('B8 real '+engine+' account lifecycle uses exact passwords, lock state and typed drop',{skip:!enabled,timeout:90000},async()=>{
+  const uri=engine==='mysql'?(process.env.MYSQL_URL||'mysql://root:dbex-test@127.0.0.1:3306'):(process.env.MARIADB_URL||'mysql://root:dbex-test@127.0.0.1:3306')
+  const endpoint=new URL(uri)
+  assert(['127.0.0.1','localhost','[::1]'].includes(endpoint.hostname))
+  const client=await mysql.createConnection({uri,dateStrings:true,supportBigNumbers:true,bigNumberStrings:true,multipleStatements:false})
+  const user='dbex_life_'+randomUUID().replace(/-/g,'').slice(0,12),account:MysqlPrincipal={user,host:'%',kind:'account'}
+  const ops=new MysqlOperations(client,engine),quoted=mysqlPrincipalSql(engine,account)
+  const password1=randomUUID()+String.fromCharCode(39,92)+'Aa1!',password2=randomUUID()+String.fromCharCode(92,39)+'Aa2!'
+  const auth=async(password:string)=>{const conn=await mysql.createConnection({host:endpoint.hostname,port:Number(endpoint.port)||3306,user,password,connectTimeout:5000});try{await conn.query('SELECT 1')}finally{await conn.end()}}
+  const load=async()=>(await ops.execute({action:'mysql.accountGrants',account},read)).mysqlGrantSnapshot!
+  const change=async(c:MysqlLifecycleChange)=>ops.execute({action:'mysql.accountLifecycle',change:c},write)
+  try{
+   await change({mode:'create',account,password:password1,locked:true})
+   await assert.rejects(auth(password1))
+   const snap=await load()
+   if(engine==='mysql')assert.equal(snap.account?.locked,true)
+   await change({mode:'unlock',account,revision:snap.revision})
+   await auth(password1)
+   await client.query("SET SESSION sql_mode='NO_BACKSLASH_ESCAPES'")
+   await change({mode:'password',account,revision:(await load()).revision,password:password2})
+   await assert.rejects(auth(password1))
+   await auth(password2)
+   await change({mode:'lock',account,revision:(await load()).revision})
+   await assert.rejects(auth(password2))
+   await change({mode:'unlock',account,revision:(await load()).revision})
+   await auth(password2)
+   await change({mode:'drop',account,revision:(await load()).revision,typedIdentity:quoted})
+   await assert.rejects(auth(password2))
+   const list=(await ops.execute({action:'mysql.accounts',search:user},read)).mysqlAccountPage!
+   assert(!list.accounts.some(a=>a.user===user))
+  }finally{await client.query('DROP USER IF EXISTS '+quoted).catch(()=>{});await client.end().catch(()=>{})}
  })
 }
