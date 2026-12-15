@@ -113,6 +113,7 @@ async function installBridge(page: Page) {
       async removeMigrationHistory(id:string){const i=migrationJobs.findIndex(j=>j.id===id);if(i>=0&&migrationJobs[i].state!=='running')migrationJobs.splice(i,1);calls.push({action:'removeMigrationHistory',id})},
       async cancelMigration(id:string){calls.push({action:'cancelMigration',id});Object.assign(migrationJobs.find(j=>j.id===id),{state:'cancelled',phase:'finished',rowsPending:0})},
       async restoreWorkspaceWindows(restore:boolean){calls.push({action:'restoreWorkspaceWindows',restore})},
+      async backupToolStatus(id:string){return []},
       async listBackupHistory(id:string){return (window as any).__dbexBackupRows||[]},
       async verifyBackup(id:string,recordId:string){calls.push({action:'verifyBackup',id,recordId});const r=(window as any).__dbexBackupRows.find((r:any)=>r.id===recordId);r.integrity='match';r.verifiedAt=Date.now();return r},
       async forgetBackup(id:string,recordId:string){calls.push({action:'forgetBackup',id,recordId});(window as any).__dbexBackupRows=(window as any).__dbexBackupRows.filter((r:any)=>r.id!==recordId)},

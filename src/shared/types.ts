@@ -375,6 +375,7 @@ export interface DbExAPI {
   toolVersion(name:import('./preferences').ToolName,path:string):Promise<string>
   backupSqlite(id:string):Promise<boolean>
   listBackupHistory(id:string):Promise<import('./backup-history').BackupRecord[]>
+  backupToolStatus(id:string):Promise<import('./native-backup').BackupToolStatus[]>
   verifyBackup(id:string,recordId:string):Promise<import('./backup-history').BackupRecord>
   forgetBackup(id:string,recordId:string):Promise<void>
   restoreBackup(id:string,recordId:string,redisReplace?:boolean,mongoTarget?:import('./backup-history').MongoHistoryTarget):Promise<boolean>

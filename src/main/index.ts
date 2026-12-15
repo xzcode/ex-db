@@ -56,7 +56,7 @@ import { decrypt,encrypt,readJson,writeJson,SerialWrites } from './storage/secur
 import { normalizeQueryScope,queryModeFor,portableQuery,readPortableQuery,type QueryMode,type SavedQuery,type QuerySave } from '../shared/saved-query'
 import { initNativePreferences, getNativePreferences, saveNativePreferences, checkTool, diagnosticDirectory, diagnostic, saveRecovery, loadRecovery, clearRecovery, deleteRecovery } from './storage/preferences'
 import { NativeCliProcess,cliStatement,cliToolFor,prepareNativeCli } from './operations/native-cli'
-import {normalizeNativeBackup,normalizeMongoRestore,mongoRestoreNamespaces,type MongoRestorePlan,type NativeBackupOptions} from '../shared/native-backup'
+import {normalizeNativeBackup,normalizeMongoRestore,mongoRestoreNamespaces,type MongoRestorePlan,type BackupToolStatus,type NativeBackupOptions} from '../shared/native-backup'
 import {restoreSqliteSnapshot,assertSqliteSnapshot,matchingReview} from './operations/backup-recovery'
 import {SqliteClient} from './operations/sqlite-client'
 import {transferRedisArchive,inspectRedisArchive} from './file-transfer/redis-records'
@@ -66,7 +66,7 @@ import {normalizeRedisBackupRequest} from '../shared/backup-history'
 import {BackupHistory,recordedBackup} from './storage/backup-history'
 import {backupFormats,restorableBackup,sameBackupServer,type BackupRecord,type BackupDraft,type MongoHistoryTarget} from '../shared/backup-history'
 import {nativeBackupTask} from '../shared/native-backup'
-import { nativeTasks,runNativeTool,toolVersion,reviewNativeInput } from './operations/native-tools'
+import { nativeTasks,nativeToolCommand,runNativeTool,toolVersion,reviewNativeInput } from './operations/native-tools'
 import { nativeToolTasks,toolNames, type ToolName,type NativeToolTask } from '../shared/preferences'
 import { parseSshConfig } from './connections/ssh-config'
 import { adapterOperationWrites } from './connections/adapters'
@@ -637,6 +637,24 @@ function registerIpc(): void {
     })
   }))
   ipcMain.handle('sessions:native-tool',sessionHandler((win,id:string,task:NativeToolTask,database:string,entity?:string,options?:NativeBackupOptions,restore?:MongoRestorePlan)=>executeNativeBackup(win,id,task,database,entity,options,undefined,restore)))
+  ipcMain.handle('backup:tools',sessionHandler(async(_win,id)=>{
+    const config=sessions.maskingSourceConfig(id),out:BackupToolStatus[]=[]
+    for(const task of nativeToolTasks){
+      const spec=nativeTasks[task]
+      if(spec.kind!==config.kind)continue
+      const path=getNativePreferences().tools[spec.tool]
+      if(!path||!await checkTool(spec.tool,path)){out.push({task,tool:spec.tool,available:false,reason:'missing'});continue}
+      try{
+        const routed=config.ssh.enabled||config.proxy?.enabled
+        const route=routed?{host:'127.0.0.1',port:1,...(config.kind==='mongodb'&&config.tls.enabled?{tlsVerified:true as const}:{})}:undefined
+        // Compile a dummy plan only; never spawn a program or return its
+        // arguments or private credentials from this capability check.
+        nativeToolCommand(task,config,'dbex_check',task==='mongo-export'||task==='mongo-import'?'items':undefined,'unused','unused',route)
+        out.push({task,tool:spec.tool,available:true})
+      }catch{out.push({task,tool:spec.tool,available:false,reason:'route'})}
+    }
+    return out
+  }))
   ipcMain.handle('backup:list',sessionHandler((_win,id)=>backupHistory.list().filter(r=>r.kind===sessions.info(id).kind)))
   ipcMain.handle('backup:verify',sessionHandler((_win,id,recordId:string)=>{const r=backupHistory.get(recordId);if(r.kind!==sessions.info(id).kind)throw Error('INVALID_OPERATION: 不支持的操作');return verifyHistoryFile(r)}))
   ipcMain.handle('backup:forget',sessionHandler(async(win,id,recordId:string)=>{

@@ -59,3 +59,5 @@ export function mongoRestoreNamespaces(database:string,entity:string|undefined,p
  const from=p.sourceDatabase+'.'+(p.sourceEntity??'*'),to=database+'.'+(entity??'*')
  return {from,to,args:['--nsInclude='+from,...(from!==to?['--nsFrom='+from,'--nsTo='+to]:[])]}
 }
+
+export interface BackupToolStatus{task:NativeToolTask;tool:string;available:boolean;reason?:'missing'|'route'}

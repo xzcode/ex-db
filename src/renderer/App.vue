@@ -169,13 +169,14 @@ function openMigration(mode:MigrationMode,session=activeSession.value,database?:
  if(!session||!migrationSupported(session.kind)||!session.connectionId){migrationDialog.value={mode};return}
  migrationDialog.value={mode,sourceId:session.connectionId,database:database||explorers[session.id]?.selected?.database||explorers[session.id]?.catalog?.database,objects}
 }
-const nativeDialog=ref<{sessionId:string;database:string;task?:NativeToolTask;entity?:string}>()
+const nativeDialog=ref<{sessionId:string;database:string;task?:NativeToolTask;entity?:string;returnToBackup?:boolean}>()
 const nativeSession=computed(()=>sessions.value.find(item=>item.id===nativeDialog.value?.sessionId))
 const backupDialog=ref<{sessionId:string;database?:string}>()
 const backupSession=computed(()=>sessions.value.find(s=>s.id===backupDialog.value?.sessionId))
 function openBackupCenter(session=activeSession.value,database?:string){if(!session||busy.value||sessionBusy(explorers[session.id])||backupDialog.value||nativeDialog.value||maintenanceDialog.value||accountDialog.value)return;backupDialog.value={sessionId:session.id,database}}
 function backupBusyChanged(value:boolean){const id=backupDialog.value?.sessionId;if(id&&explorers[id])explorers[id].accountAdminBusy=value}
-function backupNative(database:string){const id=backupDialog.value?.sessionId;if(!id)return;backupDialog.value=undefined;nativeDialog.value={sessionId:id,database}}
+function backupNative(database:string){const id=backupDialog.value?.sessionId;if(!id)return;backupDialog.value=undefined;nativeDialog.value={sessionId:id,database,returnToBackup:true}}
+function closeNativeTool(){const previous=nativeDialog.value;nativeDialog.value=undefined;if(previous?.returnToBackup&&sessions.value.some(s=>s.id===previous.sessionId))backupDialog.value={sessionId:previous.sessionId,database:previous.database}}
 function backupMaintenance(database:string){const id=backupDialog.value?.sessionId;if(!id)return;backupDialog.value=undefined;maintenanceDialog.value={sessionId:id,database}}
 const maintenanceDialog=ref<{sessionId:string;database:string}>()
 const maintenanceSession=computed(()=>sessions.value.find(item=>item.id===maintenanceDialog.value?.sessionId))
@@ -1041,9 +1042,9 @@ onBeforeUnmount(() => { stopResize?.(); window.removeEventListener('pointerdown'
     <DataCompareDialog v-if="compareDialog" :connections="connections" :source-id="compareDialog.sourceId" :database="compareDialog.database" :entity="compareDialog.entity" @close="compareDialog=undefined"/>
     <MigrationDialog v-if="migrationDialog" :connections="connections" :initial-mode="migrationDialog.mode" :source-id="migrationDialog.sourceId" :database="migrationDialog.database" :initial-objects="migrationDialog.objects" @close="migrationDialog=undefined"/>
     <NativeCliDialog v-if="cliDialog&&cliSession" :session="cliSession" :database="cliDialog.database" @close="cliDialog=undefined" @session="updateSession"/>
-    <BackupCenterDialog v-if="backupDialog&&backupSession" :session="backupSession" :databases="explorers[backupDialog.sessionId]?.roots.map(r=>r.database||r.label)||[]" :initial-database="backupDialog.database" @close="backupDialog=undefined" @session="updateSession" @busy-change="backupBusyChanged" @native="backupNative" @maintenance="backupMaintenance"/>
+    <BackupCenterDialog v-if="backupDialog&&backupSession" :session="backupSession" :databases="explorers[backupDialog.sessionId]?.roots.map(r=>r.database||r.label)||[]" :initial-database="backupDialog.database" @close="backupDialog=undefined" @session="updateSession" @busy-change="backupBusyChanged" @native="backupNative" @maintenance="backupMaintenance" @disconnect="removeSession(backupSession.id)"/>
     <DatabaseMaintenanceDialog v-if="maintenanceDialog&&maintenanceSession" :session="maintenanceSession" :database="maintenanceDialog.database" @close="maintenanceDialog=undefined" @session="updateSession" @busy-change="maintenanceBusyChanged" @disconnect="removeSession(maintenanceSession.id)"/>
-    <NativeToolDialog v-if="nativeDialog&&nativeSession" :session="nativeSession" :database="nativeDialog.database" :initial-task="nativeDialog.task" :initial-entity="nativeDialog.entity" @close="nativeDialog=undefined" @session="updateSession" @disconnect="removeSession(nativeSession.id);nativeDialog=undefined" />
+    <NativeToolDialog v-if="nativeDialog&&nativeSession" :session="nativeSession" :database="nativeDialog.database" :initial-task="nativeDialog.task" :initial-entity="nativeDialog.entity" @close="closeNativeTool" @session="updateSession" @disconnect="removeSession(nativeSession.id);nativeDialog=undefined" />
     <ClickHouseAccountAdminDialog v-if="accountDialog&&accountSession?.kind==='clickhouse'" :session="accountSession" :databases="explorers[accountDialog]?.roots.map(r=>r.database||r.label)||[]" @close="accountDialog=undefined" @session="updateSession" @busy-change="accountBusyChanged" @disconnect="removeSession(accountSession.id)"/>
     <RedisAclAdminDialog v-else-if="accountDialog&&accountSession?.kind==='redis'" :session="accountSession" @close="accountDialog=undefined" @session="updateSession" @busy-change="accountBusyChanged" @disconnect="removeSession(accountSession.id)"/>
     <MongoAccountAdminDialog v-else-if="accountDialog&&accountSession?.kind==='mongodb'" :session="accountSession" :databases="explorers[accountDialog]?.roots.map(r=>r.database||r.label)||[]" :initial-database="accountInitialDatabase" @close="accountDialog=undefined" @session="updateSession" @busy-change="accountBusyChanged" @disconnect="removeSession(accountSession.id)"/>

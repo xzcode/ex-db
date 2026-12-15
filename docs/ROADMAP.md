@@ -583,3 +583,7 @@ MySQL/MariaDB 独立账户目录、当前账户及指定账户原生授权查询
 ### B9 — backup and maintenance (first increment)
 
 Selected native SQL objects, structure/data modes, explicit routine/trigger/event/drop options, Gzip backup/restore, MongoDB collection scope and main-owned file digest review are implemented in the development candidate. See [B9 scope and verification](B9_BACKUP_MAINTENANCE.md). Fresh CI required; no release.
+
+### B9 — backup/recovery and maintenance
+
+All six B9 implementation groups are present: logical backups/options, native maintenance, encrypted backup history and checksum review, Redis/SQLite/ClickHouse recovery, native MongoDB preflight and remapping, and unified backup management. See [B9 details and limitations](B9_BACKUP_MAINTENANCE.md). B9.1/2 passed integrated CI and packages; final cumulative candidate awaits validation. Next B10 global UI/shortcuts after acceptance.

@@ -15,8 +15,8 @@ B8 candidate 1d1c2c9 passed the integrated CI (415 tests passed, 6 skipped in th
 2. Engine-native maintenance: implemented below; fresh CI pending.
 3. Persistent backup inventory, completion history, checksum verification and restore-from-history: implemented for native logical files; SQLite restore, Redis and ClickHouse follow below.
 4. Redis archive management, SQLite restore-as-new-file and ClickHouse backup job improvements: implemented below; fresh CI pending.
-5. Recovery workflow: native MongoDB dry-run and remapping implemented below; tool availability refinement follows.
-6. Unified backup/maintenance UI and cumulative verification.
+5. Recovery workflow: native MongoDB dry-run, remapping and tool availability implemented below.
+6. Unified backup/maintenance UI: implemented below. Final cumulative verification remains pending.
 
 B10 remains global UI/shortcuts. Suggested subsequent B11 native workflow gaps, B12 relationship diagrams, B13 automation remain proposals; no scope expansion into new database engines.
 
@@ -38,3 +38,9 @@ Encrypted metadata-only history for native SQL/MongoDB backups/restores and SQLi
 ## B9.5 Recovery preflight and namespace mapping
 
 MongoDB native --dryRun (check-only, without write unlock) and literal source/target namespace mapping for ordinary databases and collections. Actual reviewed restore runs preflight against the same private verified file first; no fallback skipping a failed preflight. No --drop, arbitrary wildcard variables, system databases or oplog replay. Native dry-run completion does not prove matching namespaces exist or that the restore will succeed. SQL remains trusted-file review; Redis complete archive preflight and partial counts, SQLite independent integrity check and native transport restrictions retained. Added compiler, native compressed-remapping and UI tests. Fixed B9.3/B9.4 TypeScript failure by replacing ES2023 findLastIndex with a reverse walk at the existing target. Reference: https://www.mongodb.com/docs/database-tools/mongorestore/ . Fresh CI required.
+
+## B9.6 Unified management and acceptance
+
+- Backup center for all six engines: one toolbar and database context entry, history search/direction/status filters, digest verification, source/target review, record-detail copy, engine-specific create/restore, ClickHouse native job list/status and maintenance entry. Returning from native dump/restore returns to the center. Explicit cancel disconnects the session; no auto-retry. History retains 200 metadata records, not a backup file size limit, and never deletes underlying files.
+- Tool availability checks configured executable paths and known transport compatibility; it does not execute a program, disclose arguments/credentials, or guarantee native version and server privileges. Existing verified TLS/SSH/proxy policy is retained; unsupported URI/discovery and combined TLS routes fail closed.
+- B9.1/2 exact head ac0ca8b passed 421 tests (7 general-command skips), 169 UI cases, native SQL/Mongo Gzip restore and MariaDB maintenance fixtures and three-platform packaging. B9.3 and B9.4 initially failed TypeScript because Array.findLastIndex exceeded the existing target library; corrected in B9.5. Added native Mongo preflight/remap, Redis archive inspection and duplicate checks in the existing real fixture, and ClickHouse disk/job catalog and recovery of a removed original table in its existing fixture. Fresh final-head CI required before acceptance. All six implementation groups are present within documented native-engine boundaries; not merged or released.
