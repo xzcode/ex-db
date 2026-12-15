@@ -4,8 +4,9 @@ import { computed,onMounted,ref } from 'vue'
 import { t,localize,languages } from '../i18n'
 import {shortcutActions,shortcutConflicts,eventShortcut,shortcutLabel,type ShortcutAction} from '../../shared/shortcuts'
 import {isMacShortcut} from '../shortcuts'
+import {useDialogFocus} from '../dialog-focus'
 import { preferences,resolvedTheme,savePreferences } from '../preferences'
-import { defaultPreferences,normalizePreferences,normalizeNativePreferences,isLightTheme,syntaxDefaults,syntaxRoles,editorFonts,gridFonts,toolNames,type NativePreferences,type ToolName,type SyntaxRole } from '../../shared/preferences'
+import { defaultPreferences,normalizePreferences,normalizeNativePreferences,isLightTheme,syntaxDefaults,syntaxRoles,editorFonts,gridFonts,uiFontChoices,toolNames,type NativePreferences,type ToolName,type SyntaxRole } from '../../shared/preferences'
 import { bsonPalette,saveBsonPalette } from '../bson-preferences'
 import { databasePalettes,saveDatabasePalette } from '../database-color-preferences'
 import { bsonTypes,bsonLabel,isBsonType } from '../../shared/bson-types'
@@ -17,6 +18,8 @@ const emit=defineEmits<{close:[];createConnection:[];newWindow:[]}>()
 const tabs=[['general','常规','⚙'],['tabs','选项卡','▣'],['shortcuts','快捷键','⌨'],['completion','代码补全','⌨'],['editor','编辑器','✎'],['records','记录','▦'],['colors','数据类型配色','◉'],['recovery','自动恢复','↶'],['tools','外部工具','ENV'],['advanced','高级','⚒']] as const
 type Tab=typeof tabs[number][0]
 const tab=ref<Tab>('general')
+const preferenceRoot=ref<HTMLElement>()
+useDialogFocus(preferenceRoot,()=>preferenceRoot.value?.querySelector<HTMLElement>('.preferences-tabs button.active'))
 const draft=ref(normalizePreferences(preferences.value))
 const shortcutErrors=computed(()=>shortcutConflicts(draft.value.shortcuts))
 const shortcutNotice=ref('')
@@ -57,7 +60,7 @@ async function version(name:ToolName){await action(async()=>{versions.value[name
 async function check(name:ToolName){await action(async()=>{status.value[name]=await window.dbex.checkTool(name,native.value.tools[name]||'')})}
 function reset(){
  const d=defaultPreferences()
- if(tab.value==='general'){draft.value.theme=d.theme;draft.value.language=d.language}
+ if(tab.value==='general'){draft.value.theme=d.theme;draft.value.language=d.language;draft.value.layout=d.layout}
  else if(tab.value==='tabs'){draft.value.alwaysShowTabs=d.alwaysShowTabs;draft.value.startup=d.startup}
  else if(tab.value==='shortcuts'){draft.value.shortcuts=d.shortcuts;shortcutNotice.value=''}
  else if(tab.value==='completion'){draft.value.completion=d.completion;draft.value.autoCompletion=d.autoCompletion;draft.value.firstSuggestion=d.firstSuggestion}
@@ -79,7 +82,7 @@ onMounted(()=>{void action(async()=>{native.value=normalizeNativePreferences(awa
 </script>
 <template>
   <div class="modal-backdrop preferences-backdrop" @keydown.esc.stop="!busy&&emit('close')">
-    <section class="dialog preferences-dialog" role="dialog" aria-modal="true" :aria-label="t('偏好设置')">
+    <section ref="preferenceRoot" class="dialog preferences-dialog" role="dialog" aria-modal="true" :aria-label="t('偏好设置')">
       <header class="dialog-header"><h2>{{ t('偏好设置') }}</h2><button class="icon-button" :aria-label="t('关闭')" :disabled="busy" @click="emit('close')">×</button></header>
       <nav class="preferences-tabs"><button v-for="[key,label,icon] in tabs" :key="key" type="button" :class="{active:tab===key}" :aria-pressed="tab===key" :aria-label="t(label)" @click="tab=key"><span class="pref-tab-icon" aria-hidden="true">{{ icon }}</span>{{ t(label) }}</button></nav>
       <div class="preferences-body">
@@ -89,6 +92,10 @@ onMounted(()=>{void action(async()=>{native.value=normalizeNativePreferences(awa
           <div class="pref-section-title">{{ t('外观') }}</div>
           <label class="pref-row"><span>{{ t('语言') }}</span><select v-model="draft.language" data-preference="language" :aria-label="t('语言')"><option value="system">{{ t('跟随系统') }}</option><option v-for="language in languages" :key="language.locale" :value="language.locale">{{ language.label }}</option></select></label>
           <label class="pref-row"><span>{{ t('主题') }}</span><select v-model="draft.theme" data-preference="theme" :aria-label="t('主题')"><option value="system">{{ t('跟随系统') }}</option><option value="light">{{ t('浅色主题') }}</option><option value="dark">{{ t('深色主题') }}</option><option value="gray">{{ t('灰色主题') }}</option><option value="black">{{ t('纯黑主题') }}</option><option value="soft-light">{{ t('柔和白色主题') }}</option><option value="classic-light">{{t('经典浅色主题')}}</option></select></label>
+          <label class="pref-row"><span>{{t('界面密度')}}</span><select v-model="draft.layout.density" :aria-label="t('界面密度')"><option value="standard">{{t('标准布局')}}</option><option value="compact">{{t('紧凑布局')}}</option></select></label>
+          <div class="pref-row"><span>{{t('界面字体')}}</span><div class="pref-inline"><select v-model="draft.layout.fontFamily" :aria-label="t('界面字体')"><option v-for="font in uiFontChoices" :key="font" :value="font">{{font==='default'?t('默认字体'):font}}</option></select><label class="pref-inline">{{t('界面字号')}}<select v-model.number="draft.layout.fontSize" :aria-label="t('界面字号')"><option v-for="size in [12,13,14,15]" :key="size" :value="size">{{size}}</option></select></label></div></div>
+          <label class="checkbox-row"><input v-model="draft.layout.showToolbarLabels" type="checkbox"/>{{t('显示工具栏文字')}}</label><label class="checkbox-row"><input v-model="draft.layout.sidebarVisible" type="checkbox"/>{{t('显示连接侧栏')}}</label>
+          <p class="helper">{{t('界面字体和密度不修改代码编辑器或记录表格的独立设置。')}}</p>
           <div class="pref-section-title">{{ t('连接列表') }}</div>
           <div class="pref-row"><span></span><div><button class="btn secondary" type="button" data-action="create-connection" :disabled="busy||connectionBusy" @click="emit('createConnection')">{{ t('＋ 新建连接') }}</button></div></div>
           <div class="pref-section-title">{{ t('本地数据') }}</div>

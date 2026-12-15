@@ -21,6 +21,7 @@ export const shortcutActions=[
  ['dataTransfer','数据传输','','workspace'],
  ['dataCompare','数据比较','','workspace'],
  ['catalog','显示对象列表','','workspace'],
+ ['toggleSidebar','切换连接侧栏','Primary+Shift+KeyD','workspace'],
  ['execute','执行查询','Primary+Enter','editor'],
  ['executeAlternate','执行查询（备用）','Primary+KeyR','query'],
  ['executeCurrent','执行当前语句','Primary+Shift+KeyR','query'],

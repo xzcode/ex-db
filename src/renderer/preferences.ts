@@ -15,12 +15,20 @@ const media=window.matchMedia('(prefers-color-scheme: dark)')
 const systemDark=ref(media.matches)
 function persist(){try{localStorage.setItem(KEY,JSON.stringify(preferences.value))}catch{}}
 export function resolvedTheme(theme=preferences.value.theme):ResolvedTheme{return theme==='system'?(systemDark.value?'dark':'light'):theme}
-function applyTheme(){document.documentElement.dataset.theme=resolvedTheme()}
+function applyTheme(){
+ const root=document.documentElement,p=preferences.value
+ root.dataset.theme=resolvedTheme()
+ root.dataset.density=p.layout.density
+ root.dataset.toolbarLabels=p.layout.showToolbarLabels?'full':'compact'
+ root.style.setProperty('--ui-font-size',p.layout.fontSize+'px')
+ const fonts=p.layout.fontFamily==='default'?"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans SC', sans-serif":p.layout.fontFamily==='system-ui'?'system-ui, sans-serif':JSON.stringify(p.layout.fontFamily)+', sans-serif'
+ root.style.setProperty('--ui-font-family',fonts)
+}
 media.addEventListener('change',event=>{systemDark.value=event.matches;applyTheme()})
 export function savePreferences(value:AppPreferences){preferences.value=normalizePreferences(value);setLanguage(preferences.value.language);persist();applyTheme()}
 export function setTheme(value:AppPreferences['theme']){savePreferences({...preferences.value,theme:value})}
 watch(languagePreference,language=>{if(preferences.value.language!==language){preferences.value.language=language;persist()}})
-watch(()=>preferences.value.theme,applyTheme,{immediate:true})
+watch(()=>[preferences.value.theme,preferences.value.layout],applyTheme,{immediate:true,deep:true})
 window.addEventListener('storage',event=>{
  if(event.key!==KEY||!event.newValue)return
  try{

@@ -43,7 +43,7 @@ import {orderedTabs,togglePinned,moveWorkspaceTab,closeTabRange,type TabCloseRan
 import {menuKeyboard} from './menu-keyboard'
 import {matchesShortcut,bindingLabel,editingTarget,visibleModal} from './shortcuts'
 import {shortcutActions,type ShortcutAction} from '../shared/shortcuts'
-import { preferences, resolvedTheme } from './preferences'
+import { preferences, resolvedTheme,savePreferences } from './preferences'
 import NativeToolDialog from './components/NativeToolDialog.vue'
 import DatabaseMaintenanceDialog from './components/DatabaseMaintenanceDialog.vue'
 import BackupCenterDialog from './components/BackupCenterDialog.vue'
@@ -123,6 +123,7 @@ async function toggleNavigationBranch(id:string,node:ExplorerNode){
 async function locateActiveObject(){
  const id=current.value,session=activeSession.value,state=id?explorers[id]:undefined
  if(!id||!session||!state||busy.value||sessionBusy(state))return
+ showSidebar();await nextTick()
  sidebarRef.value?.reveal(id)
  const active=state.tabs.find(item=>item.node.id===state.activeObject)?.node
  let target=active||state.catalogSelection||state.selected||state.catalog
@@ -228,7 +229,7 @@ async function newWorkspaceWindow(){await task(async()=>{await window.dbex.newWo
 const paletteOpen=ref(false)
 let paletteOrigin:HTMLElement|undefined
 function openPalette(){paletteOrigin=document.activeElement instanceof HTMLElement?document.activeElement:undefined;paletteOpen.value=true}
-function closePalette(restoreFocus=true){paletteOpen.value=false;if(restoreFocus)void nextTick(()=>{if(paletteOrigin?.isConnected)paletteOrigin.focus({preventScroll:true})});paletteOrigin=undefined}
+function closePalette(restoreFocus=true){const origin=paletteOrigin;paletteOpen.value=false;paletteOrigin=undefined;if(restoreFocus)void nextTick(()=>{if(origin?.isConnected)origin.focus({preventScroll:true})})}
 const paletteEntries=computed<PaletteEntry[]>(()=>{
  const commands:PaletteEntry[]=shortcutActions.filter(a=>a[3]==='workspace'&&a[0]!=='commandPalette').map(([id,label])=>({id:'command:'+id,label:t(label),group:t('命令'),shortcut:bindingLabel(id),disabled:!commandAvailable(id)}))
  const active=activeSession.value,state=active?explorers[active.id]:undefined
@@ -253,7 +254,7 @@ function commandAvailable(action:ShortcutAction){
  const s=activeSession.value,state=s?explorers[s.id]:undefined,ready=!!s&&!sessionBusy(state)
  if(busy.value||!workspaceReady.value||tabBatchBusy.value)return false
  switch(action){
-  case 'preferences':case 'newWindow':case 'newConnection':case 'commandPalette':case 'searchNavigation':case 'refresh':return true
+  case 'preferences':case 'newWindow':case 'newConnection':case 'commandPalette':case 'searchNavigation':case 'refresh':case 'toggleSidebar':return true
   case 'newQuery':return ready&&s!.kind!=='redis'&&!!activeDatabase()&&(state?.tabs.length??0)<12
   case 'nextObject':case 'previousObject':return ready&&!!state?.tabs.length
   case 'closeObject':return ready&&!!state?.activeObject&&!state.tabs.find(t=>t.node.id===state.activeObject)?.pinned
@@ -276,7 +277,7 @@ function executeCommand(action:ShortcutAction){
   case 'newWindow':void newWorkspaceWindow();break
   case 'newConnection':newConnection();break
   case 'commandPalette':openPalette();break
-  case 'searchNavigation':sidebarRef.value?.focusSearch();break
+  case 'searchNavigation':showSidebar();void nextTick(()=>sidebarRef.value?.focusSearch());break
   case 'newQuery':if(id)openQuery(id,activeDatabase());break
   case 'refresh':void refreshAllConnections();break
   case 'locate':void locateActiveObject();break
@@ -292,6 +293,7 @@ function executeCommand(action:ShortcutAction){
   case 'dataTransfer':openMigration('structure-data');break
   case 'dataCompare':openDataCompare();break
   case 'catalog':if(id)activateCatalog(id);break
+  case 'toggleSidebar':toggleSidebar();break
  }
 }
 function settingsKey(event:KeyboardEvent){
@@ -305,6 +307,19 @@ function settingsKey(event:KeyboardEvent){
  }
 }
 const sidebarWidth = ref(300)
+const sidebarVisible=computed(()=>preferences.value.layout.sidebarVisible)
+function showSidebar(){if(!sidebarVisible.value)savePreferences({...preferences.value,layout:{...preferences.value.layout,sidebarVisible:true}})}
+function toggleSidebar(){savePreferences({...preferences.value,layout:{...preferences.value.layout,sidebarVisible:!sidebarVisible.value}})}
+const activeScope=computed(()=>{const s=activeSession.value,state=s?explorers[s.id]:undefined,n=state?.selected;return [n?.database,n?.entity].filter(Boolean).join('.')})
+const workspaceBusyCount=computed(()=>sessions.value.filter(s=>sessionBusy(explorers[s.id])).length)
+const toolbarEntries=computed(()=>[
+ {id:'structureSync' as const,label:'结构同步',glyph:'⇄'},
+ {id:'dataTransfer' as const,label:'数据传输',glyph:'↗'},
+ {id:'dataCompare' as const,label:'数据比较',glyph:'≠'},
+ ...(activeSession.value&&activeSession.value.kind!=='sqlite'?[{id:'accounts' as const,label:'用户与权限',glyph:'♙'}]:[]),
+ ...(activeSession.value?[{id:'backup' as const,label:'备份管理',glyph:'▣'}]:[]),
+ {id:'commandPalette' as const,label:'命令面板',glyph:'⌘'}
+])
 const { confirmation, confirm, answer } = useConfirmation()
 let stopResize: (() => void) | undefined
 let restoringWorkspace=true
@@ -413,7 +428,7 @@ const tabMenuItem=computed(()=>tabMenuState.value?.tabs.find(t=>t.node.id===tabM
 const tabMenuIndex=computed(()=>tabMenuState.value?.tabs.indexOf(tabMenuItem.value!)??-1)
 const tabBatchBusy=ref(false)
 function closeTabMenuOnResize(){closeTabMenu()}
-function closeTabMenu(focus=false){tabMenu.value=undefined;if(focus)void nextTick(()=>{if(tabMenuOrigin?.isConnected)tabMenuOrigin.focus({preventScroll:true})});else tabMenuOrigin=undefined}
+function closeTabMenu(focus=false){const origin=tabMenuOrigin;tabMenu.value=undefined;tabMenuOrigin=undefined;if(focus)void nextTick(()=>{if(origin?.isConnected)origin.focus({preventScroll:true})})}
 async function showTabMenu(event:MouseEvent|KeyboardEvent,id:string,objectId:string){
  const state=explorers[id]
  if(!state||busy.value||sessionBusy(state)||tabBatchBusy.value||visibleModal())return
@@ -1021,7 +1036,7 @@ function databaseObjectSelected(node:ExplorerNode){
     openObject(state,node,dialog.afterSelect)}
 }
 watch(()=>explorers[current.value||'']?.selected?.id,()=>{located.value=undefined})
-watch(current,()=>{located.value=undefined;if(dbMenu.value?.sessionId!==current.value)closeDbMenu();const id=activeSession.value?.connectionId;if(id){try{localStorage.setItem('dbex.last-connection',id)}catch{}}})
+watch(current,()=>{located.value=undefined;if(tabMenu.value?.sessionId!==current.value)closeTabMenu();if(dbMenu.value?.sessionId!==current.value)closeDbMenu();const id=activeSession.value?.connectionId;if(id){try{localStorage.setItem('dbex.last-connection',id)}catch{}}})
 async function toggleRoot(node: ExplorerNode,fromList=false,id=current.value||'') {
   const state=explorers[id],session=sessions.value.find(item=>item.id===id)
   if(!session||!state||sessionBusy(state))return
@@ -1086,9 +1101,10 @@ function resize(event: PointerEvent) {
   window.addEventListener('pointermove', move); window.addEventListener('pointerup', stop, { once: true })
 }
 function resizeKey(event: KeyboardEvent) {
-  if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return
+  if (!['ArrowLeft', 'ArrowRight','Home','End'].includes(event.key)) return
   event.preventDefault()
   const width = sidebarWidth
+  if(event.key==='Home'||event.key==='End'){width.value=event.key==='Home'?170:520;persistView();return}
   width.value = Math.max(170, Math.min(520, width.value + (event.key === 'ArrowRight' ? 10 : -10) * (document.documentElement.dir === 'rtl' ? -1 : 1))); persistView()
 }
 onMounted(() => {
@@ -1124,13 +1140,17 @@ onBeforeUnmount(() => { stopResize?.(); window.removeEventListener('pointerdown'
 
 <template>
   <main class="desktop" :style="{ '--sidebar-width': sidebarWidth + 'px' }">
-    <header class="topbar"><div class="brand"><img class="brand-symbol" :src="brandLogo" alt="" draggable="false" aria-hidden="true"/><strong>EX DB</strong><span class="brand-subtitle">DATABASE WORKSPACE</span></div><div class="top-actions"><button class="btn secondary migration-toolbar-button" @click="openMigration('schema')">{{t('结构同步')}}</button><button class="btn secondary migration-toolbar-button" @click="openMigration('structure-data')">{{t('数据传输')}}</button><button class="btn secondary compare-toolbar-button" @click="openDataCompare()">{{t('数据比较')}}</button><button v-if="activeSession&&['mysql','mariadb','mongodb','redis','clickhouse'].includes(activeSession.kind)" class="btn secondary account-toolbar-button" :disabled="busy||sessionBusy(explorers[activeSession.id])" @click="openAccountAdmin()">{{t('用户与权限')}}</button><button v-if="activeSession" class="btn secondary backup-toolbar-button" :disabled="busy||sessionBusy(explorers[activeSession.id])" @click="openBackupCenter()">{{t('备份管理')}}</button><button class="btn secondary small command-palette-button" :title="t('命令面板')+' · '+bindingLabel('commandPalette')" :disabled="busy" @click="executeCommand('commandPalette')">{{t('命令面板')}}</button><button class="icon-button preferences-button" :aria-label="t('偏好设置')" :title="t('偏好设置')+' · '+bindingLabel('preferences')" @click="preferencesOpen=true">⚙</button></div></header>
-    <div class="workspace"><ConnectionSidebar ref="sidebarRef" :connections="connections" :sessions="sessions" :current="current" :busy="busy" :resource-matches="resourceMatches" :can-locate="canLocate" :rename-group="renameConnectionGroup" @collapse-all="collapseNavigation" @locate="locateActiveObject" @refresh="refreshConnections" @refresh-all="refreshAllConnections" @close-all="closeAllConnections" @create="newConnection" @connect="connectSaved" @activate="current = $event" @disconnect="disconnect" @edit="editConnection" @remove="deleteConnection" @import="importConnections" @export="exportConnections" @appearance="updateAppearance" @resource-menu="(event,id)=>showDbMenu(event,undefined,id)" @create-database="openCreateDatabase" @refresh-resources="refreshSessionResources">
+    <header class="topbar"><div class="brand"><img class="brand-symbol" :src="brandLogo" alt="" draggable="false" aria-hidden="true"/><strong>EX DB</strong><span class="brand-subtitle">DATABASE WORKSPACE</span></div><div class="top-actions" data-no-drag>
+      <button class="icon-button sidebar-toggle-button" :aria-label="t('切换连接侧栏')" :title="t('切换连接侧栏')+' · '+bindingLabel('toggleSidebar')" :aria-pressed="sidebarVisible" @click="toggleSidebar"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="M6 3v10"/></svg></button>
+      <button v-for="entry in toolbarEntries" :key="entry.id" class="btn secondary workspace-tool-button" :class="{'migration-toolbar-button':entry.id==='structureSync'||entry.id==='dataTransfer','compare-toolbar-button':entry.id==='dataCompare','account-toolbar-button':entry.id==='accounts','backup-toolbar-button':entry.id==='backup','command-palette-button':entry.id==='commandPalette'}" :disabled="!commandAvailable(entry.id)" :aria-label="t(entry.label)" :title="t(entry.label)+(bindingLabel(entry.id)?' · '+bindingLabel(entry.id):'')" @click="executeCommand(entry.id)"><span class="workspace-tool-glyph" aria-hidden="true">{{entry.glyph}}</span><span class="workspace-tool-label">{{t(entry.label)}}</span></button>
+      <button class="icon-button preferences-button" :aria-label="t('偏好设置')" :title="t('偏好设置')+' · '+bindingLabel('preferences')" :disabled="!commandAvailable('preferences')" @click="executeCommand('preferences')">⚙</button>
+    </div></header>
+    <div class="workspace"><ConnectionSidebar v-show="sidebarVisible" ref="sidebarRef" :connections="connections" :sessions="sessions" :current="current" :busy="busy" :resource-matches="resourceMatches" :can-locate="canLocate" :rename-group="renameConnectionGroup" @collapse-all="collapseNavigation" @locate="locateActiveObject" @refresh="refreshConnections" @refresh-all="refreshAllConnections" @close-all="closeAllConnections" @create="newConnection" @connect="connectSaved" @activate="current = $event" @disconnect="disconnect" @edit="editConnection" @remove="deleteConnection" @import="importConnections" @export="exportConnections" @appearance="updateAppearance" @resource-menu="(event,id)=>showDbMenu(event,undefined,id)" @create-database="openCreateDatabase" @refresh-resources="refreshSessionResources">
         <template #resources="{session,grouped,query,activeOnly}">
           <ConnectionResourceTree :session="session" :state="explorers[session.id]" :active="session.id===current" :busy="busy||sessionBusy(explorers[session.id])" :color="sessionColor(session)" :grouped="grouped" :query="query" :active-only="activeOnly" :located-id="located?.sessionId===session.id?located.id:undefined" @toggle="node=>toggleNavigationBranch(session.id,node)" @toggle-section="id=>toggleTableSection(session.id,id)" @design="(node,section,name)=>openDesignObject(session.id,node,section,name)" @select="node=>{located=undefined;toggleRoot(node,false,session.id)}" @menu="(event,node)=>showDbMenu(event,node,session.id)" />
         </template>
       </ConnectionSidebar>
-      <div class="resize-handle" role="separator" :aria-label="t('调整连接列表宽度')" aria-orientation="vertical" :aria-valuenow="sidebarWidth" :aria-valuemin="170" :aria-valuemax="520" tabindex="0" @pointerdown="resize($event)" @keydown="resizeKey($event)"></div>
+      <div v-show="sidebarVisible" class="resize-handle" role="separator" :aria-label="t('调整连接列表宽度')" aria-orientation="vertical" :aria-valuenow="sidebarWidth" :aria-valuemin="170" :aria-valuemax="520" tabindex="0" @pointerdown="resize($event)" @keydown="resizeKey($event)"></div>
       <section class="main-panel"><div v-show="preferences.alwaysShowTabs || sessions.length > 1" class="tabbar"><div v-if="!sessions.length" class="tab active">{{ t('欢迎') }}</div><div v-for="session in sessions" :key="session.id" :class="['session-tab', { active: current === session.id, 'has-color': !!sessionColor(session) }]" :style="colorStyle(sessionColor(session))" :data-color="sessionColor(session) || ''"><button class="tab" :aria-pressed="current===session.id" @click="current = session.id"><DatabaseIcon :kind="session.kind" size="small" />{{ session.name }}</button><button class="tab-close" :title="t('断开 {0}', [session.name])" :disabled="busy" @click="disconnect(session.id)">×</button></div><div class="tab-filler"></div><span v-if="busy" class="tab-trailing">{{ t('正在连接 / 处理…') }}</span></div><div v-if="error" class="inline-message error" role="alert">{{ localize(error) }}<button class="ghost-icon" :aria-label="t('关闭错误')" @click="error = ''">×</button></div><div v-if="notice" class="inline-message notice">{{ localize(notice) }}</div>
         <div v-if="!current" class="welcome-body empty-workspace" aria-hidden="true"></div>
         <div v-else class="data-area"><div class="content-pane"><template v-if="workspaceReady">
@@ -1159,7 +1179,7 @@ onBeforeUnmount(() => { stopResize?.(); window.removeEventListener('pointerdown'
 </template></div></div>
       </section>
     </div>
-    <footer class="statusbar"><span class="status-dot"></span>{{ activeSession ? activeSession.displayHost : 'Ready' }}<span class="separator">|</span>{{ activeSession?.name || t('未连接数据库') }}<span v-if="activeSession?.transaction" class="transaction-text">{{ t('事务尚未提交') }}</span><span class="status-right">EX DB · Core Preview</span></footer>
+    <footer class="statusbar workspace-statusbar"><span class="status-dot" :class="{offline:!activeSession}"></span><span class="status-connection" :title="activeSession?.displayHost">{{activeSession?.name||t('未连接数据库')}}<template v-if="activeSession"> · {{activeSession.displayHost}}</template></span><span v-if="activeSession" class="workspace-access" :class="{writable:activeSession.writable}">{{t(activeSession.writable?'写入已启用':'只读')}}</span><span v-if="activeSession?.transaction" class="transaction-text">{{t('事务尚未提交')}}</span><span v-if="activeScope" class="status-scope" :title="activeScope">{{activeScope}}</span><span v-if="workspaceBusyCount" class="status-running">{{t('活动任务连接')}}: {{workspaceBusyCount}}</span><span class="status-right">{{sessions.length}} {{t('连接')}} · EX DB</span></footer>
     <Teleport to="body"><div v-if="dbMenu" ref="dbMenuHost" class="connection-context-menu database-context-menu" :style="{left:dbMenu.x+'px',top:dbMenu.y+'px'}" @contextmenu.prevent @pointerdown.stop>
       <div class="context-title"><strong>{{ dbMenu.nodes&&dbMenu.nodes.length>1?t('已选中 {0} 个对象',[dbMenu.nodes.length]):dbMenu.node?objectTabTitle(dbMenu.node):dbMenuSession?.name }}</strong></div>
       <template v-if="isObjectMenu"><template v-for="item in objectMenuItems" :key="item.action"><div v-if="item.divider" class="context-menu-divider"></div><button type="button" :class="['context-action',{danger:item.danger}]" :disabled="item.disabled||sessionBusy(explorers[dbMenu.sessionId])" @click="runObjectMenu(item.action)">{{t(item.label)}}</button></template></template>

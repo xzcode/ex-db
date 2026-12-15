@@ -34,3 +34,10 @@ test('B10 shortcut migration preserves defaults, disables bindings, rejects conf
  assert.equal(eventShortcut({...event,ctrlKey:false,metaKey:true},true),'Primary+Shift+KeyP')
  assert.equal(eventShortcut(event,true),undefined)
 })
+
+test('B10 appearance preferences are independent of editor and data grid fonts',()=>{
+ const p=normalizePreferences({layout:{density:'compact',fontFamily:'Arial',fontSize:15,sidebarVisible:false,showToolbarLabels:false},editor:{fontSize:18},records:{fontSize:11}})
+ assert.deepEqual(p.layout,{density:'compact',fontFamily:'Arial',fontSize:15,sidebarVisible:false,showToolbarLabels:false})
+ assert.equal(p.editor.fontSize,18);assert.equal(p.records.fontSize,11)
+ assert.deepEqual(normalizePreferences({layout:{density:'giant',fontFamily:'url(evil)',fontSize:99,sidebarVisible:1}}).layout,defaultPreferences().layout)
+})

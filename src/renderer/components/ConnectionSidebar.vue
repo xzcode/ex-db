@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { t } from '../i18n'
 import {bindingLabel} from '../shortcuts'
+import {menuKeyboard} from '../menu-keyboard'
 import type { ConnectionAppearancePatch, SavedConnection, SessionInfo } from '../../shared/types'
 import {databaseCapabilities} from '../../shared/database-capabilities'
 import { colorStyle } from '../../shared/connection-appearance'
@@ -248,7 +249,10 @@ function dropGroup(event: DragEvent, group: string) {
   emit('appearance', id, { group: group || null })
 }
 function outside(event: PointerEvent) { if(groupMenu.value&&!groupMenuHost.value?.contains(event.target as Node))groupMenu.value=undefined; if(rootMenu.value&&!rootHost.value?.contains(event.target as Node))rootMenu.value=undefined; if (menu.value && !menuHost.value?.contains(event.target as Node)&&!colorHost.value?.contains(event.target as Node)) closeMenu() }
-function key(event: KeyboardEvent) { if(event.key==='Escape'&&rootMenu.value){rootMenu.value=undefined;return}if(event.key==='Escape'&&groupMenu.value){groupMenu.value=undefined;return}if(event.key==='Escape'&&newGroupOpen.value){if(!groupSaving.value)newGroupOpen.value=false;return}if(event.key==='Escape'&&managerOpen.value){managerOpen.value=false;return} if (event.key === 'Escape') {if(colorMenu.value){closeColorMenu();menuHost.value?.querySelector<HTMLButtonElement>('.context-color-trigger')?.focus();return}closeMenu(); groupTarget.value = undefined } }
+function key(event: KeyboardEvent) { if(event.defaultPrevented)return
+ if(rootMenu.value){menuKeyboard(event,rootHost.value,()=>{rootMenu.value=undefined});return}
+ if(groupMenu.value){menuKeyboard(event,groupMenuHost.value,()=>{groupMenu.value=undefined});return}
+ if(menu.value&&!colorMenu.value&&['ArrowUp','ArrowDown','Home','End','Escape'].includes(event.key)){menuKeyboard(event,menuHost.value,closeMenu);return}if(event.key==='Escape'&&newGroupOpen.value){if(!groupSaving.value)newGroupOpen.value=false;return}if(event.key==='Escape'&&managerOpen.value){managerOpen.value=false;return} if (event.key === 'Escape') {if(colorMenu.value){closeColorMenu();menuHost.value?.querySelector<HTMLButtonElement>('.context-color-trigger')?.focus();return}closeMenu(); groupTarget.value = undefined } }
 onMounted(() => {
   loadGroups();window.addEventListener('storage',groupStorageChanged)
   try{const saved=JSON.parse(localStorage.getItem(navKey)||'{}');flatten.value=saved.flatten===true}catch{}

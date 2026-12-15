@@ -591,3 +591,7 @@ All six B9 implementation groups are present: logical backups/options, native ma
 ### B10 — configurable keyboard commands
 
 Started global and query-editor shortcut registry, preference conflict detection, command palette entry and workspace-scoped dispatch. See [B10](B10_WORKSPACE_UI.md). Fresh CI pending.
+
+### B10 — global workspace UI
+
+Configurable global/editor shortcuts, searchable command palette, pinned and ordered object tabs, guarded batch closing, persistent compact layout/toolbar/sidebar preferences and modal/menu keyboard consistency implemented. See [B10 scope and verification](B10_WORKSPACE_UI.md). Final cumulative CI required; B11–B13 remain separate proposals.
