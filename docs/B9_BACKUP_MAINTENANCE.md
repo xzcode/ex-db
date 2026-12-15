@@ -15,7 +15,7 @@ B8 candidate 1d1c2c9 passed the integrated CI (415 tests passed, 6 skipped in th
 2. Engine-native maintenance: implemented below; fresh CI pending.
 3. Persistent backup inventory, completion history, checksum verification and restore-from-history: implemented for native logical files; SQLite restore, Redis and ClickHouse follow below.
 4. Redis archive management, SQLite restore-as-new-file and ClickHouse backup job improvements: implemented below; fresh CI pending.
-5. Recovery workflow, partial failures and native transport/tool compatibility refinement.
+5. Recovery workflow: native MongoDB dry-run and remapping implemented below; tool availability refinement follows.
 6. Unified backup/maintenance UI and cumulative verification.
 
 B10 remains global UI/shortcuts. Suggested subsequent B11 native workflow gaps, B12 relationship diagrams, B13 automation remain proposals; no scope expansion into new database engines.
@@ -34,3 +34,7 @@ Encrypted metadata-only history for native SQL/MongoDB backups/restores and SQLi
 - SQLite restore to a new file, from history or chosen standalone SQLite file, refuses live WAL/journal dependencies, verifies exact bytes, checks integrity in a separate read-only utility process and atomically publishes without replacing any existing file or active database. This is not recovery of an arbitrary hot WAL database.
 - ClickHouse backup center lists visible authorized disks and server backup job statuses, submits native table backup or restore to a new table, stores native job ID as submitted rather than completed, refreshes same-server history by ID and can prefill restore from completed backup. Restore no longer requires the original table to still exist. Server disk backups are never labeled local SHA-256 files; native server status remains authoritative. No ON CLUSTER or automatic deletion.
 - Added SQLite no-clobber/independent snapshot and Redis scope tests and UI coverage. Existing isolated Redis and ClickHouse integration fixtures remain applicable. Fresh cumulative CI required.
+
+## B9.5 Recovery preflight and namespace mapping
+
+MongoDB native --dryRun (check-only, without write unlock) and literal source/target namespace mapping for ordinary databases and collections. Actual reviewed restore runs preflight against the same private verified file first; no fallback skipping a failed preflight. No --drop, arbitrary wildcard variables, system databases or oplog replay. Native dry-run completion does not prove matching namespaces exist or that the restore will succeed. SQL remains trusted-file review; Redis complete archive preflight and partial counts, SQLite independent integrity check and native transport restrictions retained. Added compiler, native compressed-remapping and UI tests. Fixed B9.3/B9.4 TypeScript failure by replacing ES2023 findLastIndex with a reverse walk at the existing target. Reference: https://www.mongodb.com/docs/database-tools/mongorestore/ . Fresh CI required.

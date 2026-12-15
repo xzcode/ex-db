@@ -2,12 +2,12 @@
 import {computed,onMounted,onBeforeUnmount,ref,watch} from 'vue'
 import {t,localize} from '../i18n'
 import {displayOperationError} from '../../shared/confirmation-cancel'
-import {restorableBackup,sameBackupServer,type BackupRecord} from '../../shared/backup-history'
+import {restorableBackup,sameBackupServer,type BackupRecord,type MongoHistoryTarget} from '../../shared/backup-history'
 import type {SessionInfo} from '../../shared/types'
 const props=defineProps<{session:SessionInfo;databases:string[];initialDatabase?:string}>()
 const emit=defineEmits<{close:[];session:[SessionInfo];busyChange:[boolean];native:[database:string];maintenance:[database:string]}>()
 const records=ref<BackupRecord[]>([]),selectedId=ref(''),search=ref(''),filter=ref('all'),database=ref(props.initialDatabase||props.databases[0]||''),busy=ref(false),error=ref(''),notice=ref('')
-const redisPattern=ref('*'),redisReplace=ref(false)
+const redisPattern=ref('*'),redisReplace=ref(false),mongoDb=ref(''),mongoEntity=ref('')
 const chMode=ref<'backup'|'restore'>('backup'),chTable=ref(''),chDisk=ref(''),chFile=ref(''),chTarget=ref(''),chTables=ref<string[]>([]),chDisks=ref<string[]>([]),chJobs=ref<Record<string,string>[]>([]),chNext=ref<number>(),chOffset=ref(0)
 let disposed=false
 const selected=computed(()=>records.value.find(r=>r.id===selectedId.value))
@@ -27,7 +27,12 @@ async function reload(){const r=await window.dbex.listBackupHistory(props.sessio
 async function refresh(){await task(reload)}
 async function verify(){const r=selected.value;if(!r||!restorableBackup(r))return;await task(async()=>{await window.dbex.verifyBackup(props.session.id,r.id);await reload()})}
 async function forget(){const r=selected.value;if(!r)return;await task(async()=>{await window.dbex.forgetBackup(props.session.id,r.id);await reload()})}
-async function restore(){const r=selected.value;if(!r||!canRestore.value)return;await task(async()=>{try{if(await window.dbex.restoreBackup(props.session.id,r.id,redisReplace.value))notice.value=t('操作已完成')}finally{await reload()}})}
+async function restore(checkOnly=false){
+ const r=selected.value
+ if(!r||!restorableBackup(r)||(!checkOnly&&!canRestore.value)||checkOnly&&props.session.kind!=='mongodb'||props.session.transaction)return
+ const target:MongoHistoryTarget|undefined=props.session.kind==='mongodb'?{database:mongoDb.value||r.database,entity:r.entity?mongoEntity.value||r.entity:undefined,checkOnly}:undefined
+ await task(async()=>{try{if(await window.dbex.restoreBackup(props.session.id,r.id,redisReplace.value,target))notice.value=t(checkOnly?'原生恢复预检已完成，未写入数据。':'操作已完成')}finally{await reload()}})
+}
 async function sqliteBackup(){await task(async()=>{try{if(await window.dbex.backupSqlite(props.session.id))notice.value=t('操作已完成')}finally{await reload()}})}
 async function unlock(){await task(async()=>{const s=await window.dbex.setWriteAccess(props.session.id,true);if(!disposed)emit('session',s)})}
 async function sqliteRestore(){await task(async()=>{try{if(await window.dbex.restoreSqliteFile(props.session.id))notice.value=t('操作已完成')}finally{await reload()}})}
@@ -52,6 +57,7 @@ async function serverStatus(){const r=selected.value;if(!r||!canServerStatus.val
 function prefillServerRestore(){const r=selected.value;if(!r||!canServerRestore.value)return;database.value=r.database;chMode.value='restore';chTable.value=r.entity!;chDisk.value=r.disk!;chFile.value=r.serverFile!;chTarget.value=''}
 function close(){if(!busy.value)emit('close')}
 watch(database,()=>{if(props.session.kind==='clickhouse')void chCatalog()})
+watch(selectedId,()=>{mongoDb.value='';mongoEntity.value=''})
 onMounted(async()=>{await refresh();if(props.session.kind==='clickhouse')await chCatalog()})
 onBeforeUnmount(()=>{disposed=true;emit('busyChange',false)})
 </script>
@@ -73,8 +79,8 @@ onBeforeUnmount(()=>{disposed=true;emit('busyChange',false)})
 <section class="backup-history-detail"><template v-if="selected"><h3>{{selected.connectionName}} · {{selected.database}}</h3><p>{{selected.host}} · {{t(states[selected.state])}}</p><template v-if="selected.serverFile"><p>Disk: {{selected.disk}} / {{selected.serverFile}}</p><p v-if="selected.targetEntity">→ {{selected.targetEntity}}</p><p v-if="selected.serverJob" class="backup-path">ID: {{selected.serverJob}} · {{selected.serverStatus}}</p></template><p v-if="selected.read!==undefined">{{t('读取')}}: {{selected.read}} · {{t('已提交')}}: {{selected.committed}} · {{t('跳过')}}: {{selected.skipped}}</p><p v-if="selected.file" class="backup-path">{{selected.file}}</p><p v-if="selected.outputFile" class="backup-path">{{selected.outputFile}}</p><p v-if="selected.review">{{t('文件大小')}}: {{selected.review.bytes.toLocaleString()}} bytes</p><pre v-if="selected.review">SHA-256: {{selected.review.sha256}}
 Gzip: {{selected.review.gzip}}</pre>
 <p v-if="selected.integrity">{{t(integrityLabels[selected.integrity])}} · {{selected.verifiedAt?new Date(selected.verifiedAt).toLocaleString():''}}</p>
-<pre v-if="selected.options">{{JSON.stringify(selected.options,null,2)}}</pre><p v-if="selected.error" class="inline-message notice">{{t('操作失败或结果不确定，请核对目标。')}} · {{selected.error}}</p>
-<div class="editor-toolbar"><button v-if="restorableBackup(selected)" class="btn secondary small" :disabled="busy" @click="verify">{{t('校验备份文件')}}</button><button v-if="restorableBackup(selected)&&needsUnlock" class="btn secondary small" :disabled="busy||session.transaction" @click="unlock">{{t('启用写入')}}</button><button v-if="restorableBackup(selected)" class="btn primary small" :disabled="!canRestore" @click="restore">{{t('从记录恢复')}}</button><button v-if="canServerStatus" class="btn secondary small" :disabled="busy" @click="serverStatus">{{t('备份任务状态')}}</button><button v-if="canServerRestore" class="btn primary small" :disabled="busy" @click="prefillServerRestore">{{t('从记录准备恢复')}}</button><button class="btn secondary small" :disabled="busy||selected.state==='running'||selected.state==='submitted'" @click="forget">{{t('移除记录')}}</button></div><p v-if="restorableBackup(selected)" class="compact-help">{{t('恢复使用当前连接及记录中的数据库范围；执行前再次审阅。')}}</p></template><p v-else class="empty-state">{{t('选择备份记录查看详情')}}</p></section></div>
+<p v-if="selected.sourceDatabase">{{selected.sourceDatabase}}{{selected.sourceEntity?'.'+selected.sourceEntity:''}} → {{selected.database}}{{selected.entity?'.'+selected.entity:''}}</p><template v-if="restorableBackup(selected)&&session.kind==='mongodb'"><label class="field">{{t('恢复目标数据库')}}<input v-model="mongoDb" :placeholder="selected.database" :aria-label="t('恢复目标数据库')" :disabled="busy"/></label><label v-if="selected.entity" class="field">{{t('恢复目标集合')}}<input v-model="mongoEntity" :placeholder="selected.entity" :aria-label="t('恢复目标集合')" :disabled="busy"/></label></template><pre v-if="selected.options">{{JSON.stringify(selected.options,null,2)}}</pre><p v-if="selected.error" class="inline-message notice">{{t('操作失败或结果不确定，请核对目标。')}} · {{selected.error}}</p>
+<div class="editor-toolbar"><button v-if="restorableBackup(selected)" class="btn secondary small" :disabled="busy" @click="verify">{{t('校验备份文件')}}</button><button v-if="restorableBackup(selected)&&needsUnlock" class="btn secondary small" :disabled="busy||session.transaction" @click="unlock">{{t('启用写入')}}</button><button v-if="restorableBackup(selected)" class="btn primary small" :disabled="!canRestore" @click="restore()">{{t('从记录恢复')}}</button><button v-if="restorableBackup(selected)&&session.kind==='mongodb'" class="btn secondary small" :disabled="busy||session.transaction" @click="restore(true)">{{t('恢复预检')}}</button><button v-if="canServerStatus" class="btn secondary small" :disabled="busy" @click="serverStatus">{{t('备份任务状态')}}</button><button v-if="canServerRestore" class="btn primary small" :disabled="busy" @click="prefillServerRestore">{{t('从记录准备恢复')}}</button><button class="btn secondary small" :disabled="busy||selected.state==='running'||selected.state==='submitted'" @click="forget">{{t('移除记录')}}</button></div><p v-if="restorableBackup(selected)" class="compact-help">{{t('恢复使用当前连接及记录中的数据库范围；执行前再次审阅。')}}</p></template><p v-else class="empty-state">{{t('选择备份记录查看详情')}}</p></section></div>
 <footer class="dialog-footer"><span class="muted-text">{{t('仅移除历史记录，不删除备份文件。')}}</span><span class="toolbar-spacer"/><button class="btn secondary" :disabled="busy" @click="close">{{t('关闭')}}</button></footer>
 </section></div></Teleport>
 </template>

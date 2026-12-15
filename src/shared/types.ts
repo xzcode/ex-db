@@ -377,11 +377,11 @@ export interface DbExAPI {
   listBackupHistory(id:string):Promise<import('./backup-history').BackupRecord[]>
   verifyBackup(id:string,recordId:string):Promise<import('./backup-history').BackupRecord>
   forgetBackup(id:string,recordId:string):Promise<void>
-  restoreBackup(id:string,recordId:string,redisReplace?:boolean):Promise<boolean>
+  restoreBackup(id:string,recordId:string,redisReplace?:boolean,mongoTarget?:import('./backup-history').MongoHistoryTarget):Promise<boolean>
   restoreSqliteFile(id:string):Promise<boolean>
   redisBackup(id:string,request:import('./backup-history').RedisBackupRequest):Promise<boolean>
   refreshBackupJob(id:string,recordId:string):Promise<import('./backup-history').BackupRecord>
-  runNativeTool(id:string,task:import('./preferences').NativeToolTask,database:string,entity?:string,options?:import('./native-backup').NativeBackupOptions):Promise<boolean>
+  runNativeTool(id:string,task:import('./preferences').NativeToolTask,database:string,entity?:string,options?:import('./native-backup').NativeBackupOptions,restore?:import('./native-backup').MongoRestorePlan):Promise<boolean>
   startNativeCli(id:string,database:string):Promise<void>
   readNativeCli(id:string):Promise<NativeCliSnapshot>
   sendNativeCli(id:string,sql:string):Promise<void>

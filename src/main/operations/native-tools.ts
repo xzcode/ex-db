@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto'
 import {createReadStream,createWriteStream} from 'node:fs'
 import {pipeline} from 'node:stream/promises'
 import {createGzip,createGunzip} from 'node:zlib'
-import {normalizeNativeBackup,sqlBackupArgs,type NativeBackupOptions,type NativeInputReview} from '../../shared/native-backup'
+import {normalizeNativeBackup,sqlBackupArgs,normalizeMongoRestore,mongoRestoreNamespaces,type MongoRestorePlan,type NativeBackupOptions,type NativeInputReview} from '../../shared/native-backup'
 import {checkAborted} from './common'
 import { open, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import {publishNewFile} from './publish-file'
@@ -29,8 +29,8 @@ function safeName(value:string, collection=false){
 }
 function mysqlOption(value:string){if(/[\u0000-\u001f]/.test(value))throw new Error('INVALID_CONNECTION: 数据库类型错误');return '"'+value.replaceAll('\\','\\\\').replaceAll('"','\\"')+'"'}
 export type NativeRoute={host:string;port:number;tlsVerified?:true}
-export function nativeToolCommand(task:NativeToolTask,config:ConnectionConfig,database:string,entity:string|undefined,credentials:string,input:string,route?:NativeRoute,options?:NativeBackupOptions,compressedInput=false){
- const spec=nativeTasks[task],backup=normalizeNativeBackup(task,options)
+export function nativeToolCommand(task:NativeToolTask,config:ConnectionConfig,database:string,entity:string|undefined,credentials:string,input:string,route?:NativeRoute,options?:NativeBackupOptions,compressedInput=false,restorePlan?:MongoRestorePlan){
+ const spec=nativeTasks[task],backup=normalizeNativeBackup(task,options),restore=normalizeMongoRestore(task,database,entity,restorePlan)
  const routed=config.ssh.enabled||config.proxy?.enabled
  const unsupported=()=>new Error('NATIVE_TOOL_CONNECTION: 不支持此原生工具连接方式。')
  if(!spec||spec.kind!==config.kind||config.uri||config.nodes?.length||config.mongoReplicaSet||config.mongoTopology==='discover')throw unsupported()
@@ -63,7 +63,7 @@ export function nativeToolCommand(task:NativeToolTask,config:ConnectionConfig,da
    // characters when a single collection is explicitly selected.
    const collection=entity===undefined?'*':safeName(entity,true)
    if(entity!==undefined&&/[\\*?]/.test(collection))throw new Error('INVALID_DATABASE: 数据库名称无效')
-   args.push('--archive='+input,'--nsInclude='+database+'.'+collection,'--stopOnError',...(compressedInput?['--gzip']:[]))
+   args.push('--archive='+input,...(restore?mongoRestoreNamespaces(database,entity,restore).args:['--nsInclude='+database+'.'+collection]),'--stopOnError',...(compressedInput?['--gzip']:[]),...(restore?.mode==='check'?['--dryRun']:[]))
  }
  else{
    const collection=safeName(entity||'',true)
@@ -144,8 +144,8 @@ export async function reviewNativeInput(file:string,signal?:AbortSignal,copyTo?:
   return {bytes:position,sha256:hash.digest('hex'),gzip,modifiedMs:before.mtimeMs}
  }finally{try{await output?.close()}finally{await input.close()}}
 }
-export async function runNativeTool(path:string,task:NativeToolTask,config:ConnectionConfig,database:string,entity:string|undefined,file:string,signal:AbortSignal,route?:NativeRoute,options?:NativeBackupOptions,expected?:NativeInputReview){
- const spec=nativeTasks[task],backup=normalizeNativeBackup(task,options)
+export async function runNativeTool(path:string,task:NativeToolTask,config:ConnectionConfig,database:string,entity:string|undefined,file:string,signal:AbortSignal,route?:NativeRoute,options?:NativeBackupOptions,expected?:NativeInputReview,restorePlan?:MongoRestorePlan){
+ const spec=nativeTasks[task],backup=normalizeNativeBackup(task,options),restore=normalizeMongoRestore(task,database,entity,restorePlan)
  if(!spec)throw new Error('INVALID_OPERATION: 不支持的操作')
  const secretDir=await mkdtemp(join(tmpdir(),'dbex-tool-'))
  let outDir:string|undefined
@@ -168,7 +168,7 @@ export async function runNativeTool(path:string,task:NativeToolTask,config:Conne
        source=plain
      }
    }
-   const command=nativeToolCommand(task,config,database,entity,credentials,source,route,backup,compressedInput)
+   const command=nativeToolCommand(task,config,database,entity,credentials,source,route,backup,compressedInput,restore)
    await writeFile(credentials,command.contents,{mode:0o600,flag:'wx'})
    let resultPath:string|undefined
    if(spec.write){
@@ -178,6 +178,11 @@ export async function runNativeTool(path:string,task:NativeToolTask,config:Conne
      // existing backup, and never publish output when the command failed.
      outDir=await mkdtemp(join(dirname(file),'.dbex-export-'))
      resultPath=join(outDir,'output');outputHandle=await open(resultPath,'wx',0o600)
+   }
+   if(restore?.mode==='restore'){
+     try{await child(path,[...command.args,'--dryRun'],{signal,timeout:30*60*1000})}
+     catch{checkAborted(signal);throw Error('NATIVE_BACKUP: MongoDB 原生预检失败，未执行恢复')}
+     checkAborted(signal)
    }
    await child(path,command.args,{stdin:inputHandle?.fd,stdout:outputHandle?.fd,signal,timeout:30*60*1000})
    if(signal.aborted)throw new Error('CANCELLED: 已取消操作')

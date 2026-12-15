@@ -90,3 +90,13 @@ test('B9 input review hashes exact bytes, recognizes compression and copies priv
   await assert.rejects(reviewNativeInput(path,controller.signal),/CANCELLED/)
  }finally{await rm(dir,{recursive:true,force:true})}
 })
+
+test('B9 MongoDB native dry-run and exact namespace remapping',()=>{
+ const cfg=newConnectionConfig('mongodb')
+ const plan={sourceDatabase:'original',sourceEntity:'items',mode:'check' as const}
+ const cmd=nativeToolCommand('mongo-restore',cfg,'recovery','items_copy','/tmp/private.yml','/tmp/input.gz',undefined,undefined,true,plan)
+ assert(cmd.args.includes('--dryRun'));assert(cmd.args.includes('--gzip'));assert(cmd.args.includes('--nsInclude=original.items'))
+ assert(cmd.args.includes('--nsFrom=original.items'));assert(cmd.args.includes('--nsTo=recovery.items_copy'));assert(!cmd.args.includes('--drop'))
+ assert.throws(()=>nativeToolCommand('mongo-restore',cfg,'admin','items_copy','/tmp/private.yml','/tmp/input.gz',undefined,undefined,true,plan),/命名空间/)
+ assert.throws(()=>nativeToolCommand('mongo-restore',cfg,'recovery','items_copy','/tmp/private.yml','/tmp/input.gz',undefined,undefined,true,{...plan,sourceEntity:'$variable$'}),/命名空间/)
+})

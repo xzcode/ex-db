@@ -116,11 +116,11 @@ async function installBridge(page: Page) {
       async listBackupHistory(id:string){return (window as any).__dbexBackupRows||[]},
       async verifyBackup(id:string,recordId:string){calls.push({action:'verifyBackup',id,recordId});const r=(window as any).__dbexBackupRows.find((r:any)=>r.id===recordId);r.integrity='match';r.verifiedAt=Date.now();return r},
       async forgetBackup(id:string,recordId:string){calls.push({action:'forgetBackup',id,recordId});(window as any).__dbexBackupRows=(window as any).__dbexBackupRows.filter((r:any)=>r.id!==recordId)},
-      async restoreBackup(id:string,recordId:string,replace?:boolean){calls.push({action:'restoreBackup',id,recordId,replace});return true},
+      async restoreBackup(id:string,recordId:string,replace?:boolean,target?:unknown){calls.push({action:'restoreBackup',id,recordId,replace,target});return true},
       async restoreSqliteFile(id:string){calls.push({action:'restoreSqliteFile',id});return true},
       async redisBackup(id:string,request:any){calls.push({action:'redisBackup',id,request});return true},
       async refreshBackupJob(id:string,recordId:string){calls.push({action:'refreshBackupJob',id,recordId});return (window as any).__dbexBackupRows.find((r:any)=>r.id===recordId)},
-      async runNativeTool(id:string,task:string,database:string,entity?:string,options?:unknown){calls.push({action:'runNativeTool',id,task,database,entity,options});return true},
+      async runNativeTool(id:string,task:string,database:string,entity?:string,options?:unknown,restore?:unknown){calls.push({action:'runNativeTool',id,task,database,entity,options,restore});return true},
       async startNativeCli(id:string,database:string){calls.push({action:'startNativeCli',id,database})},
       async readNativeCli(){return {output:'fixture SQL result',status:'ready',running:false,closed:false}},
       async sendNativeCli(id:string,sql:string){calls.push({action:'sendNativeCli',id,sql})},
@@ -5283,4 +5283,16 @@ test('B9 Redis backup center offers explicit archive scope without overwriting b
  await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.find((c:any)=>c.action==='redisBackup'))).toMatchObject({request:{direction:'backup',database:'0',pattern:'app:*'}})
  await expect(panel.getByLabel('允许覆盖同名 Key',{exact:true})).not.toBeChecked()
  await expect(panel.getByRole('button',{name:'恢复 Key 存档',exact:true})).toBeDisabled()
+})
+
+test('B9 Mongo recovery history can preflight a remapped namespace without unlocking writes',async({page})=>{
+ await connect(page,'Mongo Local')
+ await page.evaluate(()=>{(window as any).__dbexBackupRows=[{id:'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee',kind:'mongodb',format:'archive',connectionName:'Fixture',host:'127.0.0.1',database:'app',entity:'users',direction:'backup',state:'completed',startedAt:Date.now(),file:'/tmp/fixture.archive',review:{bytes:42,sha256:'a'.repeat(64),gzip:true,modifiedMs:1}}]})
+ await page.getByRole('button',{name:'备份管理',exact:true}).click()
+ const panel=page.getByRole('dialog',{name:'备份管理',exact:true})
+ await panel.getByLabel('恢复目标数据库',{exact:true}).fill('recovery')
+ await panel.getByLabel('恢复目标集合',{exact:true}).fill('users_copy')
+ await expect(panel.getByRole('button',{name:'从记录恢复',exact:true})).toBeDisabled()
+ await panel.getByRole('button',{name:'恢复预检',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='restoreBackup').at(-1))).toMatchObject({target:{database:'recovery',entity:'users_copy',checkOnly:true}})
 })

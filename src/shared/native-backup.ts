@@ -34,3 +34,28 @@ export function sqlBackupArgs(options:SqlBackupOptions):string[]{
   options.triggers?'--triggers':'--skip-triggers',options.dropTable?'--add-drop-table':'--skip-add-drop-table',
   ...(options.routines?['--routines']:[]),...(options.events?['--events']:[])]
 }
+
+export interface MongoRestorePlan{sourceDatabase:string;sourceEntity?:string;mode:'check'|'restore'}
+function restoreDb(v:unknown){
+ if(typeof v!=='string'||!v||new TextEncoder().encode(v).length>63||!(/^[\p{L}\p{N}_-]+$/u.test(v))||v.startsWith('-')||['admin','config','local'].includes(v.toLowerCase()))throw Error('NATIVE_BACKUP: MongoDB 恢复命名空间无效')
+ return v
+}
+function restoreEntity(v:unknown){
+ if(v===undefined)return undefined
+ if(typeof v!=='string'||!v||v!==v.trim()||new TextEncoder().encode(v).length>200||v.startsWith('-')||v.startsWith('system.')||/[\u0000-\u001f\u007f*?$\\]/.test(v))throw Error('NATIVE_BACKUP: MongoDB 恢复命名空间无效')
+ return v
+}
+export function normalizeMongoRestore(task:NativeToolTask,database:string,entity:string|undefined,input:unknown):MongoRestorePlan|undefined{
+ if(input===undefined)return undefined
+ if(task!=='mongo-restore'||!input||typeof input!=='object'||Array.isArray(input))throw Error('NATIVE_BACKUP: MongoDB 恢复命名空间无效')
+ const p=input as Record<string,unknown>
+ if((p.mode!=='check'&&p.mode!=='restore')||Object.keys(p).some(k=>!['sourceDatabase','sourceEntity','mode'].includes(k)))throw Error('NATIVE_BACKUP: MongoDB 恢复命名空间无效')
+ restoreDb(database);const target=restoreEntity(entity),sourceDatabase=restoreDb(p.sourceDatabase),sourceEntity=restoreEntity(p.sourceEntity)
+ if((target===undefined)!==(sourceEntity===undefined))throw Error('NATIVE_BACKUP: MongoDB 恢复命名空间无效')
+ return {sourceDatabase,sourceEntity,mode:p.mode}
+}
+export function mongoRestoreNamespaces(database:string,entity:string|undefined,plan:MongoRestorePlan){
+ const p=normalizeMongoRestore('mongo-restore',database,entity,plan)!
+ const from=p.sourceDatabase+'.'+(p.sourceEntity??'*'),to=database+'.'+(entity??'*')
+ return {from,to,args:['--nsInclude='+from,...(from!==to?['--nsFrom='+from,'--nsTo='+to]:[])]}
+}

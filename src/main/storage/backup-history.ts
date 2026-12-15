@@ -32,7 +32,7 @@ export function normalizeBackupHistory(input:unknown):BackupRecord[]{
   const integrity=v.integrity===undefined?undefined:String(v.integrity)
   if(integrity&&!['match','changed','missing','unavailable'].includes(integrity))throw fail()
   if(v.sourceId!==undefined&&!uuid(v.sourceId))throw fail()
-  return {id:v.id,kind,connectionId:v.connectionId as string|undefined,sessionId:v.sessionId,connectionName:text(v.connectionName,500),host:text(v.host,1500),database:text(v.database,256),entity:opt(v.entity,256),direction:v.direction as BackupRecord['direction'],format:v.format as BackupRecord['format'],state:v.state as BackupState,startedAt:time(v.startedAt),endedAt:maybeTime(v.endedAt),file:path(v.file),outputFile:path(v.outputFile),review:review(v.review),options,sourceId:v.sourceId as string|undefined,disk:opt(v.disk,200),serverFile:opt(v.serverFile,200),serverJob:opt(v.serverJob,160),serverStatus:opt(v.serverStatus,100),targetEntity:opt(v.targetEntity,256),pattern:opt(v.pattern,1024),read:maybeCount(v.read),committed:maybeCount(v.committed),skipped:maybeCount(v.skipped),error:opt(v.error,512),integrity:integrity as BackupIntegrity|undefined,verifiedAt:maybeTime(v.verifiedAt)}
+  return {id:v.id,kind,connectionId:v.connectionId as string|undefined,sessionId:v.sessionId,connectionName:text(v.connectionName,500),host:text(v.host,1500),database:text(v.database,256),entity:opt(v.entity,256),sourceDatabase:opt(v.sourceDatabase,256),sourceEntity:opt(v.sourceEntity,256),direction:v.direction as BackupRecord['direction'],format:v.format as BackupRecord['format'],state:v.state as BackupState,startedAt:time(v.startedAt),endedAt:maybeTime(v.endedAt),file:path(v.file),outputFile:path(v.outputFile),review:review(v.review),options,sourceId:v.sourceId as string|undefined,disk:opt(v.disk,200),serverFile:opt(v.serverFile,200),serverJob:opt(v.serverJob,160),serverStatus:opt(v.serverStatus,100),targetEntity:opt(v.targetEntity,256),pattern:opt(v.pattern,1024),read:maybeCount(v.read),committed:maybeCount(v.committed),skipped:maybeCount(v.skipped),error:opt(v.error,512),integrity:integrity as BackupIntegrity|undefined,verifiedAt:maybeTime(v.verifiedAt)}
  })
 }
 /** Encrypted IO supplied by main. Persist running before any external work,
@@ -60,7 +60,7 @@ export class BackupHistory{
   return this.change(rows=>{
    const r:BackupRecord={...draft,id:randomUUID(),state:'running',startedAt:Date.now()}
    rows.unshift(r)
-   while(rows.length>200){const i=rows.findLastIndex(x=>x.state!=='running'&&x.state!=='submitted');if(i<0)throw fail();rows.splice(i,1)}
+   while(rows.length>200){let i=rows.length-1;while(i>=0&&(rows[i]!.state==='running'||rows[i]!.state==='submitted'))i--;if(i<0)throw fail();rows.splice(i,1)}
    return {rows,value:r.id}
   })
  }
@@ -71,13 +71,13 @@ export class BackupHistory{
   return this.change(rows=>{const r=rows.find(x=>x.id===id);if(!r||r.state==='running'||r.state==='submitted')throw fail();return {rows:rows.filter(x=>x.id!==id),value:undefined}})
  }
 }
-export async function recordedBackup<T>(history:BackupHistory,draft:BackupDraft,work:()=>Promise<{value:T;patch?:Parameters<BackupHistory['update']>[1]}>,failurePatch?:()=>Parameters<BackupHistory['update']>[1]):Promise<T>{
+export async function recordedBackup<T>(history:BackupHistory,draft:BackupDraft,work:()=>Promise<{value:T;patch?:Parameters<BackupHistory['update']>[1]}>,failurePatch?:(error:unknown)=>Parameters<BackupHistory['update']>[1]):Promise<T>{
  const id=await history.begin(draft)
  let result:{value:T;patch?:Parameters<BackupHistory['update']>[1]}
  try{result=await work()}catch(e){
   // A native restore can partially commit. Treat the result conservatively,
   // even when the exact native failure point is unavailable.
-  try{await history.update(id,{state:draft.direction==='restore'||draft.kind==='clickhouse'?'uncertain':'failed',endedAt:Date.now(),error:'BACKUP_OPERATION_FAILED',...failurePatch?.()})}catch{}
+  try{await history.update(id,{state:draft.direction==='restore'||draft.kind==='clickhouse'?'uncertain':'failed',endedAt:Date.now(),error:'BACKUP_OPERATION_FAILED',...failurePatch?.(e)})}catch{}
   throw e
  }
  try{await history.update(id,{state:'completed',endedAt:Date.now(),...result.patch})}

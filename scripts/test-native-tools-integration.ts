@@ -79,6 +79,15 @@ try{
   await runNativeTool(join(fixture,'bin','mongorestore'),'mongo-restore',mongoConfig,database,'items',compressed,signal,undefined,undefined,mongoReview)
   assert.equal((await db.collection('items').findOne({_id:id}))?.value.toString(),'9223372036854775807')
   console.log('B9 MongoDB selected-collection Gzip archive restored')
+  const recoveryDb='dbex_native_recovery'
+  try{
+   const plan={sourceDatabase:database,sourceEntity:'items',mode:'check' as const}
+   await runNativeTool(join(fixture,'bin','mongorestore'),'mongo-restore',mongoConfig,recoveryDb,'items_copy',compressed,signal,undefined,undefined,mongoReview,plan)
+   assert.equal(await mongoClient.db(recoveryDb).collection('items_copy').countDocuments(),0)
+   await runNativeTool(join(fixture,'bin','mongorestore'),'mongo-restore',mongoConfig,recoveryDb,'items_copy',compressed,signal,undefined,undefined,mongoReview,{...plan,mode:'restore'})
+   assert.equal((await mongoClient.db(recoveryDb).collection('items_copy').findOne({_id:id}))?.value.toString(),'9223372036854775807')
+   console.log('B9 Mongo native dry-run and remapped recovery namespace passed')
+  }finally{await mongoClient.db(recoveryDb).dropDatabase().catch(()=>{})}
   const manager=new SessionManager()
   try{
     const sql=await manager.connect({...mysqlConfig,database})

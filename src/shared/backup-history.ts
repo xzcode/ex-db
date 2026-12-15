@@ -5,12 +5,13 @@ export type BackupState='running'|'completed'|'failed'|'uncertain'|'submitted'
 export type BackupIntegrity='match'|'changed'|'missing'|'unavailable'
 export interface BackupRecord{
  id:string;kind:DatabaseKind;connectionId?:string;sessionId:string;connectionName:string;host:string;database:string;entity?:string
- direction:'backup'|'restore';format:BackupFormat;state:BackupState;startedAt:number;endedAt?:number
+ direction:'backup'|'restore';format:BackupFormat;state:BackupState;startedAt:number;endedAt?:number;sourceDatabase?:string;sourceEntity?:string
  file?:string;review?:NativeInputReview;options?:NativeBackupOptions;sourceId?:string;outputFile?:string
  disk?:string;serverFile?:string;serverJob?:string;serverStatus?:string;targetEntity?:string
  pattern?:string;read?:number;committed?:number;skipped?:number;error?:string;integrity?:BackupIntegrity;verifiedAt?:number
 }
 export type BackupDraft=Omit<BackupRecord,'id'|'state'|'startedAt'|'endedAt'>
+export interface MongoHistoryTarget{database:string;entity?:string;checkOnly?:boolean}
 export interface RedisBackupRequest{direction:'backup'|'restore';database:string;pattern?:string;replace?:boolean}
 export interface RedisArchiveSummary{records:number;expires:number;types:Record<string,number>}
 export function normalizeRedisBackupRequest(input:unknown):RedisBackupRequest{
