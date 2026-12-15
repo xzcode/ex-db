@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto'
+import {executeMongoMaintenance} from './database-maintenance'
 import {executeMongoAccount,nativeMongoAccountDriver} from './mongo-account-admin'
 import {verifiedGridFs,gridFsFileFilter,deleteGridFs} from './mongo-gridfs'
 import {mongoReadStages} from '../../shared/mongo-read-stages'
@@ -265,6 +266,7 @@ export class MongoOperations {
   }
   private async run(operation: MongoOperation, context: OperationContext, signal: AbortSignal): Promise<OperationResult> {
     if(operation.action==='mongo.accountCatalog'||operation.action==='mongo.accountDetail'||operation.action==='mongo.changeAccount')return executeMongoAccount(operation,{...context,signal},nativeMongoAccountDriver(this.client,signal))
+    if(operation.action==='mongo.maintenance')return executeMongoMaintenance(operation,{...context,signal},{exists:async(db,collection)=>{const rows=await this.client.db(db).listCollections({name:collection},{nameOnly:false,batchSize:2,timeoutMS:TIMEOUT_MS,signal}).toArray();return rows.length===1&&rows[0]?.type==='collection'&&!rows[0]?.options?.timeseries&&!rows[0]?.options?.capped&&!rows[0]?.options?.encryptedFields&&!rows[0]?.options?.clusteredIndex},command:(db,cmd)=>this.client.db(db).command(cmd,{signal,timeoutMS:TIMEOUT_MS,readPreference:'primary'})})
     const database = resourceName(operation.database, '数据库')
     if(operation.action==='mongo.gridfsList'){
       const {files}=await verifiedGridFs(this.client,database,operation.entity,signal)

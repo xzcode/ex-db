@@ -12,10 +12,14 @@ B8 candidate 1d1c2c9 passed the integrated CI (415 tests passed, 6 skipped in th
 
 ## Remaining B9 work
 
-2. Engine-native maintenance (MySQL/MariaDB check/analyze/optimize/repair with engine-specific support, SQLite checks and maintenance, MongoDB validation).
+2. Engine-native maintenance: implemented below; fresh CI pending.
 3. Persistent backup inventory, completion history, checksum verification and restore-from-history.
 4. Redis archive management, SQLite restore-as-new-file and ClickHouse backup job improvements.
 5. Recovery workflow, partial failures and native transport/tool compatibility refinement.
 6. Unified backup/maintenance UI and cumulative verification.
 
 B10 remains global UI/shortcuts. Suggested subsequent B11 native workflow gaps, B12 relationship diagrams, B13 automation remain proposals; no scope expansion into new database engines.
+
+## B9.2 Engine-native maintenance
+
+MySQL/MariaDB CHECK/ANALYZE/OPTIMIZE/REPAIR (InnoDB, MyISAM, MariaDB Aria; REPAIR only MyISAM/Aria), SQLite quick/integrity/foreign-key checks, ANALYZE/PRAGMA optimize/VACUUM, and MongoDB ordinary collection validate/full validate/compact without force. Database context menu, explicit object selection and native preview, confirmation for all modes, write unlock for mutations, no open transaction, preflight all targets, per-object native status and stop on failure/uncertainty. Existing timeouts apply and completed server writes cannot be rolled back by cancellation. Per-operation review budget is 100 selected objects. ClickHouse/Redis additions remain B9.4. Added compiler, preflight and real MySQL/MariaDB/SQLite/MongoDB fixtures and UI coverage. Fixed the B9.1 context-menu locator. Fresh CI pending.

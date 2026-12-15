@@ -1,3 +1,5 @@
+import {maintenanceWrites} from '../../shared/database-maintenance'
+import {executeSqliteMaintenance} from './database-maintenance'
 import {executeSqliteProgram} from './program-design'
 import {sqliteRebuildInfo,compileSqliteRebuild,needsSqliteRebuild} from '../../shared/sqlite-rebuild'
 import {createDesignStatements,designError,type ExistingColumn,type ExistingConstraint} from '../../shared/object-design'
@@ -189,11 +191,13 @@ export class SqliteOperations {
   execute(op:MysqlOperation,ctx:OperationContext):OperationResult{
     checkAborted(ctx.signal)
     const policy=op.action==='mysql.query'?inspectSqliteSql(op.sql):undefined
-    const writing=policy?.mode==='write'||['program.save','program.drop','mysql.alterTable','mysql.createTable','mysql.begin','mysql.commit','mysql.insert','mysql.insertBatch','mysql.update','mysql.updateBatch','mysql.delete','mysql.deleteBatch','mysql.import'].includes(op.action)
+    const writing=op.action==='sqlite.maintenance'?maintenanceWrites(op):policy?.mode==='write'||['program.save','program.drop','mysql.alterTable','mysql.createTable','mysql.begin','mysql.commit','mysql.insert','mysql.insertBatch','mysql.update','mysql.updateBatch','mysql.delete','mysql.deleteBatch','mysql.import'].includes(op.action)
+    if(op.action==='sqlite.maintenance'&&this.transaction)throw Error('TRANSACTION_ACTIVE: 当前已有未完成事务')
     if(writing){requireWrite(ctx);this.writable();this.db.exec('PRAGMA query_only=OFF')}
     try{
       switch(op.action){
         case 'program.list':case 'program.load':case 'program.save':case 'program.drop':return executeSqliteProgram(this.db,op,ctx,this.transaction)
+        case 'sqlite.maintenance':return executeSqliteMaintenance(op,ctx,{transactionActive:this.transaction,read:sql=>this.result(sql,[],500),write:sql=>this.db.exec(sql)})
         case 'mysql.tableDesign':return {...emptyResult(''),tableDesign:this.tableDesign(op.database,op.entity)}
         case 'mysql.alterTable':{
           if(this.transaction)throw Error('TRANSACTION_ACTIVE: 当前已有未完成事务')

@@ -177,6 +177,7 @@ export interface OperationResult extends DataPreview {
   sqlTraceTruncated?:boolean
   serverProfile?:import('./server-profile').ServerColumnProfile
   objectBatch?:import('./object-batch').ObjectBatchResult
+  maintenance?:import('./database-maintenance').MaintenanceReport
   objectCapabilities?: import('./relational-capabilities').RelationalObjectCapabilities
 }
 interface Confirmed { confirmed?: boolean }
@@ -186,6 +187,8 @@ export interface SqlGridDelete {key:SqlRow;original:SqlRow}
 export interface SqlGridEdit extends SqlGridDelete {changes:SqlRow}
 export interface MongoGridEdit {original:string;document:string}
 export type MysqlOperation =
+  | import('./database-maintenance').MysqlMaintenance
+  | import('./database-maintenance').SqliteMaintenance
   | import('./mysql-account-admin').MysqlAccountOperation
   | import('./program-design').ProgramOperation
   | ({action:'mariadb.object';view:'sequence'|'history'|'partitions';limit?:number;offset?:number} & Entity)
@@ -220,6 +223,7 @@ export interface MongoFindSettings {hint?:string;collation?:string;batchSize?:nu
 export type MongoExplainQuery = {mode:'find';filter?:string;projection?:string;sort?:string;offset?:number;limit?:number;settings?:MongoFindSettings}|{mode:'aggregate';pipeline:string;limit?:number}
 export type MongoScriptWriteMethod='updateOne'|'updateMany'|'replaceOne'|'deleteOne'|'deleteMany'|'findOneAndUpdate'|'findOneAndReplace'|'findOneAndDelete'
 export type MongoOperation =
+  | import('./database-maintenance').MongoMaintenance
   | import('./mongo-account-admin').MongoAdminOperation
   | ({ action: 'mongo.createDatabase'; database: string; initialCollection: string } & Confirmed)
   | ({ action: 'mongo.dropDatabase'; database: string } & Confirmed)

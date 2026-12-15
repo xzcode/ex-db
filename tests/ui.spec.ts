@@ -182,6 +182,10 @@ async function installBridge(page: Page) {
         if(op.action==='mongo.collectionDesign')return {columns:[],rows:[],collectionDesign:{database:op.database,entity:op.entity,revision:'fixture-collection',identity:'fixture-id',settings:{validator:'{}',validationLevel:'strict',validationAction:'error'},options:'{}',indexes:['{"name":"_id_","key":{"_id":1}}'],writable:true}}
         if(op.action==='mongo.alterCollection')return {columns:[],rows:[],message:'集合结构已保存'}
         if(op.action==='redis.createKey'||op.action==='redis.designKey'||op.action==='redis.editMember')return {columns:[],rows:[],message:'操作已完成'}
+        if(['mysql.maintenance','sqlite.maintenance','mongo.maintenance'].includes(op.action)){
+          const targets=op.tables||op.collections||['main']
+          return {columns:[],rows:[],queryReadOnly:true,maintenance:{mode:op.mode,total:targets.length,items:targets.map((target:string)=>({target,state:'ok',messages:['status: OK']})),remaining:[]}}
+        }
         if(op.action==='clickhouse.accountCatalog'){
           const accounts=(op.kind==='user'?[{kind:'user',name:'default',id:'11111111-2222-3333-4444-555555555555',storage:'users_xml',protected:true},{kind:'user',name:'reader',id:'22222222-2222-3333-4444-555555555555',storage:'local_directory',protected:false}]:[{kind:'role',name:'reporting',id:'33333333-2222-3333-4444-555555555555',storage:'local_directory',protected:false}])
           return {columns:[],rows:[],queryReadOnly:true,chAccountPage:{current:'default',kind:op.kind,accounts}}
@@ -5219,9 +5223,8 @@ test('B9 backup dialog selects exact SQL objects, schema-only and compressed out
  await connect(page,'MySQL Local')
  const db=page.locator('.resource-node[data-object-kind="database"]').filter({hasText:'app'}).first()
  await db.click({button:'right'})
- const menu=page.locator('.context-menu:visible')
- // Existing database-level native-tool menu remains the entry point.
- await menu.getByRole('button',{name:/备份数据库.*恢复数据库/}).click()
+ const menu=page.locator('.database-context-menu:visible')
+ await menu.getByRole('button',{name:/外部工具/}).click()
  const panel=page.getByRole('dialog',{name:'外部工具',exact:true})
  await panel.getByLabel('备份或恢复范围',{exact:true}).selectOption('objects')
  await expect(panel.getByRole('button',{name:'确认执行',exact:true})).toBeDisabled()
@@ -5231,4 +5234,20 @@ test('B9 backup dialog selects exact SQL objects, schema-only and compressed out
  await panel.getByLabel('Gzip 压缩',{exact:true}).check()
  await panel.getByRole('button',{name:'确认执行',exact:true}).click()
  await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='runNativeTool').at(-1))).toMatchObject({task:'mysql-backup',database:'app',options:{kind:'sql',mode:'schema',tables:['users'],triggers:true,routines:false,events:false,dropTable:false,gzip:true}})
+})
+
+test('B9 native maintenance reviews selected tables and requires writes for analysis',async({page})=>{
+ await connect(page,'MySQL Local')
+ await page.locator('.resource-node[data-object-kind="database"]').filter({hasText:'app'}).first().click({button:'right'})
+ await page.locator('.database-context-menu:visible').getByRole('button',{name:/数据库维护/}).click()
+ const panel=page.getByRole('dialog',{name:'数据库维护',exact:true}),run=panel.getByRole('button',{name:'确认执行',exact:true})
+ await expect(run).toBeDisabled()
+ await panel.getByLabel('users',{exact:true}).check()
+ await expect(panel.locator('.maintenance-details pre').first()).toContainText('CHECK TABLE')
+ await panel.getByLabel('维护操作',{exact:true}).selectOption('analyze')
+ await expect(run).toBeDisabled()
+ await panel.getByRole('button',{name:'启用写入',exact:true}).click()
+ await run.click()
+ await expect(panel.locator('.maintenance-result')).toContainText('status: OK')
+ await expect(run).toBeDisabled()
 })

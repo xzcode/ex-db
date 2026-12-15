@@ -1,3 +1,4 @@
+import {executeMysqlMaintenance} from './database-maintenance'
 import {executeMysqlAccount} from './mysql-account-admin'
 import {validateSqlEditValue} from '../../shared/sql-edit-validation'
 import {normalizeObjectBatch,objectBatchError,type ObjectBatchResult} from '../../shared/object-batch'
@@ -183,6 +184,7 @@ export class MysqlOperations {
         if(more)data.values=data.values.slice(0,limit)
         return {...this.result(data),nextOffset:more&&!this.closed?offset+data.values.length:undefined}
       }
+      case 'mysql.maintenance':return executeMysqlMaintenance(this.kind,operation,{...context,signal},{transactionActive:this.transaction,query:async(sql,params,limit,prepared)=>{const r=this.result(await this.query(sql,params,signal,limit,prepared,true));return {rows:r.rawRows||[],truncated:r.truncated}}})
       case 'mysql.objectBatch':return this.objectBatch(operation,context,signal)
       case 'mysql.renameTable':{
         requireWrite(context)
