@@ -8,6 +8,7 @@ import {redisConsoleSuggestions,redisConsoleSignature} from '../../shared/redis-
 import {mongoConstructors} from '../../shared/mongo-query-script'
 import {mongoCollectionSignatures,mongoCursorSignatures,type MongoSignature} from '../../shared/mongo-completion'
 import { preferences } from '../preferences'
+import {matchesShortcut,visibleModal} from '../shortcuts'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as monaco from 'monaco-editor/editor/editor.api'
 import 'monaco-editor/editor/browser/coreCommands'
@@ -122,6 +123,20 @@ function applyOptions(){
  const model=editor?.getModel()
  if(model&&model.getLanguageId()!==activeLanguage())monaco.editor.setModelLanguage(model,activeLanguage())
 }
+function editorShortcut(event:KeyboardEvent){
+ if(event.defaultPrevented||visibleModal()&&!(event.target instanceof Element&&event.target.closest('[role=dialog],.modal-backdrop')))return
+ const execute=matchesShortcut(event,'execute')||props.queryShortcuts&&matchesShortcut(event,'executeAlternate')
+ const current=props.queryShortcuts&&matchesShortcut(event,'executeCurrent'),stop=props.queryShortcuts&&matchesShortcut(event,'stopQuery'),select=props.queryShortcuts&&matchesShortcut(event,'selectStatement')
+ if(!execute&&!current&&!stop&&!select)return
+ event.preventDefault();event.stopPropagation()
+ if(execute)emit('execute')
+ else if(current)emit('executeCurrent')
+ else if(stop)emit('stop')
+ else if(props.language==='sql'){
+  const model=editor?.getModel(),pos=editor?.getPosition();if(!model||!pos)return
+  try{const offset=model.getOffsetAt(pos),spans=sqlStatements(model.getValue(),props.sqlDialect),span=spans.find(s=>offset>=s.start&&offset<=s.end)||spans.find(s=>s.start>offset)||spans.at(-1);if(span){const start=model.getPositionAt(span.start),end=model.getPositionAt(span.end);editor?.setSelection(new monaco.Range(start.lineNumber,start.column,end.lineNumber,end.column))}}catch{/* incomplete SQL */}
+ }
+}
 onMounted(() => {
   if (!host.value) return
   editor = monaco.editor.create(host.value, {
@@ -133,17 +148,7 @@ onMounted(() => {
   })
   applyTheme(); applyOptions()
   change = editor.onDidChangeModelContent(() => emit('update:modelValue', editor!.getValue()))
-  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => emit('execute'))
-  if(props.queryShortcuts){
-   editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyR,()=>emit('execute'))
-   editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyR,()=>emit('executeCurrent'))
-   editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyT,()=>emit('stop'))
-   editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyE,()=>{
-    if(props.language!=='sql')return
-    const model=editor?.getModel(),pos=editor?.getPosition();if(!model||!pos)return
-    try{const offset=model.getOffsetAt(pos),spans=sqlStatements(model.getValue(),props.sqlDialect),span=spans.find(s=>offset>=s.start&&offset<=s.end)||spans.find(s=>s.start>offset)||spans.at(-1);if(span){const start=model.getPositionAt(span.start),end=model.getPositionAt(span.end);editor?.setSelection(new monaco.Range(start.lineNumber,start.column,end.lineNumber,end.column))}}catch{/* incomplete text stays selected as before */}
-   })
-  }
+  host.value.addEventListener('keydown',editorShortcut,true)
   function provider(language:string){
     return monaco.languages.registerCompletionItemProvider(language,{
       triggerCharacters:language==='sql'?['.',' ']:language==='dbex-mongo-script'?['.','$','"',"'"]:language==='dbex-redis-command'?[' ']:['$','"'],
@@ -259,6 +264,7 @@ watch(() => props.language,applyOptions)
 watch(preferences,()=>{applyTheme();applyOptions()},{deep:true})
 watch(() => props.readonly, value => editor?.updateOptions({ readOnly: value }))
 onBeforeUnmount(() => {
+  host.value?.removeEventListener('keydown',editorShortcut,true)
   observer?.disconnect(); completion.forEach(item=>item.dispose()); change?.dispose()
   const model = editor?.getModel(); editor?.dispose(); model?.dispose()
 })

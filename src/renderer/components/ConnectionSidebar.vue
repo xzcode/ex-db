@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { t } from '../i18n'
+import {bindingLabel} from '../shortcuts'
 import type { ConnectionAppearancePatch, SavedConnection, SessionInfo } from '../../shared/types'
 import {databaseCapabilities} from '../../shared/database-capabilities'
 import { colorStyle } from '../../shared/connection-appearance'
@@ -15,7 +16,9 @@ const emit = defineEmits<{
   edit: [connection: SavedConnection]; remove: [connection: SavedConnection]; import: []; export: [id?: string];
   appearance: [id: string, patch: ConnectionAppearancePatch]; resourceMenu:[event:MouseEvent,sessionId:string]; createDatabase:[sessionId:string]; refreshResources:[sessionId:string]; collapseAll:[]; locate:[]
 }>()
-const refreshShortcut=/Mac/.test(navigator.platform)?'⌘ R':'Ctrl+R'
+const refreshShortcut=computed(()=>bindingLabel('refresh'))
+const navigationInput=ref<HTMLInputElement>()
+function focusSearch(){navigationInput.value?.focus();navigationInput.value?.select()}
 const filter = ref('')
 const filtersOpen=ref(false),engineFilter=ref<DatabaseKind|'all'>('all'),starredOnly=ref(false),activeOnly=ref(false),flatten=ref(false)
 const engines:DatabaseKind[]=['mysql','mariadb','mongodb','redis','sqlite','clickhouse']
@@ -34,7 +37,7 @@ function reveal(sessionId:string){
  if(connection?.group)collapsed.value=collapsed.value.filter(g=>g!==connection.group)
  expandSession(sessionId)
 }
-defineExpose({reveal})
+defineExpose({reveal,focusSearch})
 function toggleStar(c:SavedConnection){if(!props.busy&&!c.locked)emit('appearance',c.id,{starred:!c.starred})}
 
 const managerOpen=ref(false),managerFilter=ref('')
@@ -245,7 +248,7 @@ function dropGroup(event: DragEvent, group: string) {
   emit('appearance', id, { group: group || null })
 }
 function outside(event: PointerEvent) { if(groupMenu.value&&!groupMenuHost.value?.contains(event.target as Node))groupMenu.value=undefined; if(rootMenu.value&&!rootHost.value?.contains(event.target as Node))rootMenu.value=undefined; if (menu.value && !menuHost.value?.contains(event.target as Node)&&!colorHost.value?.contains(event.target as Node)) closeMenu() }
-function key(event: KeyboardEvent) { if((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='r'&&(rootMenu.value||(event.target instanceof Element&&!!event.target.closest('.connection-sidebar')))){event.preventDefault();rootAction('refresh');return} if(event.key==='Escape'&&rootMenu.value){rootMenu.value=undefined;return}if(event.key==='Escape'&&groupMenu.value){groupMenu.value=undefined;return}if(event.key==='Escape'&&newGroupOpen.value){if(!groupSaving.value)newGroupOpen.value=false;return}if(event.key==='Escape'&&managerOpen.value){managerOpen.value=false;return} if (event.key === 'Escape') {if(colorMenu.value){closeColorMenu();menuHost.value?.querySelector<HTMLButtonElement>('.context-color-trigger')?.focus();return}closeMenu(); groupTarget.value = undefined } }
+function key(event: KeyboardEvent) { if(event.key==='Escape'&&rootMenu.value){rootMenu.value=undefined;return}if(event.key==='Escape'&&groupMenu.value){groupMenu.value=undefined;return}if(event.key==='Escape'&&newGroupOpen.value){if(!groupSaving.value)newGroupOpen.value=false;return}if(event.key==='Escape'&&managerOpen.value){managerOpen.value=false;return} if (event.key === 'Escape') {if(colorMenu.value){closeColorMenu();menuHost.value?.querySelector<HTMLButtonElement>('.context-color-trigger')?.focus();return}closeMenu(); groupTarget.value = undefined } }
 onMounted(() => {
   loadGroups();window.addEventListener('storage',groupStorageChanged)
   try{const saved=JSON.parse(localStorage.getItem(navKey)||'{}');flatten.value=saved.flatten===true}catch{}
@@ -261,7 +264,7 @@ onBeforeUnmount(() => { window.removeEventListener('storage',groupStorageChanged
 <template>
   <aside class="sidebar connection-sidebar" @contextmenu.prevent="showRootMenu">
     <div class="sidebar-label"><span>{{ t('连接列表') }}</span><div class="sidebar-heading-actions"><button class="ghost-icon" :title="t('管理连接')" :aria-label="t('管理连接')" :disabled="busy" @click="rootAction('manage')">⚙</button><button class="ghost-icon" :title="t('＋ 新建连接')" :aria-label="t('＋ 新建连接')" :disabled="busy" @click="emit('create')">+</button><button class="ghost-icon" :title="t('刷新连接')" :disabled="busy" @click="emit('refresh')">↻</button></div></div>
-    <div class="sidebar-search navigation-search"><div class="navigation-search-input"><input v-model="filter" :aria-label="t('筛选连接')" :placeholder="t('搜索连接 / 已加载对象')" /><button v-if="filter" type="button" class="ghost-icon" :title="t('清除搜索')" :aria-label="t('清除搜索')" @click="filter=''">×</button></div>
+    <div class="sidebar-search navigation-search"><div class="navigation-search-input"><input ref="navigationInput" v-model="filter" :aria-label="t('筛选连接')" :placeholder="t('搜索连接 / 已加载对象')" /><button v-if="filter" type="button" class="ghost-icon" :title="t('清除搜索')" :aria-label="t('清除搜索')" @click="filter=''">×</button></div>
       <div class="navigation-tools"><button type="button" class="ghost-icon" :class="{selected:filtersOpen||filterActive}" :aria-expanded="filtersOpen" :title="t('导航筛选')" :aria-label="t('导航筛选')" @click="filtersOpen=!filtersOpen"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 3h12L10 8v5l-4-2V8Z"/></svg></button><button type="button" class="ghost-icon" :class="{selected:starredOnly}" :aria-pressed="starredOnly" :title="t('仅收藏连接')" :aria-label="t('仅收藏连接')" @click="starredOnly=!starredOnly">{{starredOnly?'★':'☆'}}</button><button type="button" class="ghost-icon" :disabled="busy||!canLocate" :title="t('定位当前对象')" :aria-label="t('定位当前对象')" @click="emit('locate')"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="4.5"/><circle cx="8" cy="8" r="1.5"/><path d="M8 0v3m0 10v3M0 8h3m10 0h3"/></svg></button><button type="button" class="ghost-icon" :title="t('折叠全部')" :aria-label="t('折叠全部')" :disabled="busy" @click="collapseAll"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 6h10M5 3h6M3 10h10M5 13h6"/></svg></button></div>
       <div v-if="filtersOpen" class="navigation-filters"><label class="inline-field">{{t('数据库类型')}}<select v-model="engineFilter" :aria-label="t('导航数据库类型')"><option value="all">{{t('全部')}}</option><option v-for="kind in engines" :key="kind" :value="kind">{{kind}}</option></select></label><label class="inline-field"><input type="checkbox" v-model="activeOnly"/>{{t('仅活动对象')}}</label><label class="inline-field"><input type="checkbox" v-model="flatten"/>{{t('扁平连接显示')}}</label><button class="btn secondary small" @click="clearFilters">{{t('清除筛选')}}</button></div>
       <small v-if="filter.trim()" class="navigation-search-hint">{{t('仅搜索已加载的对象，不自动连接或扫描数据库。')}}</small>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {matchesShortcut,bindingLabel,visibleModal} from '../shortcuts'
 import {displayOperationError,isConfirmationCancelled} from "../../shared/confirmation-cancel"
 import {computed,nextTick,onMounted,onBeforeUnmount,ref,watch,shallowRef} from 'vue'
 import {t,localize} from '../i18n'
@@ -497,6 +498,7 @@ async function discardAndClose(){
 }
 defineExpose({requestClose})
 function shortcut(event:KeyboardEvent){
+ if(event.defaultPrevented||event.isComposing||event.repeat||visibleModal())return
  if(!props.active||editDialogOpen.value||nameDialog.value||closeDialog.value||planDialog.value||pipelineDesigner.value||historyDialog.value||parameterDialog.value||targetDialog.value)return
  const digit=/^Digit([0-9])$/.exec(event.code)?.[1]||(/^[0-9]$/.test(event.key)?event.key:undefined)
  if(event.altKey&&!event.ctrlKey&&!event.metaKey&&digit!==undefined&&!busy.value){
@@ -504,9 +506,10 @@ function shortcut(event:KeyboardEvent){
   if(batchResults.value){if(batchResults.value.items[index])selectBatch(index)}else resultPanel.value?.selectNumber(index)
   return
  }
- if(!(event.metaKey||event.ctrlKey)||event.key.toLowerCase()!=='s')return
+ const saveAs=matchesShortcut(event,'saveQueryAs')
+ if(!saveAs&&!matchesShortcut(event,'saveQuery'))return
  event.preventDefault();event.stopPropagation()
- if(event.shiftKey)openSaveAs();else void save()
+ if(saveAs)openSaveAs();else void save()
 }
 onMounted(()=>window.addEventListener('keydown',shortcut,true))
 onBeforeUnmount(()=>{disposed=true;finishClose(false);if(busyTarget&&busyTarget!==props.session.id)emit('executionBusy',busyTarget,false);if(metadataTimer)clearTimeout(metadataTimer);window.removeEventListener('keydown',shortcut,true)})
@@ -663,7 +666,7 @@ async function exportQuery(format:'json'|'sql'){if(!currentId.value)return;await
  <section :class="['workbench','saved-query-editor',{'mongo-library':mode!=='sql'}]">
   <header class="workbench-header query-context-header"><div class="query-context-label"><strong>{{executionSession.name}}</strong><span> / </span><strong>{{database}}</strong><span v-if="!executionAvailable" class="danger-text"> · {{t('执行目标已断开')}}</span><span v-else-if="!isHomeTarget" class="muted-text" :title="session.name+' / '+homeDatabase"> · {{t('保存位置')}}: {{session.name}} / {{homeDatabase}}</span></div><div class="header-tools"><button class="btn secondary small" :disabled="busy||!loaded||executionSession.transaction||editDialogOpen" @click="openTarget">{{t('切换执行目标')}}</button><span v-if="executionSession.transaction" class="transaction-badge">{{ t('事务进行中') }}</span><button :class="['btn',executionSession.writable?'warning':'secondary']" :disabled="busy||!executionAvailable||sqlGridMode" @click="toggleWrite">{{ executionSession.writable?t('写入已启用 · 锁定'):t('只读 · 启用写入') }}</button></div></header>
   <div class="editor-toolbar query-object-toolbar">
-   <button class="btn primary small" :disabled="busy||!loaded||!canPersist" :title="'Ctrl / ⌘ + S'" @click="save()"><span aria-hidden="true">▣</span> {{ t('保存') }}</button>
+   <button class="btn primary small" :disabled="busy||!loaded||!canPersist" :title="bindingLabel('saveQuery')" @click="save()"><span aria-hidden="true">▣</span> {{ t('保存') }}</button>
    <button class="btn secondary small" :disabled="busy||!loaded" @click="beautify">{{ t('美化语句') }}</button><button v-if="mode==='sql'" class="btn secondary small" :disabled="busy||!loaded||sqlGridMode" @click="beautifySelection">{{t('美化选中语句')}}</button>
    <button class="btn secondary small" :disabled="busy||!loaded||!canPersist" @click="openSaveAs">{{ t('另存为') }}</button>
    <button class="btn secondary small" :disabled="busy||!currentId" @click="exportQuery('json')">{{ t('导出查询') }}</button>

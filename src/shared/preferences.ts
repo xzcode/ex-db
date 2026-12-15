@@ -1,3 +1,4 @@
+import {defaultShortcuts,normalizeShortcuts,type ShortcutBindings} from './shortcuts'
 import type { LanguagePreference } from './i18n'
 import { isLanguagePreference } from './i18n'
 import {isWorkspaceWindowId,PRIMARY_WORKSPACE} from './workspace-windows'
@@ -18,7 +19,7 @@ export type AppTheme=typeof themeChoices[number]
 export type ResolvedTheme=Exclude<AppTheme,'system'>
 export const isLightTheme=(theme:AppTheme|string)=>theme==='light'||theme==='soft-light'||theme==='classic-light'
 export interface AppPreferences {
-  theme:AppTheme; language:LanguagePreference; alwaysShowTabs:boolean;
+  theme:AppTheme; language:LanguagePreference; alwaysShowTabs:boolean; shortcuts:ShortcutBindings;
   startup:'welcome'|'lastConnection'|'workspace'; completion:boolean; autoCompletion:boolean; firstSuggestion:boolean;
   editor:EditorPreferences;
   records:{ mysqlPageSize:100|200|500; mariadbPageSize:100|200|500; clickhousePageSize:100|200|500; mongoPageSize:100|200|500; sqlitePageSize:100|200|500; fontFamily:typeof gridFonts[number]; fontSize:number; rowHeight:0|26|30|34|40; stripes:0|2|3; recordHistory:boolean };
@@ -29,7 +30,7 @@ export function syntaxDefaults(light:boolean):Record<SyntaxRole,string> {
  return light?{foreground:'#30343b',keyword:'#006dcc',comment:'#858585',string:'#c72545',number:'#07843c',background:'#ffffff'}:{foreground:'#d4d4d4',keyword:'#569cd6',comment:'#82956f',string:'#ce9178',number:'#b5cea8',background:'#1e1e1e'}
 }
 export function defaultPreferences():AppPreferences{
- return {theme:'dark',language:'system',alwaysShowTabs:true,startup:'welcome',completion:true,autoCompletion:true,firstSuggestion:true,
+ return {theme:'dark',language:'system',alwaysShowTabs:true,shortcuts:defaultShortcuts(),startup:'welcome',completion:true,autoCompletion:true,firstSuggestion:true,
  editor:{lineNumbers:true,folding:true,brackets:true,syntax:true,insertSpaces:true,tabSize:2,wordWrap:true,fontFamily:'default',fontSize:13,maxHighlightMB:11,customColors:false,colors:syntaxDefaults(false)},
  records:{mysqlPageSize:100,mariadbPageSize:100,clickhousePageSize:100,mongoPageSize:200,sqlitePageSize:100,fontFamily:'default',fontSize:12,rowHeight:0,stripes:2,recordHistory:true},recoverySeconds:0}
 }
@@ -43,7 +44,7 @@ export function normalizePreferences(value:unknown):AppPreferences{
  for(const key of syntaxRoles){const color=c[key];if(typeof color==='string'&&/^#[0-9a-f]{6}$/i.test(color))colors[key]=color.toLowerCase()}
  return {
  theme:choice(v.theme,themeChoices,d.theme),language:isLanguagePreference(v.language)?v.language:d.language,
- alwaysShowTabs:bool(v.alwaysShowTabs,d.alwaysShowTabs),startup:choice(v.startup,['welcome','lastConnection','workspace'] as const,d.startup),
+ shortcuts:normalizeShortcuts(v.shortcuts),alwaysShowTabs:bool(v.alwaysShowTabs,d.alwaysShowTabs),startup:choice(v.startup,['welcome','lastConnection','workspace'] as const,d.startup),
  completion:bool(v.completion,d.completion),autoCompletion:bool(v.autoCompletion,d.autoCompletion),firstSuggestion:bool(v.firstSuggestion,d.firstSuggestion),
  editor:{lineNumbers:bool(e.lineNumbers,d.editor.lineNumbers),folding:bool(e.folding,d.editor.folding),brackets:bool(e.brackets,d.editor.brackets),syntax:bool(e.syntax,d.editor.syntax),insertSpaces:bool(e.insertSpaces,d.editor.insertSpaces),tabSize:int(e.tabSize,2,1,8),wordWrap:bool(e.wordWrap,d.editor.wordWrap),fontFamily:choice(e.fontFamily,editorFonts,'default'),fontSize:int(e.fontSize,13,10,28),maxHighlightMB:int(e.maxHighlightMB,11,1,32),customColors:bool(e.customColors,false),colors},
  records:{mysqlPageSize:choice(r.mysqlPageSize,[100,200,500] as const,100),mariadbPageSize:choice(r.mariadbPageSize,[100,200,500] as const,100),clickhousePageSize:choice(r.clickhousePageSize,[100,200,500] as const,100),mongoPageSize:choice(r.mongoPageSize,[100,200,500] as const,200),sqlitePageSize:choice(r.sqlitePageSize,[100,200,500] as const,100),fontFamily:choice(r.fontFamily,gridFonts,'default'),fontSize:int(r.fontSize,12,10,22),rowHeight:choice(r.rowHeight,[0,26,30,34,40] as const,0),stripes:choice(r.stripes,[0,2,3] as const,2),recordHistory:bool(r.recordHistory,true)},

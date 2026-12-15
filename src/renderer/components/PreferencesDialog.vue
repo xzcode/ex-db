@@ -2,6 +2,8 @@
 import {displayOperationError} from "../../shared/confirmation-cancel"
 import { computed,onMounted,ref } from 'vue'
 import { t,localize,languages } from '../i18n'
+import {shortcutActions,shortcutConflicts,eventShortcut,shortcutLabel,type ShortcutAction} from '../../shared/shortcuts'
+import {isMacShortcut} from '../shortcuts'
 import { preferences,resolvedTheme,savePreferences } from '../preferences'
 import { defaultPreferences,normalizePreferences,normalizeNativePreferences,isLightTheme,syntaxDefaults,syntaxRoles,editorFonts,gridFonts,toolNames,type NativePreferences,type ToolName,type SyntaxRole } from '../../shared/preferences'
 import { bsonPalette,saveBsonPalette } from '../bson-preferences'
@@ -12,10 +14,21 @@ import { databaseTypes,normalizeDatabasePalette,newDatabasePalette,databaseTypeC
 import ConnectionColorPicker from './ConnectionColorPicker.vue'
 defineProps<{connectionBusy?:boolean}>()
 const emit=defineEmits<{close:[];createConnection:[];newWindow:[]}>()
-const tabs=[['general','常规','⚙'],['tabs','选项卡','▣'],['completion','代码补全','⌨'],['editor','编辑器','✎'],['records','记录','▦'],['colors','数据类型配色','◉'],['recovery','自动恢复','↶'],['tools','外部工具','ENV'],['advanced','高级','⚒']] as const
+const tabs=[['general','常规','⚙'],['tabs','选项卡','▣'],['shortcuts','快捷键','⌨'],['completion','代码补全','⌨'],['editor','编辑器','✎'],['records','记录','▦'],['colors','数据类型配色','◉'],['recovery','自动恢复','↶'],['tools','外部工具','ENV'],['advanced','高级','⚒']] as const
 type Tab=typeof tabs[number][0]
 const tab=ref<Tab>('general')
 const draft=ref(normalizePreferences(preferences.value))
+const shortcutErrors=computed(()=>shortcutConflicts(draft.value.shortcuts))
+const shortcutNotice=ref('')
+function captureShortcut(action:ShortcutAction,event:KeyboardEvent){
+ if(event.key==='Tab')return
+ event.stopPropagation();event.preventDefault()
+ if(event.key==='Escape'){(event.currentTarget as HTMLElement).blur();return}
+ if(['Control','Meta','Alt','Shift'].includes(event.key)||event.isComposing||event.repeat)return
+ const chord=eventShortcut(event,isMacShortcut())
+ if(!chord){shortcutNotice.value='此组合键不可用或由系统保留。';return}
+ draft.value.shortcuts[action]=chord;shortcutNotice.value=''
+}
 const native=ref<NativePreferences>({tools:{},diagnostics:false})
 const status=ref<Partial<Record<ToolName,boolean>>>({})
 const versions=ref<Partial<Record<ToolName,string>>>({})
@@ -46,6 +59,7 @@ function reset(){
  const d=defaultPreferences()
  if(tab.value==='general'){draft.value.theme=d.theme;draft.value.language=d.language}
  else if(tab.value==='tabs'){draft.value.alwaysShowTabs=d.alwaysShowTabs;draft.value.startup=d.startup}
+ else if(tab.value==='shortcuts'){draft.value.shortcuts=d.shortcuts;shortcutNotice.value=''}
  else if(tab.value==='completion'){draft.value.completion=d.completion;draft.value.autoCompletion=d.autoCompletion;draft.value.firstSuggestion=d.firstSuggestion}
  else if(tab.value==='editor'){draft.value.editor=d.editor;draft.value.editor.colors=syntaxDefaults(isLightTheme(resolvedTheme(draft.value.theme)))}
  else if(tab.value==='records')draft.value.records=d.records
@@ -55,7 +69,7 @@ function reset(){
  else if(tab.value==='advanced')native.value.diagnostics=false
 }
 function customColorsChanged(){if(draft.value.editor.customColors)draft.value.editor.colors=syntaxDefaults(isLightTheme(resolvedTheme(draft.value.theme)))}
-async function save(){await action(async()=>{
+async function save(){if(shortcutErrors.value.length){tab.value='shortcuts';error.value='快捷键存在冲突，请修改后保存。';return}await action(async()=>{
  await window.dbex.saveNativePreferences(normalizeNativePreferences(native.value))
  savePreferences(normalizePreferences(draft.value))
  saveBsonPalette(normalizeBsonPalette(palettes.value.mongodb));saveDatabasePalette('mysql',palettes.value.mysql);saveDatabasePalette('mariadb',palettes.value.mariadb);saveDatabasePalette('redis',palettes.value.redis);saveDatabasePalette('sqlite',palettes.value.sqlite);saveDatabasePalette('clickhouse',palettes.value.clickhouse)
@@ -84,6 +98,16 @@ onMounted(()=>{void action(async()=>{native.value=normalizeNativePreferences(awa
           <label class="pref-row"><span>{{ t('启动画面') }}</span><select v-model="draft.startup" :aria-label="t('启动画面')"><option value="welcome">{{ t('欢迎') }}</option><option value="lastConnection">{{ t('重新打开上次连接') }}</option><option value="workspace">{{ t('恢复工作区') }}</option></select></label>
           <div class="pref-row"><span></span><label class="checkbox-row"><input v-model="draft.alwaysShowTabs" type="checkbox" /> {{ t('始终显示选项卡栏') }}</label></div>
           <p class="helper">{{ t('恢复已保存的连接选项卡，不会自动执行查询或启用写入。') }}</p>
+        </template>
+        <template v-else-if="tab==='shortcuts'">
+          <div class="pref-section-title">{{t('自定义快捷键')}}</div>
+          <p class="helper">{{t('聚焦输入框后按下组合键；留空可禁用。系统快捷键及编辑器基础编辑键不可覆盖。')}}</p>
+          <p v-if="shortcutNotice" role="status" class="helper">{{t(shortcutNotice)}}</p>
+          <p v-if="shortcutErrors.length" class="inline-message error" role="alert">{{t('快捷键存在冲突，请修改后保存。')}}</p>
+          <div v-for="[action,label,,scope] in shortcutActions" :key="action" class="pref-row shortcut-row">
+            <span>{{t(label)}} <small class="muted-text">{{t(scope==='workspace'?'工作区':'编辑器')}}</small></span>
+            <div class="pref-inline"><input class="shortcut-capture" readonly :aria-label="t(label)+' · '+t('快捷键')" :value="shortcutLabel(draft.shortcuts[action],isMacShortcut())" :placeholder="t('未绑定')" :aria-invalid="shortcutErrors.includes(action)" @keydown="captureShortcut(action,$event)"/><button class="btn secondary small" :disabled="!draft.shortcuts[action]" @click="draft.shortcuts[action]='';shortcutNotice=''">{{t('清除')}}</button></div>
+          </div>
         </template>
         <template v-else-if="tab==='completion'">
           <label class="checkbox-row"><input v-model="draft.completion" type="checkbox" /> {{ t('使用代码补全') }}</label>
@@ -142,7 +166,7 @@ onMounted(()=>{void action(async()=>{native.value=normalizeNativePreferences(awa
           <div class="pref-section-title">{{ t('本地数据') }}</div><p class="helper">{{ t('所有设置保存在本机，不需要账户或云服务。') }}</p>
         </template>
       </div>
-      <footer class="dialog-footer"><button class="btn secondary" :disabled="busy" @click="emit('newWindow')">{{t('新建工作区窗口')}}</button><button class="btn secondary pref-reset" :disabled="busy||!ready" @click="reset">{{ t('还原默认值') }}</button><button class="btn secondary" :disabled="busy" @click="emit('close')">{{ t('取消') }}</button><button class="btn primary" data-action="save-preferences" :disabled="busy||!ready" @click="save">{{ t('确认') }}</button></footer>
+      <footer class="dialog-footer"><button class="btn secondary" :disabled="busy" @click="emit('newWindow')">{{t('新建工作区窗口')}}</button><button class="btn secondary pref-reset" :disabled="busy||!ready" @click="reset">{{ t('还原默认值') }}</button><button class="btn secondary" :disabled="busy" @click="emit('close')">{{ t('取消') }}</button><button class="btn primary" data-action="save-preferences" :disabled="busy||!ready||shortcutErrors.length>0" @click="save">{{ t('确认') }}</button></footer>
     </section>
   </div>
 </template>

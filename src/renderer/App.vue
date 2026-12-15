@@ -38,6 +38,8 @@ import { protectedDatabase,canCreateObject,canDesignObject } from '../shared/dat
 import PreferencesDialog from './components/PreferencesDialog.vue'
 import {workspaceStorageKey,PRIMARY_WORKSPACE} from '../shared/workspace-windows'
 import { normalizeWorkspace, mergePendingWorkspace,forgetWorkspaceConnection,workspacePosition, categoryForNode, matchWorkspaceNode, validWorkbenchTab, type WorkspacePosition,type WorkspaceSnapshot, type WorkbenchTab } from '../shared/workspace-recovery'
+import {matchesShortcut,bindingLabel,editingTarget,visibleModal} from './shortcuts'
+import {shortcutActions,type ShortcutAction} from '../shared/shortcuts'
 import { preferences, resolvedTheme } from './preferences'
 import NativeToolDialog from './components/NativeToolDialog.vue'
 import DatabaseMaintenanceDialog from './components/DatabaseMaintenanceDialog.vue'
@@ -220,7 +222,57 @@ const preferencesOpen=ref(false)
 const workspaceId=window.dbex?.workspaceWindowId||PRIMARY_WORKSPACE
 const workspaceKey=workspaceStorageKey(workspaceId)
 async function newWorkspaceWindow(){await task(async()=>{await window.dbex.newWorkspaceWindow()})}
-function settingsKey(event:KeyboardEvent){if(!(event.metaKey||event.ctrlKey))return;if(event.key===','){event.preventDefault();if(!dialogOpen.value)preferencesOpen.value=true}else if(event.key.toLowerCase()==='n'&&event.shiftKey){event.preventDefault();if(!dialogOpen.value)void newWorkspaceWindow()}}
+const paletteOpen=ref(false)
+function activeDatabase(){const s=activeSession.value,state=s?explorers[s.id]:undefined;return state?.selected?.database||state?.catalog?.database||state?.roots[0]?.database}
+function cycleObject(delta:number){const id=current.value,state=id?explorers[id]:undefined;if(!id||!state||sessionBusy(state)||!state.tabs.length)return;const i=state.tabs.findIndex(t=>t.node.id===state.activeObject),next=i<0?(delta>0?0:state.tabs.length-1):(i+delta+state.tabs.length)%state.tabs.length;activateObject(id,state.tabs[next]!.node)}
+function cycleConnection(delta:number){const all=sessions.value;if(all.length<2)return;const index=all.findIndex(s=>s.id===current.value);current.value=all[(index+delta+all.length)%all.length]!.id}
+function commandAvailable(action:ShortcutAction){
+ const s=activeSession.value,state=s?explorers[s.id]:undefined,ready=!!s&&!sessionBusy(state)
+ if(busy.value||!workspaceReady.value)return false
+ switch(action){
+  case 'preferences':case 'newWindow':case 'newConnection':case 'commandPalette':case 'searchNavigation':case 'refresh':return true
+  case 'newQuery':return ready&&s!.kind!=='redis'&&!!activeDatabase()&&(state?.tabs.length??0)<12
+  case 'nextObject':case 'previousObject':return ready&&!!state?.tabs.length
+  case 'closeObject':return ready&&!!state?.activeObject
+  case 'nextConnection':case 'previousConnection':return sessions.value.length>1
+  case 'locate':return canLocate.value
+  case 'backup':return ready
+  case 'accounts':return ready&&s!.kind!=='sqlite'
+  default:return false
+ }
+}
+function executeCommand(action:ShortcutAction){
+ if(!commandAvailable(action))return
+ const s=activeSession.value,id=s?.id,state=id?explorers[id]:undefined
+ closeDbMenu()
+ switch(action){
+  case 'preferences':preferencesOpen.value=true;break
+  case 'newWindow':void newWorkspaceWindow();break
+  case 'newConnection':newConnection();break
+  case 'commandPalette':paletteOpen.value=true;break
+  case 'searchNavigation':sidebarRef.value?.focusSearch();break
+  case 'newQuery':if(id)openQuery(id,activeDatabase());break
+  case 'refresh':void refreshAllConnections();break
+  case 'locate':void locateActiveObject();break
+  case 'nextObject':cycleObject(1);break
+  case 'previousObject':cycleObject(-1);break
+  case 'nextConnection':cycleConnection(1);break
+  case 'previousConnection':cycleConnection(-1);break
+  case 'closeObject':if(id&&state?.activeObject)void closeObject(id,state.activeObject);break
+  case 'backup':openBackupCenter(s,activeDatabase());break
+  case 'accounts':openAccountAdmin(s,activeDatabase());break
+ }
+}
+function settingsKey(event:KeyboardEvent){
+ if(event.defaultPrevented||event.isComposing||event.repeat||visibleModal())return
+ for(const [action,,,scope] of shortcutActions){
+  if(scope!=='workspace'||!matchesShortcut(event,action))continue
+  // Explicit command and settings shortcuts are usable from an editor;
+  // navigation/closing/refresh must not steal an editable field's input.
+  if(editingTarget(event)&&!['commandPalette','preferences','newWindow','newQuery','searchNavigation'].includes(action))return
+  event.preventDefault();event.stopPropagation();executeCommand(action);return
+ }
+}
 const sidebarWidth = ref(300)
 const { confirmation, confirm, answer } = useConfirmation()
 let stopResize: (() => void) | undefined
@@ -959,7 +1011,7 @@ onMounted(() => {
     if (Number.isFinite(saved.sidebar)) sidebarWidth.value = Math.max(170, Math.min(520, saved.sidebar))
   } catch { /* Ignore invalid preference data. */ }
   document.documentElement.dataset.theme = theme.value
-  window.addEventListener('pointerdown',outsideMenu); window.addEventListener('keydown',menuKey); window.addEventListener('keydown',settingsKey); window.addEventListener('resize',closeDbMenu)
+  window.addEventListener('pointerdown',outsideMenu); window.addEventListener('keydown',menuKey); window.addEventListener('keydown',settingsKey,true); window.addEventListener('resize',closeDbMenu)
   void (async()=>{
     try{
       const restore=preferences.value.startup==='workspace'
@@ -981,12 +1033,12 @@ onMounted(() => {
     }catch{}finally{restoringWorkspace=false;workspaceReady.value=true;persistWorkspace();if(window.dbex.restoreWorkspaceWindows)await window.dbex.restoreWorkspaceWindows(preferences.value.startup==='workspace').catch(()=>{})}
   })()
 })
-onBeforeUnmount(() => { stopResize?.(); window.removeEventListener('pointerdown',outsideMenu); window.removeEventListener('keydown',menuKey); window.removeEventListener('keydown',settingsKey); window.removeEventListener('resize',closeDbMenu) })
+onBeforeUnmount(() => { stopResize?.(); window.removeEventListener('pointerdown',outsideMenu); window.removeEventListener('keydown',menuKey); window.removeEventListener('keydown',settingsKey,true); window.removeEventListener('resize',closeDbMenu) })
 </script>
 
 <template>
   <main class="desktop" :style="{ '--sidebar-width': sidebarWidth + 'px' }">
-    <header class="topbar"><div class="brand"><img class="brand-symbol" :src="brandLogo" alt="" draggable="false" aria-hidden="true"/><strong>EX DB</strong><span class="brand-subtitle">DATABASE WORKSPACE</span></div><div class="top-actions"><button class="btn secondary migration-toolbar-button" @click="openMigration('schema')">{{t('结构同步')}}</button><button class="btn secondary migration-toolbar-button" @click="openMigration('structure-data')">{{t('数据传输')}}</button><button class="btn secondary compare-toolbar-button" @click="openDataCompare()">{{t('数据比较')}}</button><button v-if="activeSession&&['mysql','mariadb','mongodb','redis','clickhouse'].includes(activeSession.kind)" class="btn secondary account-toolbar-button" :disabled="busy||sessionBusy(explorers[activeSession.id])" @click="openAccountAdmin()">{{t('用户与权限')}}</button><button v-if="activeSession" class="btn secondary backup-toolbar-button" :disabled="busy||sessionBusy(explorers[activeSession.id])" @click="openBackupCenter()">{{t('备份管理')}}</button><button class="icon-button preferences-button" :aria-label="t('偏好设置')" :title="t('偏好设置')" @click="preferencesOpen=true">⚙</button></div></header>
+    <header class="topbar"><div class="brand"><img class="brand-symbol" :src="brandLogo" alt="" draggable="false" aria-hidden="true"/><strong>EX DB</strong><span class="brand-subtitle">DATABASE WORKSPACE</span></div><div class="top-actions"><button class="btn secondary migration-toolbar-button" @click="openMigration('schema')">{{t('结构同步')}}</button><button class="btn secondary migration-toolbar-button" @click="openMigration('structure-data')">{{t('数据传输')}}</button><button class="btn secondary compare-toolbar-button" @click="openDataCompare()">{{t('数据比较')}}</button><button v-if="activeSession&&['mysql','mariadb','mongodb','redis','clickhouse'].includes(activeSession.kind)" class="btn secondary account-toolbar-button" :disabled="busy||sessionBusy(explorers[activeSession.id])" @click="openAccountAdmin()">{{t('用户与权限')}}</button><button v-if="activeSession" class="btn secondary backup-toolbar-button" :disabled="busy||sessionBusy(explorers[activeSession.id])" @click="openBackupCenter()">{{t('备份管理')}}</button><button class="btn secondary small command-palette-button" :title="t('命令面板')+' · '+bindingLabel('commandPalette')" :disabled="busy" @click="executeCommand('commandPalette')">{{t('命令面板')}}</button><button class="icon-button preferences-button" :aria-label="t('偏好设置')" :title="t('偏好设置')+' · '+bindingLabel('preferences')" @click="preferencesOpen=true">⚙</button></div></header>
     <div class="workspace"><ConnectionSidebar ref="sidebarRef" :connections="connections" :sessions="sessions" :current="current" :busy="busy" :resource-matches="resourceMatches" :can-locate="canLocate" :rename-group="renameConnectionGroup" @collapse-all="collapseNavigation" @locate="locateActiveObject" @refresh="refreshConnections" @refresh-all="refreshAllConnections" @close-all="closeAllConnections" @create="newConnection" @connect="connectSaved" @activate="current = $event" @disconnect="disconnect" @edit="editConnection" @remove="deleteConnection" @import="importConnections" @export="exportConnections" @appearance="updateAppearance" @resource-menu="(event,id)=>showDbMenu(event,undefined,id)" @create-database="openCreateDatabase" @refresh-resources="refreshSessionResources">
         <template #resources="{session,grouped,query,activeOnly}">
           <ConnectionResourceTree :session="session" :state="explorers[session.id]" :active="session.id===current" :busy="busy||sessionBusy(explorers[session.id])" :color="sessionColor(session)" :grouped="grouped" :query="query" :active-only="activeOnly" :located-id="located?.sessionId===session.id?located.id:undefined" @toggle="node=>toggleNavigationBranch(session.id,node)" @toggle-section="id=>toggleTableSection(session.id,id)" @design="(node,section,name)=>openDesignObject(session.id,node,section,name)" @select="node=>{located=undefined;toggleRoot(node,false,session.id)}" @menu="(event,node)=>showDbMenu(event,node,session.id)" />
@@ -1058,6 +1110,7 @@ onBeforeUnmount(() => { stopResize?.(); window.removeEventListener('pointerdown'
     <TableDesignerDialog v-else-if="tableDialog&&tableDialogSession" :session="tableDialogSession" :database="tableDialog.database" @close="tableDialog=undefined" @session="updateSession" @created="tableCreated"/>
     <ObjectBatchDialog v-if="objectBatchDialog&&objectBatchSession" :session="objectBatchSession" :database="objectBatchDialog.database" :nodes="objectBatchDialog.nodes" :mode="objectBatchDialog.mode" @close="closeObjectBatch" @session="updateSession" @disconnect="removeSession(objectBatchSession.id);objectBatchDialog=undefined"/>
     <ObjectActionDialog v-if="objectDialog&&objectDialogSession" :session="objectDialogSession" :node="objectDialog.node" :mode="objectDialog.mode" @close="objectDialog=undefined" @session="updateSession" @changed="objectChanged" @rename-query="objectRenamedQuery"/>
+    <Teleport to="body"><div v-if="paletteOpen" class="modal-backdrop" @keydown.esc.stop="paletteOpen=false" @click.self="paletteOpen=false"><section class="dialog" role="dialog" aria-modal="true" :aria-label="t('命令面板')"><header class="dialog-header"><h2>{{t('命令面板')}}</h2><button class="icon-button" @click="paletteOpen=false">×</button></header><div class="dialog-body"><template v-for="[action,label,,scope] in shortcutActions" :key="action"><button v-if="scope==='workspace'&&action!=='commandPalette'" class="btn secondary" :disabled="!commandAvailable(action)" @click="paletteOpen=false;executeCommand(action)">{{t(label)}} <kbd>{{bindingLabel(action)}}</kbd></button></template></div></section></div></Teleport>
     <PreferencesDialog v-if="preferencesOpen" v-show="!dialogOpen" :connection-busy="busy" @create-connection="newConnection" @new-window="newWorkspaceWindow" @close="preferencesOpen=false" />
     <ConnectionDialog v-if="dialogOpen" :draft="connectionDraft" @close="dialogOpen = false" @saved="refreshConnections" @connected="startSession" />
     <ConfirmDialog v-if="confirmation" v-bind="confirmation" @confirm="answer(true)" @cancel="answer(false)" />

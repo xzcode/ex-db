@@ -587,3 +587,7 @@ Selected native SQL objects, structure/data modes, explicit routine/trigger/even
 ### B9 — backup/recovery and maintenance
 
 All six B9 implementation groups are present: logical backups/options, native maintenance, encrypted backup history and checksum review, Redis/SQLite/ClickHouse recovery, native MongoDB preflight and remapping, and unified backup management. See [B9 details and limitations](B9_BACKUP_MAINTENANCE.md). B9.1/2 passed integrated CI and packages; final cumulative candidate awaits validation. Next B10 global UI/shortcuts after acceptance.
+
+### B10 — configurable keyboard commands
+
+Started global and query-editor shortcut registry, preference conflict detection, command palette entry and workspace-scoped dispatch. See [B10](B10_WORKSPACE_UI.md). Fresh CI pending.
