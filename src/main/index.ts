@@ -57,6 +57,9 @@ import { normalizeQueryScope,queryModeFor,portableQuery,readPortableQuery,type Q
 import { initNativePreferences, getNativePreferences, saveNativePreferences, checkTool, diagnosticDirectory, diagnostic, saveRecovery, loadRecovery, clearRecovery, deleteRecovery } from './storage/preferences'
 import { NativeCliProcess,cliStatement,cliToolFor,prepareNativeCli } from './operations/native-cli'
 import {normalizeNativeBackup,type NativeBackupOptions} from '../shared/native-backup'
+import {BackupHistory,recordedBackup} from './storage/backup-history'
+import {backupFormats,restorableBackup,sameBackupServer,type BackupRecord,type BackupDraft} from '../shared/backup-history'
+import {nativeBackupTask} from '../shared/native-backup'
 import { nativeTasks,runNativeTool,toolVersion,reviewNativeInput } from './operations/native-tools'
 import { nativeToolTasks,toolNames, type ToolName,type NativeToolTask } from '../shared/preferences'
 import { parseSshConfig } from './connections/ssh-config'
@@ -105,6 +108,10 @@ const sessions = new SessionManager(modulePath=>{
   const child=utilityProcess.fork(modulePath,[],{stdio:'ignore',serviceName:'EX DB SQLite'})
   return {send:message=>child.postMessage(message),onMessage:callback=>{child.on('message',callback)},onExit:callback=>{child.once('exit',callback)},onError:callback=>{child.on('error',callback)},kill:()=>{child.kill()}}
 },app.isPackaged?join(process.resourcesPath,'app.asar.unpacked','dist-electron','sqlite-worker.cjs'):join(__dirname,'sqlite-worker.cjs'))
+const backupHistory=new BackupHistory({
+ async load(){const f=await readJson<{version:number;encrypted:string}>('backup-history.secure.json');if(!f)return [];if(f.version!==1||typeof f.encrypted!=='string')throw Error('BACKUP_HISTORY: 备份历史不可用或格式无效');return decrypt<BackupRecord[]>(f.encrypted)},
+ save:rows=>writeJson('backup-history.secure.json',{version:1,encrypted:encrypt(rows)})
+})
 const snippets = new SnippetStore()
 const savedQueries=new SavedQueryStore({
   async read(){
@@ -221,6 +228,53 @@ async function saveText(win: BrowserWindow, name: string, content: string, forma
   if (answer.canceled || !answer.filePath) return false
   await writeFile(answer.filePath, content, { encoding: 'utf8', mode: 0o600 })
   return true
+}
+function backupDraft(id:string,database:string,direction:BackupRecord['direction'],extra:Partial<BackupDraft>={}):BackupDraft{
+ const info=sessions.info(id)
+ return {...extra,kind:info.kind,sessionId:id,connectionId:info.connectionId,connectionName:info.name,host:info.displayHost,database,direction,format:backupFormats[info.kind]}
+}
+async function verifyHistoryFile(r:BackupRecord){
+ if(!restorableBackup(r))throw Error('BACKUP_HISTORY: 此记录没有可校验的备份文件')
+ try{
+  const digest=await reviewNativeInput(r.file!)
+  const integrity=digest.sha256===r.review!.sha256&&digest.bytes===r.review!.bytes?'match':'changed'
+  return backupHistory.update(r.id,{integrity,verifiedAt:Date.now()})
+ }catch(e){
+  return backupHistory.update(r.id,{integrity:(e as NodeJS.ErrnoException).code==='ENOENT'?'missing':'unavailable',verifiedAt:Date.now()})
+ }
+}
+async function executeNativeBackup(win:BrowserWindow,id:string,task:NativeToolTask,database:string,entity?:string,options?:NativeBackupOptions,source?:BackupRecord){
+ if(!nativeToolTasks.includes(task))throw Error('INVALID_OPERATION: 不支持的操作')
+ const spec=nativeTasks[task],info=sessions.info(id)
+ if(info.kind!==spec.kind||source&&(!restorableBackup(source)||source.kind!==info.kind||!spec.write))throw Error('INVALID_OPERATION: 操作与连接类型不匹配')
+ if(info.transaction)throw Error('TRANSACTION_ACTIVE: 当前已有未完成事务')
+ if(spec.write&&!info.writable)throw Error('READ_ONLY: 请先启用当前会话的写入权限')
+ const executable=getNativePreferences().tools[spec.tool]
+ if(!executable||!await checkTool(spec.tool,executable))throw Error('INVALID_TOOL_PATH: 请输入可执行文件的绝对路径')
+ const backup=normalizeNativeBackup(task,options)
+ const compressed=backup?.gzip===true,extensions=spec.write&&task!=='mongo-import'?[spec.extension,'gz']:compressed?['gz']:[spec.extension]
+ const filters=[{name:spec.tool,extensions}]
+ let file=source?.file
+ if(!file){
+  const result=spec.write?await dialog.showOpenDialog(win,{properties:['openFile'],filters}):await dialog.showSaveDialog(win,{defaultPath:'database.'+spec.extension+(compressed?'.gz':''),filters})
+  file='filePaths'in result?result.filePaths[0]:result.filePath
+  if(result.canceled||!file)return false
+ }
+ const review=spec.write?await reviewNativeInput(file):undefined
+ if(source&&(review?.sha256!==source.review?.sha256||review?.bytes!==source.review?.bytes))throw Error('NATIVE_BACKUP: 文件在审阅后发生变化')
+ const details=backup?'\n\n'+tr('备份选项')+':\n'+JSON.stringify(backup,null,2):''
+ const integrity=review?'\n\n'+tr('文件大小')+': '+review.bytes+' bytes\nSHA-256: '+review.sha256+'\nGzip: '+String(review.gzip)+'\n'+tr('校验和仅验证文件内容，不验证恢复结果。'):''
+ const warning=task==='mysql-restore'||task==='mariadb-restore'?'\n'+tr('SQL 文件可能包含删除对象、切换数据库及其他写入语句；仅恢复可信文件。'):''
+ assertOwner(win,id)
+ await confirm(win,'确认执行外部工具？',spec.tool+'\n'+info.name+' · '+info.displayHost+' · '+database+(entity?'.'+entity:'')+'\n'+file+details+integrity+warning+'\n'+tr(spec.write?'导入或恢复可能写入数据库，请确认文件来源及目标。':'导出仅创建新文件，不覆盖现有文件。'))
+ assertOwner(win,id)
+ const selected=file
+ const run=()=>sessions.routedExternal(id,spec.write,(config,signal,route)=>runNativeTool(executable,task,config,database,entity,selected,signal,route,backup,review))
+ if(nativeBackupTask(task)||task==='mysql-restore'||task==='mariadb-restore'||task==='mongo-restore'){
+  const draft=backupDraft(id,database,spec.write?'restore':'backup',{file:selected,entity,options:backup,sourceId:source?.id,review})
+  return recordedBackup(backupHistory,draft,async()=>({value:true,patch:{review:await run()??review}}))
+ }
+ await run();return true
 }
 function registerIpc(): void {
   ipcMain.handle('file-transfer:pick',sessionHandler(async(win,id,format:unknown,delimiter:unknown,encoding?:unknown)=>{
@@ -480,33 +534,28 @@ function registerIpc(): void {
     const answer=await dialog.showSaveDialog(win,{title:tr('备份数据库'),defaultPath:'backup.sqlite',filters:[{name:'SQLite',extensions:['sqlite','sqlite3','db']}]})
     if(answer.canceled||!answer.filePath)return false
     await confirm(win,'备份数据库',info.name+'\n'+answer.filePath+'\n'+tr('导出仅创建新文件，不覆盖现有文件。'))
-    const dir=await mkdtemp(join(dirname(answer.filePath),'.dbex-sqlite-'))
-    try{const temp=join(dir,'backup.sqlite');await sessions.backupSqlite(id,temp);await chmod(temp,0o600);await publishNewFile(temp,answer.filePath);return true}
-    finally{await rm(dir,{recursive:true,force:true})}
+    assertOwner(win,id)
+    const file=answer.filePath
+    return recordedBackup(backupHistory,backupDraft(id,'main','backup',{file}),async()=>{
+      const dir=await mkdtemp(join(dirname(file),'.dbex-sqlite-'))
+      try{const temp=join(dir,'backup.sqlite');await sessions.backupSqlite(id,temp);await chmod(temp,0o600);const review=await reviewNativeInput(temp);await publishNewFile(temp,file);return {value:true,patch:{review}}}
+      finally{await rm(dir,{recursive:true,force:true})}
+    })
   }))
-  ipcMain.handle('sessions:native-tool',sessionHandler(async(win,id:string,task:NativeToolTask,database:string,entity?:string,options?:NativeBackupOptions)=>{
-    if(!nativeToolTasks.includes(task))throw new Error('INVALID_OPERATION: 不支持的操作')
-    const spec=nativeTasks[task],info=sessions.info(id)
-    if(info.kind!==spec.kind)throw new Error('INVALID_OPERATION: 操作与连接类型不匹配')
-    if(spec.write&&!info.writable)throw new Error('READ_ONLY: 请先启用当前会话的写入权限')
-    const executable=getNativePreferences().tools[spec.tool]
-    if(!executable||!await checkTool(spec.tool,executable))throw new Error('INVALID_TOOL_PATH: 请输入可执行文件的绝对路径')
-    const backup=normalizeNativeBackup(task,options)
-    if(info.transaction)throw Error('TRANSACTION_ACTIVE: 当前已有未完成事务')
-    const compressed=backup?.gzip===true,extensions=spec.write&&task!=='mongo-import'?[spec.extension,'gz']:compressed?['gz']:[spec.extension]
-    const filters=[{name:spec.tool,extensions}]
-    const result=spec.write?await dialog.showOpenDialog(win,{properties:['openFile'],filters}):await dialog.showSaveDialog(win,{defaultPath:'database.'+spec.extension+(compressed?'.gz':''),filters})
-    const file='filePaths'in result?result.filePaths[0]:result.filePath
-    if(result.canceled||!file)return false
-    const review=spec.write?await reviewNativeInput(file):undefined
-    const details=backup?'\n\n'+tr('备份选项')+':\n'+JSON.stringify(backup,null,2):''
-    const integrity=review?'\n\n'+tr('文件大小')+': '+review.bytes+' bytes\nSHA-256: '+review.sha256+'\nGzip: '+String(review.gzip)+'\n'+tr('校验和仅验证文件内容，不验证恢复结果。'):''
-    const warning=task==='mysql-restore'||task==='mariadb-restore'?'\n'+tr('SQL 文件可能包含删除对象、切换数据库及其他写入语句；仅恢复可信文件。'):''
-    assertOwner(win,id)
-    await confirm(win,'确认执行外部工具？',spec.tool+'\n'+info.name+' · '+database+(entity?'.'+entity:'')+'\n'+file+details+integrity+warning+'\n'+tr(spec.write?'导入或恢复可能写入数据库，请确认文件来源及目标。':'导出仅创建新文件，不覆盖现有文件。'))
-    assertOwner(win,id)
-    await sessions.routedExternal(id,spec.write,(config,signal,route)=>runNativeTool(executable,task,config,database,entity,file,signal,route,backup,review))
-    return true
+  ipcMain.handle('sessions:native-tool',sessionHandler((win,id:string,task:NativeToolTask,database:string,entity?:string,options?:NativeBackupOptions)=>executeNativeBackup(win,id,task,database,entity,options)))
+  ipcMain.handle('backup:list',sessionHandler((_win,id)=>backupHistory.list().filter(r=>r.kind===sessions.info(id).kind)))
+  ipcMain.handle('backup:verify',sessionHandler((_win,id,recordId:string)=>{const r=backupHistory.get(recordId);if(r.kind!==sessions.info(id).kind)throw Error('INVALID_OPERATION: 不支持的操作');return verifyHistoryFile(r)}))
+  ipcMain.handle('backup:forget',sessionHandler(async(win,id,recordId:string)=>{
+    const r=backupHistory.get(recordId)
+    if(r.kind!==sessions.info(id).kind)throw Error('INVALID_OPERATION: 不支持的操作')
+    await confirm(win,'移除备份记录？',tr('仅移除历史记录，不删除备份文件。')+'\n'+(r.file||r.serverFile||r.id))
+    assertOwner(win,id);await backupHistory.forget(recordId)
+  }))
+  ipcMain.handle('backup:restore',sessionHandler((win,id,recordId:string)=>{
+    const r=backupHistory.get(recordId),info=sessions.info(id)
+    if(!restorableBackup(r)||r.kind!==info.kind||!['mysql','mariadb','mongodb'].includes(info.kind))throw Error('INVALID_OPERATION: 不支持的操作')
+    const task=info.kind==='mysql'?'mysql-restore':info.kind==='mariadb'?'mariadb-restore':'mongo-restore'
+    return executeNativeBackup(win,id,task,r.database,r.entity,undefined,r)
   }))
   ipcMain.handle('sessions:cli-start',sessionHandler(async(win,id,database:string)=>{
     const info=sessions.info(id),tool=cliToolFor(info.kind)
@@ -683,6 +732,7 @@ app.whenReady().then(async () => {
   // tasks fail before writes when their journal cannot initialize.
   await migrations.init().catch(()=>{})
   await syncHistory.init().catch(()=>{})
+  await backupHistory.init().catch(()=>{})
   // Preferences are optional; a corrupt preferences file must not prevent opening existing connections.
   await initNativePreferences().catch(()=>{})
   savedWindows=normalizeWorkspaceWindows(await readJson('workspace-windows.json').catch(()=>undefined))

@@ -373,6 +373,10 @@ export interface DbExAPI {
   checkTool(name:import('./preferences').ToolName,path:string):Promise<boolean>
   toolVersion(name:import('./preferences').ToolName,path:string):Promise<string>
   backupSqlite(id:string):Promise<boolean>
+  listBackupHistory(id:string):Promise<import('./backup-history').BackupRecord[]>
+  verifyBackup(id:string,recordId:string):Promise<import('./backup-history').BackupRecord>
+  forgetBackup(id:string,recordId:string):Promise<void>
+  restoreBackup(id:string,recordId:string):Promise<boolean>
   runNativeTool(id:string,task:import('./preferences').NativeToolTask,database:string,entity?:string,options?:import('./native-backup').NativeBackupOptions):Promise<boolean>
   startNativeCli(id:string,database:string):Promise<void>
   readNativeCli(id:string):Promise<NativeCliSnapshot>

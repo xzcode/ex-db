@@ -113,6 +113,10 @@ async function installBridge(page: Page) {
       async removeMigrationHistory(id:string){const i=migrationJobs.findIndex(j=>j.id===id);if(i>=0&&migrationJobs[i].state!=='running')migrationJobs.splice(i,1);calls.push({action:'removeMigrationHistory',id})},
       async cancelMigration(id:string){calls.push({action:'cancelMigration',id});Object.assign(migrationJobs.find(j=>j.id===id),{state:'cancelled',phase:'finished',rowsPending:0})},
       async restoreWorkspaceWindows(restore:boolean){calls.push({action:'restoreWorkspaceWindows',restore})},
+      async listBackupHistory(id:string){return (window as any).__dbexBackupRows||[]},
+      async verifyBackup(id:string,recordId:string){calls.push({action:'verifyBackup',id,recordId});const r=(window as any).__dbexBackupRows.find((r:any)=>r.id===recordId);r.integrity='match';r.verifiedAt=Date.now();return r},
+      async forgetBackup(id:string,recordId:string){calls.push({action:'forgetBackup',id,recordId});(window as any).__dbexBackupRows=(window as any).__dbexBackupRows.filter((r:any)=>r.id!==recordId)},
+      async restoreBackup(id:string,recordId:string){calls.push({action:'restoreBackup',id,recordId});return true},
       async runNativeTool(id:string,task:string,database:string,entity?:string,options?:unknown){calls.push({action:'runNativeTool',id,task,database,entity,options});return true},
       async startNativeCli(id:string,database:string){calls.push({action:'startNativeCli',id,database})},
       async readNativeCli(){return {output:'fixture SQL result',status:'ready',running:false,closed:false}},
@@ -5250,4 +5254,18 @@ test('B9 native maintenance reviews selected tables and requires writes for anal
  await run.click()
  await expect(panel.locator('.maintenance-result')).toContainText('status: OK')
  await expect(run).toBeDisabled()
+})
+
+test('B9 backup center reviews recorded integrity and restores by history identity',async({page})=>{
+ await connect(page,'MySQL Local')
+ await page.evaluate(()=>{(window as any).__dbexBackupRows=[{id:'f'.repeat(8)+'-ffff-ffff-ffff-'+'f'.repeat(12),kind:'mysql',format:'sql',connectionName:'Fixture',host:'127.0.0.1',database:'app',direction:'backup',state:'completed',startedAt:Date.now(),file:'/tmp/fixture.sql',review:{bytes:42,sha256:'a'.repeat(64),gzip:false,modifiedMs:1}}]})
+ await page.getByRole('button',{name:'备份管理',exact:true}).click()
+ const panel=page.getByRole('dialog',{name:'备份管理',exact:true})
+ await expect(panel).toContainText('fixture.sql')
+ await panel.getByRole('button',{name:'校验备份文件',exact:true}).click()
+ await expect(panel).toContainText('校验一致')
+ await expect(panel.getByRole('button',{name:'从记录恢复',exact:true})).toBeDisabled()
+ await panel.getByRole('button',{name:'启用写入',exact:true}).click()
+ await panel.getByRole('button',{name:'从记录恢复',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.some((c:any)=>c.action==='restoreBackup'))).toBe(true)
 })

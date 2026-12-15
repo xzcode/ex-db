@@ -13,7 +13,7 @@ B8 candidate 1d1c2c9 passed the integrated CI (415 tests passed, 6 skipped in th
 ## Remaining B9 work
 
 2. Engine-native maintenance: implemented below; fresh CI pending.
-3. Persistent backup inventory, completion history, checksum verification and restore-from-history.
+3. Persistent backup inventory, completion history, checksum verification and restore-from-history: implemented for native logical files; SQLite restore, Redis and ClickHouse follow below.
 4. Redis archive management, SQLite restore-as-new-file and ClickHouse backup job improvements.
 5. Recovery workflow, partial failures and native transport/tool compatibility refinement.
 6. Unified backup/maintenance UI and cumulative verification.
@@ -23,3 +23,7 @@ B10 remains global UI/shortcuts. Suggested subsequent B11 native workflow gaps, 
 ## B9.2 Engine-native maintenance
 
 MySQL/MariaDB CHECK/ANALYZE/OPTIMIZE/REPAIR (InnoDB, MyISAM, MariaDB Aria; REPAIR only MyISAM/Aria), SQLite quick/integrity/foreign-key checks, ANALYZE/PRAGMA optimize/VACUUM, and MongoDB ordinary collection validate/full validate/compact without force. Database context menu, explicit object selection and native preview, confirmation for all modes, write unlock for mutations, no open transaction, preflight all targets, per-object native status and stop on failure/uncertainty. Existing timeouts apply and completed server writes cannot be rolled back by cancellation. Per-operation review budget is 100 selected objects. ClickHouse/Redis additions remain B9.4. Added compiler, preflight and real MySQL/MariaDB/SQLite/MongoDB fixtures and UI coverage. Fixed the B9.1 context-menu locator. Fresh CI pending.
+
+## B9.3 Persistent backup center
+
+Encrypted metadata-only history for native SQL/MongoDB backups/restores and SQLite online backups, exact path and streamed SHA-256 before no-clobber publication. Running marker is persisted before work; interrupted tasks become uncertain on restart and are never replayed. Restore history resolves a main-owned record ID and compares stored digest before normal native review/confirmation. Failed restores remain uncertain. Verify reports match/changed/missing/unavailable; removing records never removes files. Engine-filtered center includes search, history details, write unlock and native backup/maintenance entry points. Local history capped at 200 metadata records, not a file size limit. Fresh CI required. B9.4 adds remaining engine-specific recovery.

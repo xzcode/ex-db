@@ -41,6 +41,7 @@ import { normalizeWorkspace, mergePendingWorkspace,forgetWorkspaceConnection,wor
 import { preferences, resolvedTheme } from './preferences'
 import NativeToolDialog from './components/NativeToolDialog.vue'
 import DatabaseMaintenanceDialog from './components/DatabaseMaintenanceDialog.vue'
+import BackupCenterDialog from './components/BackupCenterDialog.vue'
 import MigrationDialog from './components/MigrationDialog.vue'
 import DataCompareDialog from './components/DataCompareDialog.vue'
 import {compareSupported} from '../shared/data-compare'
@@ -170,6 +171,12 @@ function openMigration(mode:MigrationMode,session=activeSession.value,database?:
 }
 const nativeDialog=ref<{sessionId:string;database:string;task?:NativeToolTask;entity?:string}>()
 const nativeSession=computed(()=>sessions.value.find(item=>item.id===nativeDialog.value?.sessionId))
+const backupDialog=ref<{sessionId:string;database?:string}>()
+const backupSession=computed(()=>sessions.value.find(s=>s.id===backupDialog.value?.sessionId))
+function openBackupCenter(session=activeSession.value,database?:string){if(!session||busy.value||sessionBusy(explorers[session.id])||backupDialog.value||nativeDialog.value||maintenanceDialog.value||accountDialog.value)return;backupDialog.value={sessionId:session.id,database}}
+function backupBusyChanged(value:boolean){const id=backupDialog.value?.sessionId;if(id&&explorers[id])explorers[id].accountAdminBusy=value}
+function backupNative(database:string){const id=backupDialog.value?.sessionId;if(!id)return;backupDialog.value=undefined;nativeDialog.value={sessionId:id,database}}
+function backupMaintenance(database:string){const id=backupDialog.value?.sessionId;if(!id)return;backupDialog.value=undefined;maintenanceDialog.value={sessionId:id,database}}
 const maintenanceDialog=ref<{sessionId:string;database:string}>()
 const maintenanceSession=computed(()=>sessions.value.find(item=>item.id===maintenanceDialog.value?.sessionId))
 function maintenanceBusyChanged(value:boolean){const id=maintenanceDialog.value?.sessionId;if(id&&explorers[id])explorers[id].accountAdminBusy=value}
@@ -234,7 +241,7 @@ function persistWorkspace(){if(restoringWorkspace)return;try{localStorage.setIte
 watch(workspaceSnapshot,persistWorkspace,{deep:true})
 function ordinarySessionBusy(state?:ExplorerState){return !!state&&(state.busy||state.loading.size>0||!!state.baseBusy||!!state.accountAdminBusy||!!state.externalQueryTasks?.size||state.tabs.some(tab=>tab.busy))}
 function sessionBusy(state?:ExplorerState){return ordinarySessionBusy(state)||!!state?.catalogBusy}
-function catalogInspectorBlocked(id:string){return busy.value||ordinarySessionBusy(explorers[id])||!!accountDialog.value||!!maintenanceDialog.value||!!dbDialog.value||!!nativeDialog.value||!!cliDialog.value||!!objectDialog.value||!!eventDialog.value||!!programDialog.value||!!tableDialog.value||!!viewDialog.value||!!migrationDialog.value||dbMenu.value?.sessionId===id}
+function catalogInspectorBlocked(id:string){return busy.value||ordinarySessionBusy(explorers[id])||!!accountDialog.value||!!maintenanceDialog.value||!!backupDialog.value||!!dbDialog.value||!!nativeDialog.value||!!cliDialog.value||!!objectDialog.value||!!eventDialog.value||!!programDialog.value||!!tableDialog.value||!!viewDialog.value||!!migrationDialog.value||dbMenu.value?.sessionId===id}
 function selectCatalogObject(id:string,node?:ExplorerNode){const state=explorers[id];if(state)state.catalogSelection=node}
 function workbenchTabChanged(id:string,tab:WorkbenchTab,objectId?:string){
  const state=explorers[id];if(!state)return
@@ -500,6 +507,7 @@ async function deleteConnection(connection: SavedConnection) {
 function removeSession(id: string) {
   if(accountDialog.value===id)accountDialog.value=undefined
   if(maintenanceDialog.value?.sessionId===id)maintenanceDialog.value=undefined
+  if(backupDialog.value?.sessionId===id)backupDialog.value=undefined
   if(viewDialog.value?.sessionId===id)viewDialog.value=undefined
   sessions.value = sessions.value.filter(item => item.id !== id)
   delete explorers[id]
@@ -511,6 +519,7 @@ async function disconnect(id: string) {
   if(explorers[id]?.accountAdminBusy){notice.value=t('请先结束正在执行的操作。');return}
   if(accountDialog.value===id)accountDialog.value=undefined
   if(maintenanceDialog.value?.sessionId===id)maintenanceDialog.value=undefined
+  if(backupDialog.value?.sessionId===id)backupDialog.value=undefined
   if(session.kind==='redis'&&explorers[id]?.baseBusy){notice.value=t('请先结束正在执行的操作。');return}
   if(explorers[id]?.baseDirty&&!await confirm({title:t('关闭'),message:t('断开连接将丢弃尚未保存的 Redis 值或成员修改。'),danger:false,confirmLabel:t('断开连接')}))return
   if(!await mayCloseTabs(id,[...(explorers[id]?.tabs||[])]))return
@@ -822,13 +831,14 @@ async function objectChanged(name?:string){
  for(const folder of Object.values(state.children).flat().filter(n=>n.kind==='mongo-category'&&n.database===database&&n.category==='indexes'))if(state.children[folder.id])await loadCatalog(dialog.sessionId,folder,true)
  notice.value='操作已完成'
 }
-async function dbMenuAction(action:DatabaseMode|'programs'|'create-object'|'create-view'|'close'|'query'|'refresh'|'native'|'sqlite-backup'|'cli'|'sync-structure'|'transfer-data'|'account-admin'|'maintenance'){
+async function dbMenuAction(action:DatabaseMode|'programs'|'create-object'|'create-view'|'close'|'query'|'refresh'|'native'|'sqlite-backup'|'cli'|'sync-structure'|'transfer-data'|'account-admin'|'maintenance'|'backup-center'){
   const menu=dbMenu.value, session=dbMenuSession.value
   closeDbMenu()
   if(!menu||!session||current.value!==session.id)return
   const state=explorers[session.id],database=menu.node?.database||''
   if(!state)return
   if(action==='account-admin'){openAccountAdmin(session,database);return}
+  if(action==='backup-center'){openBackupCenter(session,database);return}
   if(action==='maintenance'){if(database&&['mysql','mariadb','sqlite','mongodb'].includes(session.kind)&&!protectedDatabase(session.kind,database)&&!session.transaction&&!busy.value&&!sessionBusy(state)&&!maintenanceDialog.value&&!accountDialog.value&&!nativeDialog.value)maintenanceDialog.value={sessionId:session.id,database};return}
   if(action==='programs'){openPrograms(session.id,menu.node);return}
   if(action==='create-object'){openCreateObject(session.id,menu.node);return}
@@ -975,7 +985,7 @@ onBeforeUnmount(() => { stopResize?.(); window.removeEventListener('pointerdown'
 
 <template>
   <main class="desktop" :style="{ '--sidebar-width': sidebarWidth + 'px' }">
-    <header class="topbar"><div class="brand"><img class="brand-symbol" :src="brandLogo" alt="" draggable="false" aria-hidden="true"/><strong>EX DB</strong><span class="brand-subtitle">DATABASE WORKSPACE</span></div><div class="top-actions"><button class="btn secondary migration-toolbar-button" @click="openMigration('schema')">{{t('结构同步')}}</button><button class="btn secondary migration-toolbar-button" @click="openMigration('structure-data')">{{t('数据传输')}}</button><button class="btn secondary compare-toolbar-button" @click="openDataCompare()">{{t('数据比较')}}</button><button v-if="activeSession&&['mysql','mariadb','mongodb','redis','clickhouse'].includes(activeSession.kind)" class="btn secondary account-toolbar-button" :disabled="busy||sessionBusy(explorers[activeSession.id])" @click="openAccountAdmin()">{{t('用户与权限')}}</button><button class="icon-button preferences-button" :aria-label="t('偏好设置')" :title="t('偏好设置')" @click="preferencesOpen=true">⚙</button></div></header>
+    <header class="topbar"><div class="brand"><img class="brand-symbol" :src="brandLogo" alt="" draggable="false" aria-hidden="true"/><strong>EX DB</strong><span class="brand-subtitle">DATABASE WORKSPACE</span></div><div class="top-actions"><button class="btn secondary migration-toolbar-button" @click="openMigration('schema')">{{t('结构同步')}}</button><button class="btn secondary migration-toolbar-button" @click="openMigration('structure-data')">{{t('数据传输')}}</button><button class="btn secondary compare-toolbar-button" @click="openDataCompare()">{{t('数据比较')}}</button><button v-if="activeSession&&['mysql','mariadb','mongodb','redis','clickhouse'].includes(activeSession.kind)" class="btn secondary account-toolbar-button" :disabled="busy||sessionBusy(explorers[activeSession.id])" @click="openAccountAdmin()">{{t('用户与权限')}}</button><button v-if="activeSession" class="btn secondary backup-toolbar-button" :disabled="busy||sessionBusy(explorers[activeSession.id])" @click="openBackupCenter()">{{t('备份管理')}}</button><button class="icon-button preferences-button" :aria-label="t('偏好设置')" :title="t('偏好设置')" @click="preferencesOpen=true">⚙</button></div></header>
     <div class="workspace"><ConnectionSidebar ref="sidebarRef" :connections="connections" :sessions="sessions" :current="current" :busy="busy" :resource-matches="resourceMatches" :can-locate="canLocate" :rename-group="renameConnectionGroup" @collapse-all="collapseNavigation" @locate="locateActiveObject" @refresh="refreshConnections" @refresh-all="refreshAllConnections" @close-all="closeAllConnections" @create="newConnection" @connect="connectSaved" @activate="current = $event" @disconnect="disconnect" @edit="editConnection" @remove="deleteConnection" @import="importConnections" @export="exportConnections" @appearance="updateAppearance" @resource-menu="(event,id)=>showDbMenu(event,undefined,id)" @create-database="openCreateDatabase" @refresh-resources="refreshSessionResources">
         <template #resources="{session,grouped,query,activeOnly}">
           <ConnectionResourceTree :session="session" :state="explorers[session.id]" :active="session.id===current" :busy="busy||sessionBusy(explorers[session.id])" :color="sessionColor(session)" :grouped="grouped" :query="query" :active-only="activeOnly" :located-id="located?.sessionId===session.id?located.id:undefined" @toggle="node=>toggleNavigationBranch(session.id,node)" @toggle-section="id=>toggleTableSection(session.id,id)" @design="(node,section,name)=>openDesignObject(session.id,node,section,name)" @select="node=>{located=undefined;toggleRoot(node,false,session.id)}" @menu="(event,node)=>showDbMenu(event,node,session.id)" />
@@ -1020,6 +1030,7 @@ onBeforeUnmount(() => { stopResize?.(); window.removeEventListener('pointerdown'
       <button v-if="dbMenuSession && databaseCapabilities(dbMenuSession.kind).databaseAdministration" class="context-action" :disabled="dbMenuSession?.transaction" @click="dbMenuAction('create')">{{ t('新建数据库') }}…</button>
       <button v-if="dbMenu.node&&dbMenuSession&&canCreateObject(dbMenuSession.kind,dbMenu.node)" class="context-action" :disabled="dbMenuSession.transaction" @click="dbMenuAction('create-object')">{{t(dbMenuSession.kind==='mongodb'?'新建集合':'新建表')}}</button>
       <button v-if="dbMenu.node&&dbMenuSession?.kind==='mongodb'&&!protectedDatabase('mongodb',dbMenu.node.database||'')" class="context-action" :disabled="dbMenuSession.transaction" @click="dbMenuAction('create-view')">{{t('新建视图')}}</button>
+      <button v-if="dbMenu.node&&dbMenuSession" class="context-action" @click="dbMenuAction('backup-center')">{{t('备份管理')}}…</button>
       <button v-if="dbMenu.node&&dbMenuSession&&['mysql','mariadb','sqlite','mongodb'].includes(dbMenuSession.kind)&&!protectedDatabase(dbMenuSession.kind,dbMenu.node.database||'')" class="context-action" :disabled="dbMenuSession.transaction" @click="dbMenuAction('maintenance')">{{t('数据库维护')}}…</button>
       <button v-if="dbMenu.node&&dbMenuSession&&programKinds(dbMenuSession.kind).length" class="context-action" :disabled="dbMenuSession.transaction" @click="dbMenuAction('programs')">{{t('视图与程序对象')}}…</button>
       <button v-if="dbMenu.node && dbMenuSession && databaseCapabilities(dbMenuSession.kind).databaseAdministration" class="context-action danger" :disabled="protectedDatabase(dbMenuSession?.kind || 'mongodb',dbMenu.node.database || '') || dbMenuSession?.transaction" @click="dbMenuAction('drop')">{{ t('删除数据库') }}…</button>
@@ -1030,6 +1041,7 @@ onBeforeUnmount(() => { stopResize?.(); window.removeEventListener('pointerdown'
     <DataCompareDialog v-if="compareDialog" :connections="connections" :source-id="compareDialog.sourceId" :database="compareDialog.database" :entity="compareDialog.entity" @close="compareDialog=undefined"/>
     <MigrationDialog v-if="migrationDialog" :connections="connections" :initial-mode="migrationDialog.mode" :source-id="migrationDialog.sourceId" :database="migrationDialog.database" :initial-objects="migrationDialog.objects" @close="migrationDialog=undefined"/>
     <NativeCliDialog v-if="cliDialog&&cliSession" :session="cliSession" :database="cliDialog.database" @close="cliDialog=undefined" @session="updateSession"/>
+    <BackupCenterDialog v-if="backupDialog&&backupSession" :session="backupSession" :databases="explorers[backupDialog.sessionId]?.roots.map(r=>r.database||r.label)||[]" :initial-database="backupDialog.database" @close="backupDialog=undefined" @session="updateSession" @busy-change="backupBusyChanged" @native="backupNative" @maintenance="backupMaintenance"/>
     <DatabaseMaintenanceDialog v-if="maintenanceDialog&&maintenanceSession" :session="maintenanceSession" :database="maintenanceDialog.database" @close="maintenanceDialog=undefined" @session="updateSession" @busy-change="maintenanceBusyChanged" @disconnect="removeSession(maintenanceSession.id)"/>
     <NativeToolDialog v-if="nativeDialog&&nativeSession" :session="nativeSession" :database="nativeDialog.database" :initial-task="nativeDialog.task" :initial-entity="nativeDialog.entity" @close="nativeDialog=undefined" @session="updateSession" @disconnect="removeSession(nativeSession.id);nativeDialog=undefined" />
     <ClickHouseAccountAdminDialog v-if="accountDialog&&accountSession?.kind==='clickhouse'" :session="accountSession" :databases="explorers[accountDialog]?.roots.map(r=>r.database||r.label)||[]" @close="accountDialog=undefined" @session="updateSession" @busy-change="accountBusyChanged" @disconnect="removeSession(accountSession.id)"/>

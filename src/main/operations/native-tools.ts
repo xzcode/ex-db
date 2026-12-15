@@ -187,7 +187,8 @@ export async function runNativeTool(path:string,task:NativeToolTask,config:Conne
      await pipeline(createReadStream(resultPath),createGzip(),createWriteStream(compressed,{flags:'wx',mode:0o600}),{signal})
      resultPath=compressed
    }
-   if(resultPath)await publishNewFile(resultPath,file,signal,task==='mongo-export')
+   if(resultPath){const digest=task==='mongo-export'?undefined:await reviewNativeInput(resultPath,signal);await publishNewFile(resultPath,file,signal,task==='mongo-export');return digest}
+   return expected
  }finally{
    await inputHandle?.close().catch(()=>{});await outputHandle?.close().catch(()=>{})
    await rm(secretDir,{recursive:true,force:true})
