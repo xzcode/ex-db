@@ -30,7 +30,7 @@ export function createMysqlFamilyAdapter(kind:'mysql'|'mariadb'):DatabaseAdapter
       if(typeof version!=='string'||version.length>200||!version.trim())throw new Error('INVALID_CONNECTION: 数据库类型错误')
       if(kind==='mariadb'&&!version.toLowerCase().includes('mariadb'))throw new Error('INVALID_CONNECTION: 数据库类型错误')
       const serverVersion=version
-      const operations=new MysqlOperations(connected,kind)
+      const operations=new MysqlOperations(connected,kind,serverVersion)
       return {
         serverVersion,
         execute:(input,context)=>operations.execute(input as MysqlOperation,context),

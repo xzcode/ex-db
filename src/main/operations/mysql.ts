@@ -46,7 +46,7 @@ export class MysqlOperations {
   private closed = false
   private trace?:{entries:SqlTraceEntry[];size:number;truncated:boolean}
 
-  constructor(private readonly client: Connection, private readonly kind:'mysql'|'mariadb'='mysql') {
+  constructor(private readonly client: Connection, private readonly kind:'mysql'|'mariadb'='mysql', private readonly serverVersion?:string) {
     // mysql2's promise wrapper exposes its underlying streaming connection.
     this.core = (client as unknown as { connection: CoreConnection }).connection
     if (!this.core) throw new Error('DRIVER_ERROR: MySQL 连接缺少流式查询接口')
@@ -172,7 +172,7 @@ export class MysqlOperations {
   }
   private async run(operation: MysqlOperation, context: OperationContext, signal: AbortSignal): Promise<OperationResult> {
     switch (operation.action) {
-      case 'mysql.eventList':case 'mysql.eventLoad':case 'mysql.eventSave':case 'mysql.eventStatus':case 'mysql.eventDrop':case 'mysql.routineList':case 'mysql.routineLoad':case 'mysql.routineCall':return executeMysqlAdvanced(this.kind,operation,{...context,signal},{transactionActive:this.transaction,core:this.core,invalidate:()=>this.destroy(),query:(sql,parameters,limit,prepared)=>this.query(sql,parameters,signal,limit,prepared,true)})
+      case 'mysql.eventList':case 'mysql.eventLoad':case 'mysql.eventSave':case 'mysql.eventStatus':case 'mysql.eventDrop':case 'mysql.routineList':case 'mysql.routineLoad':case 'mysql.routineCall':return executeMysqlAdvanced(this.kind,operation,{...context,signal},{transactionActive:this.transaction,serverVersion:this.serverVersion,core:this.core,invalidate:()=>this.destroy(),query:(sql,parameters,limit,prepared)=>this.query(sql,parameters,signal,limit,prepared,true)})
       case 'server.activityList':case 'server.activityTerminate':return executeMysqlActivity(this.kind,operation,{...context,signal},{transactionActive:this.transaction,query:async(sql,params,limit,prepared)=>{const r=this.result(await this.query(sql,params,signal,limit,prepared,true));return {rows:r.rawRows||[],truncated:r.truncated}}})
       case 'mysql.accounts':case 'mysql.accountGrants':case 'mysql.changeGrant':case 'mysql.accountLifecycle':case 'mysql.roleGraph':case 'mysql.changeRole':return executeMysqlAccount(this.kind,operation,{...context,signal},{transactionActive:this.transaction,query:(sql,parameters,limit,prepared)=>this.query(sql,parameters,signal,limit,prepared,true)})
       case 'program.list':case 'program.load':case 'program.save':case 'program.drop':return executeServerProgram(this.kind,operation,context,{

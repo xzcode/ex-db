@@ -10,6 +10,8 @@ import {checkAborted,databaseError,displayCell,emptyResult,MAX_BYTES,MAX_ROWS,MA
 export interface MysqlAdvancedQuery{columns:string[];values:unknown[][];truncated:boolean}
 export interface MysqlAdvancedBackend{
  transactionActive:boolean
+ /** Observed by the adapter on this physical connection, independent of its configured profile. */
+ serverVersion?:string
  query(sql:string,parameters:(SqlValue|Buffer)[],limit:number,prepared?:boolean):Promise<MysqlAdvancedQuery>
  /** The physical connection for one isolated invocation; never the explorer connection. */
  core:CoreConnection
@@ -82,7 +84,7 @@ async function eventLoad(engine:MysqlAdvancedEngine,database:string,name:string,
   // @, even when that character belongs to the user name. The native sources
   // then cannot establish the original user/host boundary. Never guess an
   // account or rewrite the event to the account suggested by that split.
-  if(engine==='mariadb'&&combinedDefiner.split('@').length!==2)throw mysqlAdvancedError('MariaDB 定义者包含多个 @，原生账户边界不明确，仅支持查看')
+  if((engine==='mariadb'||io.serverVersion?.toLowerCase().includes('mariadb'))&&combinedDefiner.split('@').length!==2)throw mysqlAdvancedError('MariaDB 定义者包含多个 @，原生账户边界不明确，仅支持查看')
   if(!['ENABLED','DISABLED'].includes(snapshot.status))throw mysqlAdvancedError('复制侧事件仅支持查看，请使用原生工具管理')
   if(!context.timeZone||!context.charset||!context.collation||!context.databaseCollation)throw mysqlAdvancedError('无法保留事件定义者或创建上下文')
   snapshot.manageable=true

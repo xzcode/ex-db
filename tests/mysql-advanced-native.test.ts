@@ -79,6 +79,18 @@ for(const [kind,key] of [['mysql','MYSQL_URL'],['mariadb','MARIADB_URL']] as con
     assert.equal(protectedEvent.manageable,false);assert.equal(protectedEvent.editable,false);assert.match(protectedEvent.reason!,/多个 @/)
     await assert.rejects(manager.execute(session.id,{action:'mysql.eventStatus',database,entity:protectedEvent.name,enabled:true,baseline:protectedEvent,confirmed:true}),/受保护/)
     await assert.rejects(manager.execute(session.id,{action:'mysql.eventDrop',database,entity:protectedEvent.name,typedName:protectedEvent.name,baseline:protectedEvent,confirmed:true}),/受保护/)
+    // A MySQL profile is allowed to connect to MariaDB. Protection must use
+    // the native server family on both the explorer and disposable write driver.
+    const mysqlProfile=await manager.connect({...settings,kind:'mysql'})
+    try{
+     assert.equal(mysqlProfile.kind,'mysql');assert.match(mysqlProfile.serverVersion!,/mariadb/i)
+     const mysqlSnapshot=(await manager.execute(mysqlProfile.id,{action:'mysql.eventLoad',database,entity:protectedEvent.name})).mysqlEvent!
+     assert.equal(mysqlSnapshot.engine,'mysql');assert.equal(mysqlSnapshot.manageable,false);assert.equal(mysqlSnapshot.editable,false);assert.match(mysqlSnapshot.reason!,/多个 @/)
+     await manager.setWriteAccess(mysqlProfile.id,true)
+     await assert.rejects(manager.execute(mysqlProfile.id,{action:'mysql.eventSave',database,draft:{...newMysqlEventDraft(),name:protectedEvent.name},baseline:mysqlSnapshot,confirmed:true}),/受保护/)
+     await assert.rejects(manager.execute(mysqlProfile.id,{action:'mysql.eventStatus',database,entity:protectedEvent.name,enabled:true,baseline:mysqlSnapshot,confirmed:true}),/受保护/)
+     await assert.rejects(manager.execute(mysqlProfile.id,{action:'mysql.eventDrop',database,entity:protectedEvent.name,typedName:protectedEvent.name,baseline:mysqlSnapshot,confirmed:true}),/受保护/)
+    }finally{await manager.disconnect(mysqlProfile.id)}
     assert.equal((await loadEvent(protectedEvent.name)).definition,protectedEvent.definition)
     await admin.query('DROP EVENT '+target(protectedEvent.name))
    }

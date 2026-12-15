@@ -31,7 +31,9 @@ Native compound interval values are normalized from the server's quoted metadata
 and validated before editing. MariaDB can return an ambiguous account boundary in
 `SHOW CREATE EVENT` when the flattened definer contains multiple `@` characters.
 Those events remain view-only; EX DB does not guess the account or rewrite its
-definer. Ordinary separate user/host identities retain full event management.
+definer. This check uses the actual server version, including when a MySQL
+connection profile is used to access MariaDB. Ordinary separate user/host
+identities retain full event management.
 
 Event writes and CALL run on fresh authenticated connections with the same verified
 transport and TLS configuration. The current explorer connection keeps its default
@@ -131,7 +133,8 @@ Development-candidate verification on 2026-12-15:
   parameters, multiple results and OUT/INOUT, creation context, external definers,
   snapshot checks, committed effects, rollback of uncommitted work and unchanged
   explorer connection state. MariaDB's ambiguous-definer case is verified as
-  inspection-only with the stored definition unchanged.
+  inspection-only through both MariaDB and MySQL connection profiles, with save,
+  status changes and deletion refused and the stored definition unchanged.
 - Native activity acceptance passed on MySQL 8.4.13, MariaDB 11.4.13, MongoDB
   8.3.13, Redis 7 and ClickHouse 25.8.7.3, including actual target termination
   and observer connection checks.

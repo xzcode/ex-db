@@ -19,6 +19,7 @@ const parameterRows=[
 ]
 class Backend implements MysqlAdvancedBackend{
  transactionActive=false
+ serverVersion?:string
  invalidated=false
  queries:{sql:string;parameters:(SqlValue|Buffer)[];prepared?:boolean}[]=[]
  calls:{sql:string;parameters:(SqlValue|Buffer)[]}[]=[]
@@ -105,6 +106,10 @@ test('MariaDB ambiguous flattened definers are view-only and native definer disa
  assert.equal(ambiguous.manageable,false);assert.equal(ambiguous.editable,false);assert.match(ambiguous.reason!,/多个 @/)
  await assert.rejects(executeMysqlAdvanced('mariadb',{action:'mysql.eventStatus',database:'app',entity:'nightly',enabled:true,baseline:ambiguous},write,io),/受保护/)
  assert(!io.queries.some(query=>query.sql.startsWith('ALTER ')))
+ io.serverVersion='11.4.13-MariaDB'
+ const mysqlProfile=await eventSnapshot(io)
+ assert.equal(mysqlProfile.engine,'mysql');assert.equal(mysqlProfile.manageable,false);assert.match(mysqlProfile.reason!,/多个 @/)
+ io.serverVersion=undefined
  io.event.DEFINER='different@localhost'
  const disagreed=await eventSnapshot(io)
  assert.equal(disagreed.manageable,false);assert.match(disagreed.reason!,/无法保留事件定义者/)
