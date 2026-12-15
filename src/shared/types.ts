@@ -300,6 +300,7 @@ export type ClickHouseOperation =
   | ({action:'clickhouse.mutationPreview';change:Extract<ClickHouseChange,{kind:'update'|'delete'}>} & Entity)
   | ({action:'clickhouse.change';change:ClickHouseChange} & Entity & Confirmed)
   | ({action:'clickhouse.backupStatus';backupId:string} & Entity)
+  | {action:'clickhouse.backupCatalog';view:'disks'|'jobs';offset?:number;limit?:number}
   | ({action:'clickhouse.insert';rows:SqlRow[]} & Entity & Confirmed)
 export type DatabaseOperation = MysqlOperation | MongoOperation | RedisOperation | ClickHouseOperation
 export interface QuerySnippet {
@@ -376,7 +377,10 @@ export interface DbExAPI {
   listBackupHistory(id:string):Promise<import('./backup-history').BackupRecord[]>
   verifyBackup(id:string,recordId:string):Promise<import('./backup-history').BackupRecord>
   forgetBackup(id:string,recordId:string):Promise<void>
-  restoreBackup(id:string,recordId:string):Promise<boolean>
+  restoreBackup(id:string,recordId:string,redisReplace?:boolean):Promise<boolean>
+  restoreSqliteFile(id:string):Promise<boolean>
+  redisBackup(id:string,request:import('./backup-history').RedisBackupRequest):Promise<boolean>
+  refreshBackupJob(id:string,recordId:string):Promise<import('./backup-history').BackupRecord>
   runNativeTool(id:string,task:import('./preferences').NativeToolTask,database:string,entity?:string,options?:import('./native-backup').NativeBackupOptions):Promise<boolean>
   startNativeCli(id:string,database:string):Promise<void>
   readNativeCli(id:string):Promise<NativeCliSnapshot>

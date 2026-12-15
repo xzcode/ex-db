@@ -57,6 +57,12 @@ import { normalizeQueryScope,queryModeFor,portableQuery,readPortableQuery,type Q
 import { initNativePreferences, getNativePreferences, saveNativePreferences, checkTool, diagnosticDirectory, diagnostic, saveRecovery, loadRecovery, clearRecovery, deleteRecovery } from './storage/preferences'
 import { NativeCliProcess,cliStatement,cliToolFor,prepareNativeCli } from './operations/native-cli'
 import {normalizeNativeBackup,type NativeBackupOptions} from '../shared/native-backup'
+import {restoreSqliteSnapshot,assertSqliteSnapshot,matchingReview} from './operations/backup-recovery'
+import {SqliteClient} from './operations/sqlite-client'
+import {transferRedisArchive,inspectRedisArchive} from './file-transfer/redis-records'
+import {identity} from './file-transfer/records'
+import type {FileTransferJob} from '../shared/file-transfer'
+import {normalizeRedisBackupRequest} from '../shared/backup-history'
 import {BackupHistory,recordedBackup} from './storage/backup-history'
 import {backupFormats,restorableBackup,sameBackupServer,type BackupRecord,type BackupDraft} from '../shared/backup-history'
 import {nativeBackupTask} from '../shared/native-backup'
@@ -236,7 +242,7 @@ function backupDraft(id:string,database:string,direction:BackupRecord['direction
 async function verifyHistoryFile(r:BackupRecord){
  if(!restorableBackup(r))throw Error('BACKUP_HISTORY: 此记录没有可校验的备份文件')
  try{
-  const digest=await reviewNativeInput(r.file!)
+  const digest=await reviewNativeInput(r.file!,undefined,undefined,r.format==='redis')
   const integrity=digest.sha256===r.review!.sha256&&digest.bytes===r.review!.bytes?'match':'changed'
   return backupHistory.update(r.id,{integrity,verifiedAt:Date.now()})
  }catch(e){
@@ -275,6 +281,79 @@ async function executeNativeBackup(win:BrowserWindow,id:string,task:NativeToolTa
   return recordedBackup(backupHistory,draft,async()=>({value:true,patch:{review:await run()??review}}))
  }
  await run();return true
+}
+async function validateRestoredSqlite(path:string,parent:AbortSignal){
+ const signal=AbortSignal.any([parent,AbortSignal.timeout(120000)])
+ if(signal.aborted)throw Error('CANCELLED: 已取消操作')
+ const worker=new SqliteClient(path,modulePath=>{
+  const child=utilityProcess.fork(modulePath,[],{stdio:'ignore',serviceName:'EX DB SQLite restore check'})
+  return {send:message=>child.postMessage(message),onMessage:callback=>{child.on('message',callback)},onExit:callback=>{child.once('exit',callback)},onError:callback=>{child.on('error',callback)},kill:()=>{child.kill()}}
+ },app.isPackaged?join(process.resourcesPath,'app.asar.unpacked','dist-electron','sqlite-worker.cjs'):join(__dirname,'sqlite-worker.cjs'))
+ const stop=()=>{void worker.close().catch(()=>{})}
+ signal.addEventListener('abort',stop,{once:true})
+ try{
+  await worker.connect()
+  const r=await worker.execute({action:'sqlite.maintenance',database:'main',mode:'integrityCheck',confirmed:true},{writable:false,confirmed:true})
+  if(signal.aborted||r.maintenance?.items[0]?.state!=='ok')throw Error('BACKUP_RECOVERY: SQLite 备份完整性检查未通过')
+ }finally{signal.removeEventListener('abort',stop);await worker.close()}
+}
+async function sqliteRestore(win:BrowserWindow,id:string,record?:BackupRecord){
+ const info=sessions.info(id)
+ if(info.kind!=='sqlite'||info.transaction||record&&(!restorableBackup(record)||record.kind!=='sqlite'))throw Error('INVALID_OPERATION: 不支持的操作')
+ const filters=[{name:'SQLite',extensions:['sqlite','sqlite3','db']}]
+ let file=record?.file
+ if(!file){const selected=await dialog.showOpenDialog(win,{properties:['openFile'],filters});if(selected.canceled||!selected.filePaths[0])return false;file=selected.filePaths[0]}
+ const path=await assertSqliteSnapshot(file),review=await reviewNativeInput(path)
+ if(record&&!matchingReview(record.review!,review))throw Error('NATIVE_BACKUP: 文件在审阅后发生变化')
+ const dest=await dialog.showSaveDialog(win,{title:tr('恢复到新文件'),defaultPath:'restored.sqlite',filters})
+ if(dest.canceled||!dest.filePath)return false
+ const destination=dest.filePath
+ await confirm(win,'恢复到新文件',path+'\n→ '+destination+'\nSHA-256: '+review.sha256+'\n'+tr('不会替换当前数据库或覆盖已有文件；仅恢复独立备份，并检查完整性。'))
+ assertOwner(win,id)
+ return recordedBackup(backupHistory,backupDraft(id,'main','restore',{file:path,outputFile:destination,review,sourceId:record?.id}),async()=>{
+  await sessions.external(id,false,(_config,signal)=>restoreSqliteSnapshot(path,destination,review,signal,validateRestoredSqlite))
+  return {value:true}
+ })
+}
+async function executeRedisBackup(win:BrowserWindow,id:string,input:unknown,source?:BackupRecord){
+ const request=normalizeRedisBackupRequest(input),info=sessions.info(id),writing=request.direction==='restore'
+ if(info.kind!=='redis'||info.redisMode&&info.redisMode!=='standalone'||info.transaction||source&&(!restorableBackup(source)||source.kind!=='redis'||source.database!==request.database||!writing))throw Error('BACKUP_RECOVERY: Redis 存档仅支持独立主节点的当前数据库')
+ if(writing&&!info.writable)throw Error('READ_ONLY: 请先启用当前会话的写入权限')
+ const filters=[{name:'Redis Key archive',extensions:['jsonl']}]
+ let file=source?.file
+ if(!file){const picked=writing?await dialog.showOpenDialog(win,{properties:['openFile'],filters}):await dialog.showSaveDialog(win,{defaultPath:'redis-backup.jsonl',filters});file='filePaths'in picked?picked.filePaths[0]:picked.filePath;if(picked.canceled||!file)return false}
+ const selected=file
+ assertOwner(win,id)
+ return sessions.external(id,writing,async(config,signal)=>{
+  if(String(config.redisDb||0)!==request.database||config.redisMode&&config.redisMode!=='standalone')throw Error('BACKUP_RECOVERY: Redis 存档仅支持独立主节点的当前数据库')
+  const dir=await mkdtemp(join(app.getPath('temp'),'dbex-redis-review-'))
+  try{
+   const snapshot=join(dir,'archive.jsonl')
+   const review=writing?await reviewNativeInput(selected,signal,snapshot,true):undefined
+   if(review?.gzip||source&&(!review||!matchingReview(source.review!,review)))throw Error('NATIVE_BACKUP: 文件在审阅后发生变化')
+   const summary=writing?await inspectRedisArchive(snapshot,signal):undefined
+   const detail=info.name+' · '+info.displayHost+' · DB '+request.database+'\n'+selected+'\n'+(writing?JSON.stringify(summary,null,2)+'\nSHA-256: '+review!.sha256+'\n'+tr(request.replace?'允许覆盖同名 Key；部分恢复可能已提交。':'遇到已存在 Key 时停止，不覆盖。'):tr('匹配模式')+': '+request.pattern+'\n'+tr('SCAN 存档不是一致性快照；已过期 Key 不会恢复。'))
+   assertOwner(win,id);await confirm(win,writing?'恢复数据库':'备份数据库',detail);assertOwner(win,id)
+   if(signal.aborted)throw Error('CANCELLED: 已取消操作')
+   const job:FileTransferJob={id:randomUUID(),direction:writing?'import':'export',state:'running',file:basename(selected),read:0,committed:0,skipped:0,bytes:0}
+   let attempted=false,inFlight=false
+   const plan=normalizeFileTransfer({direction:writing?'import':'export',database:request.database,entity:'keyspace',format:'jsonl',delimiter:',',...(writing?{token:randomUUID(),policy:request.replace?'upsert':'append'}:{redisPattern:request.pattern})},'redis')
+   return await recordedBackup(backupHistory,backupDraft(id,request.database,request.direction,{file:selected,sourceId:source?.id,review,pattern:request.pattern}),async()=>{
+    await transferRedisArchive(config,plan,writing?snapshot:selected,writing?identity(await stat(snapshot)):undefined,job,signal,()=>{attempted=true;inFlight=true},n=>{job.committed+=n;inFlight=false})
+    const digest=writing?review:await reviewNativeInput(selected,signal,undefined,true)
+    return {value:true,patch:{review:digest,read:job.read,committed:job.committed,skipped:job.skipped}}
+   },()=>({state:writing&&(attempted||inFlight)?'uncertain':'failed',read:job.read,committed:job.committed,skipped:job.skipped}))
+  }finally{await rm(dir,{recursive:true,force:true})}
+ })
+}
+async function refreshServerBackup(id:string,recordId:string){
+ const r=backupHistory.get(recordId),info=sessions.info(id)
+ if(r.kind!=='clickhouse'||!sameBackupServer(r,info)||!r.serverJob||!r.entity)throw Error('BACKUP_RECOVERY: 请连接原 ClickHouse 服务器后查询任务')
+ const result=await sessions.execute(id,{action:'clickhouse.backupStatus',database:r.database,entity:r.entity,backupId:r.serverJob})
+ const status=result.rows[0]?.status
+ if(!status)return backupHistory.update(r.id,{serverStatus:'NOT_VISIBLE',verifiedAt:Date.now()})
+ const success=status==='BACKUP_CREATED'||status==='RESTORED',failed=['BACKUP_FAILED','RESTORE_FAILED','BACKUP_CANCELLED','RESTORE_CANCELLED'].includes(status)
+ return backupHistory.update(r.id,{serverStatus:status,verifiedAt:Date.now(),...(success||failed?{state:success?'completed':'failed',endedAt:Date.now(),error:failed?'BACKUP_SERVER_FAILED':undefined}:{})})
 }
 function registerIpc(): void {
   ipcMain.handle('file-transfer:pick',sessionHandler(async(win,id,format:unknown,delimiter:unknown,encoding?:unknown)=>{
@@ -499,7 +578,20 @@ function registerIpc(): void {
     }
     assertOwner(win,id)
     const start=Date.now()
-    try { const result=await (isolated?sessions.executeQuery(id,operation):sessions.execute(id,operation));diagnostic(operation.action,'ok',Date.now()-start);return result }
+    try {
+      if(operation.action==='clickhouse.change'&&(operation.change.kind==='backup'||operation.change.kind==='restore')){
+        if(isolated||info.kind!=='clickhouse')throw Error('INVALID_OPERATION: 不支持的操作')
+        const change=operation.change
+        const draft=backupDraft(id,operation.database,change.kind,{entity:operation.entity,disk:change.disk,serverFile:change.file,targetEntity:change.kind==='restore'?change.newTable:undefined})
+        const result=await recordedBackup(backupHistory,draft,async()=>{
+          const r=await sessions.execute(id,operation)
+          if(!r.backupId)throw Error('BACKUP_RECOVERY: 服务端任务提交结果不确定')
+          return {value:r,patch:{state:'submitted',serverJob:r.backupId,serverStatus:'SUBMITTED',endedAt:undefined}}
+        })
+        diagnostic(operation.action,'ok',Date.now()-start);return result
+      }
+      const result=await (isolated?sessions.executeQuery(id,operation):sessions.execute(id,operation));diagnostic(operation.action,'ok',Date.now()-start);return result
+    }
     catch(error){diagnostic(operation.action,'error',Date.now()-start);throw error}
   })
   ipcMain.handle('sessions:execute',executeHandler(false))
@@ -551,12 +643,18 @@ function registerIpc(): void {
     await confirm(win,'移除备份记录？',tr('仅移除历史记录，不删除备份文件。')+'\n'+(r.file||r.serverFile||r.id))
     assertOwner(win,id);await backupHistory.forget(recordId)
   }))
-  ipcMain.handle('backup:restore',sessionHandler((win,id,recordId:string)=>{
+  ipcMain.handle('backup:restore',sessionHandler((win,id,recordId:string,redisReplace=false)=>{
     const r=backupHistory.get(recordId),info=sessions.info(id)
-    if(!restorableBackup(r)||r.kind!==info.kind||!['mysql','mariadb','mongodb'].includes(info.kind))throw Error('INVALID_OPERATION: 不支持的操作')
+    if(!restorableBackup(r)||r.kind!==info.kind||typeof redisReplace!=='boolean')throw Error('INVALID_OPERATION: 不支持的操作')
+    if(info.kind==='sqlite')return sqliteRestore(win,id,r)
+    if(info.kind==='redis')return executeRedisBackup(win,id,{direction:'restore',database:r.database,replace:redisReplace},r)
+    if(!['mysql','mariadb','mongodb'].includes(info.kind))throw Error('INVALID_OPERATION: 不支持的操作')
     const task=info.kind==='mysql'?'mysql-restore':info.kind==='mariadb'?'mariadb-restore':'mongo-restore'
     return executeNativeBackup(win,id,task,r.database,r.entity,undefined,r)
   }))
+  ipcMain.handle('backup:sqlite-restore',sessionHandler((win,id)=>sqliteRestore(win,id)))
+  ipcMain.handle('backup:redis',sessionHandler((win,id,request:unknown)=>executeRedisBackup(win,id,request)))
+  ipcMain.handle('backup:server-status',sessionHandler((_win,id,recordId:string)=>refreshServerBackup(id,recordId)))
   ipcMain.handle('sessions:cli-start',sessionHandler(async(win,id,database:string)=>{
     const info=sessions.info(id),tool=cliToolFor(info.kind)
     if(!tool||!info.writable||info.transaction||nativeClis.has(id))throw new Error('INVALID_OPERATION: Native CLI requires write-enabled idle session')

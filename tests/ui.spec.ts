@@ -116,7 +116,10 @@ async function installBridge(page: Page) {
       async listBackupHistory(id:string){return (window as any).__dbexBackupRows||[]},
       async verifyBackup(id:string,recordId:string){calls.push({action:'verifyBackup',id,recordId});const r=(window as any).__dbexBackupRows.find((r:any)=>r.id===recordId);r.integrity='match';r.verifiedAt=Date.now();return r},
       async forgetBackup(id:string,recordId:string){calls.push({action:'forgetBackup',id,recordId});(window as any).__dbexBackupRows=(window as any).__dbexBackupRows.filter((r:any)=>r.id!==recordId)},
-      async restoreBackup(id:string,recordId:string){calls.push({action:'restoreBackup',id,recordId});return true},
+      async restoreBackup(id:string,recordId:string,replace?:boolean){calls.push({action:'restoreBackup',id,recordId,replace});return true},
+      async restoreSqliteFile(id:string){calls.push({action:'restoreSqliteFile',id});return true},
+      async redisBackup(id:string,request:any){calls.push({action:'redisBackup',id,request});return true},
+      async refreshBackupJob(id:string,recordId:string){calls.push({action:'refreshBackupJob',id,recordId});return (window as any).__dbexBackupRows.find((r:any)=>r.id===recordId)},
       async runNativeTool(id:string,task:string,database:string,entity?:string,options?:unknown){calls.push({action:'runNativeTool',id,task,database,entity,options});return true},
       async startNativeCli(id:string,database:string){calls.push({action:'startNativeCli',id,database})},
       async readNativeCli(){return {output:'fixture SQL result',status:'ready',running:false,closed:false}},
@@ -186,6 +189,7 @@ async function installBridge(page: Page) {
         if(op.action==='mongo.collectionDesign')return {columns:[],rows:[],collectionDesign:{database:op.database,entity:op.entity,revision:'fixture-collection',identity:'fixture-id',settings:{validator:'{}',validationLevel:'strict',validationAction:'error'},options:'{}',indexes:['{"name":"_id_","key":{"_id":1}}'],writable:true}}
         if(op.action==='mongo.alterCollection')return {columns:[],rows:[],message:'集合结构已保存'}
         if(op.action==='redis.createKey'||op.action==='redis.designKey'||op.action==='redis.editMember')return {columns:[],rows:[],message:'操作已完成'}
+        if(op.action==='clickhouse.backupCatalog')return grid(op.view==='disks'?[{name:'backups'}]:[{id:'fixture-job',status:'BACKUP_CREATED',start_time:'2026-01-01',total_size:'42'}])
         if(['mysql.maintenance','sqlite.maintenance','mongo.maintenance'].includes(op.action)){
           const targets=op.tables||op.collections||['main']
           return {columns:[],rows:[],queryReadOnly:true,maintenance:{mode:op.mode,total:targets.length,items:targets.map((target:string)=>({target,state:'ok',messages:['status: OK']})),remaining:[]}}
@@ -5268,4 +5272,15 @@ test('B9 backup center reviews recorded integrity and restores by history identi
  await panel.getByRole('button',{name:'启用写入',exact:true}).click()
  await panel.getByRole('button',{name:'从记录恢复',exact:true}).click()
  await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.some((c:any)=>c.action==='restoreBackup'))).toBe(true)
+})
+
+test('B9 Redis backup center offers explicit archive scope without overwriting by default',async({page})=>{
+ await connect(page,'Redis Local')
+ await page.getByRole('button',{name:'备份管理',exact:true}).click()
+ const panel=page.getByRole('dialog',{name:'备份管理',exact:true})
+ await panel.getByLabel('匹配模式',{exact:true}).fill('app:*')
+ await panel.getByRole('button',{name:'备份 Key 存档',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.find((c:any)=>c.action==='redisBackup'))).toMatchObject({request:{direction:'backup',database:'0',pattern:'app:*'}})
+ await expect(panel.getByLabel('允许覆盖同名 Key',{exact:true})).not.toBeChecked()
+ await expect(panel.getByRole('button',{name:'恢复 Key 存档',exact:true})).toBeDisabled()
 })

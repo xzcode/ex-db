@@ -109,9 +109,9 @@ function child(path:string,args:string[],options:{stdin?:number;stdout?:number;s
 export async function toolVersion(path:string){return child(path,['--version'],{capture:true,timeout:8000})}
 /** Stream a chosen regular file, optionally making an immutable private
  * execution copy. The checksum proves content identity, not SQL validity. */
-export async function reviewNativeInput(file:string,signal?:AbortSignal,copyTo?:string):Promise<NativeInputReview>{
+export async function reviewNativeInput(file:string,signal?:AbortSignal,copyTo?:string,allowEmpty=false):Promise<NativeInputReview>{
  const initial=await stat(file)
- if(!initial.isFile()||!initial.size||!Number.isSafeInteger(initial.size))throw Error('INVALID_INPUT: 数据文件')
+ if(!initial.isFile()||!allowEmpty&&!initial.size||!Number.isSafeInteger(initial.size))throw Error('INVALID_INPUT: 数据文件')
  const input=await open(file,'r')
  let output:Awaited<ReturnType<typeof open>>|undefined
  try{

@@ -185,6 +185,13 @@ export class ClickHouseOperations{
    // or pretend that the first 500 rows represent the complete result set.
    return {...await this.select(query.sql,params,context,page(op).limit,db),queryReadOnly:true}
   }
+  if(op.action==='clickhouse.backupCatalog'){
+   if(op.view!=='disks'&&op.view!=='jobs')throw Error('INVALID_OPERATION: 不支持的操作')
+   const {limit,offset}=page({...op,limit:op.limit??100})
+   const sql=op.view==='disks'?'SELECT name FROM system.disks ORDER BY name':'SELECT id,status,start_time,end_time,num_files,total_size FROM system.backups ORDER BY start_time DESC,id'
+   const result=await this.select(sql+' LIMIT '+(limit+1)+' OFFSET '+offset,{},context,limit)
+   return {...result,queryReadOnly:true,nextOffset:result.truncated?offset+result.rows.length:undefined}
+  }
   const database=resourceName(op.database,'数据库'),entity=resourceName(op.entity,'表')
   const qualified=clickHouseIdentifier(database)+'.'+clickHouseIdentifier(entity)
   if(op.action==='clickhouse.backupStatus'){
@@ -196,7 +203,7 @@ export class ClickHouseOperations{
    userDatabase(database)
    if(op.action==='clickhouse.change')requireWrite(context)
    const change=plainObject(op.change,'ClickHouse change') as unknown as typeof op.change
-   if(!mergeTreeEngine(await this.engine(database,entity,context)))throw new Error('INVALID_OPERATION: ClickHouse administration supports MergeTree tables')
+   if(change.kind!=='restore'&&!mergeTreeEngine(await this.engine(database,entity,context)))throw new Error('INVALID_OPERATION: ClickHouse administration supports MergeTree tables')
    const params={db:database,table:entity}
    let sql:string,parameters:Record<string,unknown>={},backupId:string|undefined,lightweight=false
    if(change.kind==='update'||change.kind==='delete'){

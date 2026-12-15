@@ -94,3 +94,22 @@ export async function transferRedisArchive(config:ConnectionConfig,request:FileT
   }
  }finally{await endpoint.close()}
 }
+
+/** Inspect a complete private archive before native restore confirmation.
+ * Serialized DUMP CRC/version remains the Redis server's authority. */
+export async function inspectRedisArchive(path:string,signal?:AbortSignal){
+ const file=await open(path,'r')
+ const summary={records:0,expires:0,types:Object.create(null) as Record<string,number>}
+ try{
+  await withRedisKeyLedger(async first=>{
+   for await(const raw of readFileRecords(file,'jsonl',',',signal)){
+    const r=decodeRedisArchiveRecord(raw)
+    if(!first(r.key))throw Error('FILE_TRANSFER: Redis 存档含重复 Key')
+    summary.records++
+    if(r.expiresAt!==null)summary.expires++
+    summary.types[r.type]=(summary.types[r.type]||0)+1
+   }
+  })
+  return summary
+ }finally{await file.close()}
+}

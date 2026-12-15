@@ -14,7 +14,7 @@ B8 candidate 1d1c2c9 passed the integrated CI (415 tests passed, 6 skipped in th
 
 2. Engine-native maintenance: implemented below; fresh CI pending.
 3. Persistent backup inventory, completion history, checksum verification and restore-from-history: implemented for native logical files; SQLite restore, Redis and ClickHouse follow below.
-4. Redis archive management, SQLite restore-as-new-file and ClickHouse backup job improvements.
+4. Redis archive management, SQLite restore-as-new-file and ClickHouse backup job improvements: implemented below; fresh CI pending.
 5. Recovery workflow, partial failures and native transport/tool compatibility refinement.
 6. Unified backup/maintenance UI and cumulative verification.
 
@@ -27,3 +27,10 @@ MySQL/MariaDB CHECK/ANALYZE/OPTIMIZE/REPAIR (InnoDB, MyISAM, MariaDB Aria; REPAI
 ## B9.3 Persistent backup center
 
 Encrypted metadata-only history for native SQL/MongoDB backups/restores and SQLite online backups, exact path and streamed SHA-256 before no-clobber publication. Running marker is persisted before work; interrupted tasks become uncertain on restart and are never replayed. Restore history resolves a main-owned record ID and compares stored digest before normal native review/confirmation. Failed restores remain uncertain. Verify reports match/changed/missing/unavailable; removing records never removes files. Engine-filtered center includes search, history details, write unlock and native backup/maintenance entry points. Local history capped at 200 metadata records, not a file size limit. Fresh CI required. B9.4 adds remaining engine-specific recovery.
+
+## B9.4 Engine-specific backup and recovery
+
+- Redis standalone-primary current database: reuse the existing binary DUMP/RESTORE archive pipeline and scoped transport, explicit MATCH, absolute TTL, no-overwrite default or explicitly reviewed replacement. Restore stages a private copy, verifies digest, scans every record and rejects duplicate keys before confirmation, then uses the existing native restore validation. Record read/committed/skipped counts on success and failure; partial/uncertain writes are not retried. SCAN is not a consistent snapshot; modules and non-standalone topologies remain excluded.
+- SQLite restore to a new file, from history or chosen standalone SQLite file, refuses live WAL/journal dependencies, verifies exact bytes, checks integrity in a separate read-only utility process and atomically publishes without replacing any existing file or active database. This is not recovery of an arbitrary hot WAL database.
+- ClickHouse backup center lists visible authorized disks and server backup job statuses, submits native table backup or restore to a new table, stores native job ID as submitted rather than completed, refreshes same-server history by ID and can prefill restore from completed backup. Restore no longer requires the original table to still exist. Server disk backups are never labeled local SHA-256 files; native server status remains authoritative. No ON CLUSTER or automatic deletion.
+- Added SQLite no-clobber/independent snapshot and Redis scope tests and UI coverage. Existing isolated Redis and ClickHouse integration fixtures remain applicable. Fresh cumulative CI required.

@@ -27,6 +27,7 @@ export function normalizeBackupHistory(input:unknown):BackupRecord[]{
   const v=raw as Record<string,unknown>,kind=v.kind as BackupRecord['kind']
   if(!uuid(v.id)||seen.has(v.id)||!uuid(v.sessionId)||v.connectionId!==undefined&&!uuid(v.connectionId)||!Object.hasOwn(backupFormats,kind)||v.format!==backupFormats[kind]||!['backup','restore'].includes(String(v.direction))||!['running','completed','failed','uncertain','submitted'].includes(String(v.state)))throw fail()
   seen.add(v.id)
+  if(v.options!==undefined&&!['mysql','mariadb','mongodb'].includes(kind))throw fail()
   const options=v.options===undefined?undefined:normalizeNativeBackup(kind==='mysql'?'mysql-backup':kind==='mariadb'?'mariadb-backup':'mongo-backup',v.options)
   const integrity=v.integrity===undefined?undefined:String(v.integrity)
   if(integrity&&!['match','changed','missing','unavailable'].includes(integrity))throw fail()
@@ -70,13 +71,13 @@ export class BackupHistory{
   return this.change(rows=>{const r=rows.find(x=>x.id===id);if(!r||r.state==='running'||r.state==='submitted')throw fail();return {rows:rows.filter(x=>x.id!==id),value:undefined}})
  }
 }
-export async function recordedBackup<T>(history:BackupHistory,draft:BackupDraft,work:()=>Promise<{value:T;patch?:Parameters<BackupHistory['update']>[1]}>):Promise<T>{
+export async function recordedBackup<T>(history:BackupHistory,draft:BackupDraft,work:()=>Promise<{value:T;patch?:Parameters<BackupHistory['update']>[1]}>,failurePatch?:()=>Parameters<BackupHistory['update']>[1]):Promise<T>{
  const id=await history.begin(draft)
  let result:{value:T;patch?:Parameters<BackupHistory['update']>[1]}
  try{result=await work()}catch(e){
   // A native restore can partially commit. Treat the result conservatively,
   // even when the exact native failure point is unavailable.
-  try{await history.update(id,{state:draft.direction==='restore'?'uncertain':'failed',endedAt:Date.now(),error:'BACKUP_OPERATION_FAILED'})}catch{}
+  try{await history.update(id,{state:draft.direction==='restore'||draft.kind==='clickhouse'?'uncertain':'failed',endedAt:Date.now(),error:'BACKUP_OPERATION_FAILED',...failurePatch?.()})}catch{}
   throw e
  }
  try{await history.update(id,{state:'completed',endedAt:Date.now(),...result.patch})}
