@@ -55,7 +55,8 @@ import { decrypt,encrypt,readJson,writeJson,SerialWrites } from './storage/secur
 import { normalizeQueryScope,queryModeFor,portableQuery,readPortableQuery,type QueryMode,type SavedQuery,type QuerySave } from '../shared/saved-query'
 import { initNativePreferences, getNativePreferences, saveNativePreferences, checkTool, diagnosticDirectory, diagnostic, saveRecovery, loadRecovery, clearRecovery, deleteRecovery } from './storage/preferences'
 import { NativeCliProcess,cliStatement,cliToolFor,prepareNativeCli } from './operations/native-cli'
-import { nativeTasks,runNativeTool,toolVersion } from './operations/native-tools'
+import {normalizeNativeBackup,type NativeBackupOptions} from '../shared/native-backup'
+import { nativeTasks,runNativeTool,toolVersion,reviewNativeInput } from './operations/native-tools'
 import { nativeToolTasks,toolNames, type ToolName,type NativeToolTask } from '../shared/preferences'
 import { parseSshConfig } from './connections/ssh-config'
 import { adapterOperationWrites } from './connections/adapters'
@@ -477,20 +478,28 @@ function registerIpc(): void {
     try{const temp=join(dir,'backup.sqlite');await sessions.backupSqlite(id,temp);await chmod(temp,0o600);await publishNewFile(temp,answer.filePath);return true}
     finally{await rm(dir,{recursive:true,force:true})}
   }))
-  ipcMain.handle('sessions:native-tool',sessionHandler(async(win,id:string,task:NativeToolTask,database:string,entity?:string)=>{
+  ipcMain.handle('sessions:native-tool',sessionHandler(async(win,id:string,task:NativeToolTask,database:string,entity?:string,options?:NativeBackupOptions)=>{
     if(!nativeToolTasks.includes(task))throw new Error('INVALID_OPERATION: 不支持的操作')
     const spec=nativeTasks[task],info=sessions.info(id)
     if(info.kind!==spec.kind)throw new Error('INVALID_OPERATION: 操作与连接类型不匹配')
     if(spec.write&&!info.writable)throw new Error('READ_ONLY: 请先启用当前会话的写入权限')
     const executable=getNativePreferences().tools[spec.tool]
     if(!executable||!await checkTool(spec.tool,executable))throw new Error('INVALID_TOOL_PATH: 请输入可执行文件的绝对路径')
-    const filters=[{name:spec.tool,extensions:[spec.extension]}]
-    const result=spec.write?await dialog.showOpenDialog(win,{properties:['openFile'],filters}):await dialog.showSaveDialog(win,{defaultPath:'database.'+spec.extension,filters})
+    const backup=normalizeNativeBackup(task,options)
+    if(info.transaction)throw Error('TRANSACTION_ACTIVE: 当前已有未完成事务')
+    const compressed=backup?.gzip===true,extensions=spec.write&&task!=='mongo-import'?[spec.extension,'gz']:compressed?['gz']:[spec.extension]
+    const filters=[{name:spec.tool,extensions}]
+    const result=spec.write?await dialog.showOpenDialog(win,{properties:['openFile'],filters}):await dialog.showSaveDialog(win,{defaultPath:'database.'+spec.extension+(compressed?'.gz':''),filters})
     const file='filePaths'in result?result.filePaths[0]:result.filePath
     if(result.canceled||!file)return false
-    await confirm(win,'确认执行外部工具？',spec.tool+'\n'+info.name+' · '+database+(entity?'.'+entity:'')+'\n'+file+'\n'+tr(spec.write?'导入或恢复可能写入数据库，请确认文件来源及目标。':'导出仅创建新文件，不覆盖现有文件。'))
+    const review=spec.write?await reviewNativeInput(file):undefined
+    const details=backup?'\n\n'+tr('备份选项')+':\n'+JSON.stringify(backup,null,2):''
+    const integrity=review?'\n\n'+tr('文件大小')+': '+review.bytes+' bytes\nSHA-256: '+review.sha256+'\nGzip: '+String(review.gzip)+'\n'+tr('校验和仅验证文件内容，不验证恢复结果。'):''
+    const warning=task==='mysql-restore'||task==='mariadb-restore'?'\n'+tr('SQL 文件可能包含删除对象、切换数据库及其他写入语句；仅恢复可信文件。'):''
     assertOwner(win,id)
-    await sessions.routedExternal(id,spec.write,(config,signal,route)=>runNativeTool(executable,task,config,database,entity,file,signal,route))
+    await confirm(win,'确认执行外部工具？',spec.tool+'\n'+info.name+' · '+database+(entity?'.'+entity:'')+'\n'+file+details+integrity+warning+'\n'+tr(spec.write?'导入或恢复可能写入数据库，请确认文件来源及目标。':'导出仅创建新文件，不覆盖现有文件。'))
+    assertOwner(win,id)
+    await sessions.routedExternal(id,spec.write,(config,signal,route)=>runNativeTool(executable,task,config,database,entity,file,signal,route,backup,review))
     return true
   }))
   ipcMain.handle('sessions:cli-start',sessionHandler(async(win,id,database:string)=>{

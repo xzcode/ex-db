@@ -1,0 +1,21 @@
+# B9 — Backup, restore and database maintenance
+
+B8 candidate 1d1c2c9 passed the integrated CI (415 tests passed, 6 skipped in the general test command; MariaDB and ClickHouse opt-in native fixtures passed separately), all 167 UI cases and three-platform packaging. This is development acceptance, not release: five master-only workflows were skipped.
+
+## B9.1 Native logical backups and restore review
+
+- Existing MySQL/MariaDB native tools gain explicit database or selected table/view scope, structure+data / structure-only / data-only, triggers, routines/functions and events for whole-database schema dumps, explicit DROP TABLE flag (off by default in the dialog), and Gzip. Exact table names are passed only after the native option separator. The new MySQL options disable GTID_PURGED output. The old programmatic no-option interface retains its original flags.
+- MongoDB archive backup and restore permit an explicit collection or whole database, native Gzip, and retain existing append-only/no-drop restore semantics. No arbitrary command-line flags. No claim of full logical backup for unsupported topologies or external tools.
+- SQL Gzip uses streaming local compression/decompression. SQL restore and Mongo restore/import select a regular file, hash it in bounded chunks and display size, SHA-256, compression and target in the main-owned confirmation. Before invoking a write, prepare a private snapshot and compare reviewed content, then run on that copy. A changed file prevents execution. Gzip is recognized by bytes rather than extension. SQL restoration can execute statements affecting other databases or drop objects; only use trusted files. This is file identity review, NOT SQL semantic analysis, a guaranteed restore, or a dry run.
+- Native tools still use explicit configured executables and private credentials, no shell, native route/TLS constraints, and atomic non-overwrite publication. Compression and reviewed restore require temporary disk space; SQL Gzip restoration also needs space for decompressed SQL. Single-transaction dumps only provide consistent transactional-table data and must not race DDL. Native privileges remain authoritative.
+- Focused option compilation, file-review, existing native MySQL/MongoDB fixture extensions and UI cases added. Fresh final-head CI required.
+
+## Remaining B9 work
+
+2. Engine-native maintenance (MySQL/MariaDB check/analyze/optimize/repair with engine-specific support, SQLite checks and maintenance, MongoDB validation).
+3. Persistent backup inventory, completion history, checksum verification and restore-from-history.
+4. Redis archive management, SQLite restore-as-new-file and ClickHouse backup job improvements.
+5. Recovery workflow, partial failures and native transport/tool compatibility refinement.
+6. Unified backup/maintenance UI and cumulative verification.
+
+B10 remains global UI/shortcuts. Suggested subsequent B11 native workflow gaps, B12 relationship diagrams, B13 automation remain proposals; no scope expansion into new database engines.

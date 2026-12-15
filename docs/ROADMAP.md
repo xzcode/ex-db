@@ -579,3 +579,7 @@ MySQL/MariaDB 独立账户目录、当前账户及指定账户原生授权查询
 权限授予/撤销、认证信息过滤及授权审阅已实现，真实两种服务端专项通过。
 详见 [B8 范围与验收](B8_ACCOUNT_MANAGEMENT.md)。下一批账户生命周期及角色成员关系，
 随后完善 MongoDB、Redis ACL 和 ClickHouse。最终提交仍需完整 CI。
+
+### B9 — backup and maintenance (first increment)
+
+Selected native SQL objects, structure/data modes, explicit routine/trigger/event/drop options, Gzip backup/restore, MongoDB collection scope and main-owned file digest review are implemented in the development candidate. See [B9 scope and verification](B9_BACKUP_MAINTENANCE.md). Fresh CI required; no release.

@@ -113,7 +113,7 @@ async function installBridge(page: Page) {
       async removeMigrationHistory(id:string){const i=migrationJobs.findIndex(j=>j.id===id);if(i>=0&&migrationJobs[i].state!=='running')migrationJobs.splice(i,1);calls.push({action:'removeMigrationHistory',id})},
       async cancelMigration(id:string){calls.push({action:'cancelMigration',id});Object.assign(migrationJobs.find(j=>j.id===id),{state:'cancelled',phase:'finished',rowsPending:0})},
       async restoreWorkspaceWindows(restore:boolean){calls.push({action:'restoreWorkspaceWindows',restore})},
-      async runNativeTool(id:string,task:string,database:string,entity?:string){calls.push({action:'runNativeTool',id,task,database,entity});return true},
+      async runNativeTool(id:string,task:string,database:string,entity?:string,options?:unknown){calls.push({action:'runNativeTool',id,task,database,entity,options});return true},
       async startNativeCli(id:string,database:string){calls.push({action:'startNativeCli',id,database})},
       async readNativeCli(){return {output:'fixture SQL result',status:'ready',running:false,closed:false}},
       async sendNativeCli(id:string,sql:string){calls.push({action:'sendNativeCli',id,sql})},
@@ -5213,4 +5213,22 @@ test('B8 ClickHouse RBAC manager reviews explicit scopes and protects config ide
  await form.getByLabel('SELECT',{exact:true}).check()
  await form.getByRole('button',{name:'审阅账户操作',exact:true}).click()
  await expect(form.locator('pre')).toContainText('GRANT SELECT ON "app"."records"')
+})
+
+test('B9 backup dialog selects exact SQL objects, schema-only and compressed output',async({page})=>{
+ await connect(page,'MySQL Local')
+ const db=page.locator('.resource-node[data-object-kind="database"]').filter({hasText:'app'}).first()
+ await db.click({button:'right'})
+ const menu=page.locator('.context-menu:visible')
+ // Existing database-level native-tool menu remains the entry point.
+ await menu.getByRole('button',{name:/备份数据库.*恢复数据库/}).click()
+ const panel=page.getByRole('dialog',{name:'外部工具',exact:true})
+ await panel.getByLabel('备份或恢复范围',{exact:true}).selectOption('objects')
+ await expect(panel.getByRole('button',{name:'确认执行',exact:true})).toBeDisabled()
+ await panel.getByLabel('指定对象名称（每行一个）',{exact:true}).fill('users')
+ await panel.getByLabel('备份内容',{exact:true}).selectOption('schema')
+ await expect(panel.getByLabel('包含存储过程和函数',{exact:true})).toBeDisabled()
+ await panel.getByLabel('Gzip 压缩',{exact:true}).check()
+ await panel.getByRole('button',{name:'确认执行',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.filter((c:any)=>c.action==='runNativeTool').at(-1))).toMatchObject({task:'mysql-backup',database:'app',options:{kind:'sql',mode:'schema',tables:['users'],triggers:true,routines:false,events:false,dropTable:false,gzip:true}})
 })

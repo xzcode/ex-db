@@ -1,4 +1,10 @@
 import { spawn } from 'node:child_process'
+import {createHash} from 'node:crypto'
+import {createReadStream,createWriteStream} from 'node:fs'
+import {pipeline} from 'node:stream/promises'
+import {createGzip,createGunzip} from 'node:zlib'
+import {normalizeNativeBackup,sqlBackupArgs,type NativeBackupOptions,type NativeInputReview} from '../../shared/native-backup'
+import {checkAborted} from './common'
 import { open, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import {publishNewFile} from './publish-file'
 import { tmpdir } from 'node:os'
@@ -23,8 +29,8 @@ function safeName(value:string, collection=false){
 }
 function mysqlOption(value:string){if(/[\u0000-\u001f]/.test(value))throw new Error('INVALID_CONNECTION: 数据库类型错误');return '"'+value.replaceAll('\\','\\\\').replaceAll('"','\\"')+'"'}
 export type NativeRoute={host:string;port:number;tlsVerified?:true}
-export function nativeToolCommand(task:NativeToolTask,config:ConnectionConfig,database:string,entity:string|undefined,credentials:string,input:string,route?:NativeRoute){
- const spec=nativeTasks[task]
+export function nativeToolCommand(task:NativeToolTask,config:ConnectionConfig,database:string,entity:string|undefined,credentials:string,input:string,route?:NativeRoute,options?:NativeBackupOptions,compressedInput=false){
+ const spec=nativeTasks[task],backup=normalizeNativeBackup(task,options)
  const routed=config.ssh.enabled||config.proxy?.enabled
  const unsupported=()=>new Error('NATIVE_TOOL_CONNECTION: 不支持此原生工具连接方式。')
  if(!spec||spec.kind!==config.kind||config.uri||config.nodes?.length||config.mongoReplicaSet||config.mongoTopology==='discover')throw unsupported()
@@ -37,7 +43,10 @@ export function nativeToolCommand(task:NativeToolTask,config:ConnectionConfig,da
  if(isMysqlFamily(config.kind)){
    const contents=['[client]','host='+mysqlOption(endpoint.host),'port='+endpoint.port,'protocol=TCP','user='+mysqlOption(config.username||''),'password='+mysqlOption(config.password||''),...(config.tls.enabled?[...(config.tls.caPath?['ssl-ca='+mysqlOption(config.tls.caPath)]:[]),...(config.tls.certPath?['ssl-cert='+mysqlOption(config.tls.certPath)]:[]),...(config.tls.keyPath?['ssl-key='+mysqlOption(config.tls.keyPath)]:[])]:[])].join('\n')+'\n'
    const args=['--defaults-file='+credentials,...(config.kind==='mariadb'?(config.tls.enabled?['--ssl','--ssl-verify-server-cert']:['--skip-ssl']):[config.tls.enabled?'--ssl-mode=VERIFY_IDENTITY':'--ssl-mode=DISABLED'])]
-   if(task==='mysql-backup'||task==='mariadb-backup')args.push('--single-transaction','--skip-lock-tables',...(config.kind==='mysql'?['--no-tablespaces']:[]),'--hex-blob','--',database)
+   if(task==='mysql-backup'||task==='mariadb-backup'){
+     const sql=backup?.kind==='sql'?backup:undefined
+     args.push('--single-transaction','--skip-lock-tables',...(config.kind==='mysql'?['--no-tablespaces',...(sql?['--set-gtid-purged=OFF']:[])]:[]),'--hex-blob',...(sql?sqlBackupArgs(sql):[]),'--',database,...(sql?.tables||[]))
+   }
    else args.push('--binary-mode','--local-infile=0','--database='+database)
    return {args,contents}
  }
@@ -47,14 +56,14 @@ export function nativeToolCommand(task:NativeToolTask,config:ConnectionConfig,da
  const contents='uri: '+JSON.stringify(uri)+'\n'
  const args=['--config='+credentials,...(localTls?['--ssl',...(config.tls.caPath?['--sslCAFile='+config.tls.caPath]:[])]:[])]
  if(task==='mongo-backup'){
-   args.push('--db='+database,'--archive')
+   args.push('--db='+database,'--archive',...(backup?.kind==='mongo'&&backup.gzip?['--gzip']:[]))
    if(entity!==undefined)args.push('--collection='+safeName(entity,true))
  }else if(task==='mongo-restore'){
    // nsInclude is a namespace pattern. Reject ambiguous glob/escape
    // characters when a single collection is explicitly selected.
    const collection=entity===undefined?'*':safeName(entity,true)
    if(entity!==undefined&&/[\\*?]/.test(collection))throw new Error('INVALID_DATABASE: 数据库名称无效')
-   args.push('--archive='+input,'--nsInclude='+database+'.'+collection,'--stopOnError')
+   args.push('--archive='+input,'--nsInclude='+database+'.'+collection,'--stopOnError',...(compressedInput?['--gzip']:[]))
  }
  else{
    const collection=safeName(entity||'',true)
@@ -98,20 +107,72 @@ function child(path:string,args:string[],options:{stdin?:number;stdout?:number;s
  })
 }
 export async function toolVersion(path:string){return child(path,['--version'],{capture:true,timeout:8000})}
-export async function runNativeTool(path:string,task:NativeToolTask,config:ConnectionConfig,database:string,entity:string|undefined,file:string,signal:AbortSignal,route?:NativeRoute){
- const spec=nativeTasks[task]
+/** Stream a chosen regular file, optionally making an immutable private
+ * execution copy. The checksum proves content identity, not SQL validity. */
+export async function reviewNativeInput(file:string,signal?:AbortSignal,copyTo?:string):Promise<NativeInputReview>{
+ const initial=await stat(file)
+ if(!initial.isFile()||!initial.size||!Number.isSafeInteger(initial.size))throw Error('INVALID_INPUT: 数据文件')
+ const input=await open(file,'r')
+ let output:Awaited<ReturnType<typeof open>>|undefined
+ try{
+  const before=await input.stat()
+  if(!before.isFile()||before.dev!==initial.dev||before.ino!==initial.ino||before.size!==initial.size||before.mtimeMs!==initial.mtimeMs)throw Error('NATIVE_BACKUP: 文件在审阅后发生变化')
+  if(copyTo)output=await open(copyTo,'wx',0o600)
+  const hash=createHash('sha256'),buffer=Buffer.allocUnsafe(1024*1024)
+  let position=0,gzip=false
+  while(position<before.size){
+   checkAborted(signal)
+   const {bytesRead}=await input.read(buffer,0,Math.min(buffer.length,before.size-position),position)
+   if(bytesRead<=0)throw Error('NATIVE_BACKUP: 文件在审阅后发生变化')
+   const chunk=buffer.subarray(0,bytesRead)
+   if(position===0)gzip=chunk.length>=2&&chunk[0]===0x1f&&chunk[1]===0x8b
+   hash.update(chunk)
+   if(output){
+    let written=0
+    while(written<bytesRead){
+     const r=await output.write(chunk,written,bytesRead-written,position+written)
+     if(!r.bytesWritten)throw Error('NATIVE_BACKUP: 无法准备恢复文件')
+     written+=r.bytesWritten
+    }
+   }
+   position+=bytesRead
+  }
+  const after=await input.stat()
+  if(after.size!==before.size||after.mtimeMs!==before.mtimeMs||after.ctimeMs!==before.ctimeMs)throw Error('NATIVE_BACKUP: 文件在审阅后发生变化')
+  checkAborted(signal)
+  await output?.sync()
+  return {bytes:position,sha256:hash.digest('hex'),gzip,modifiedMs:before.mtimeMs}
+ }finally{try{await output?.close()}finally{await input.close()}}
+}
+export async function runNativeTool(path:string,task:NativeToolTask,config:ConnectionConfig,database:string,entity:string|undefined,file:string,signal:AbortSignal,route?:NativeRoute,options?:NativeBackupOptions,expected?:NativeInputReview){
+ const spec=nativeTasks[task],backup=normalizeNativeBackup(task,options)
  if(!spec)throw new Error('INVALID_OPERATION: 不支持的操作')
  const secretDir=await mkdtemp(join(tmpdir(),'dbex-tool-'))
  let outDir:string|undefined
  let inputHandle:Awaited<ReturnType<typeof open>>|undefined,outputHandle:Awaited<ReturnType<typeof open>>|undefined
  try{
    const credentials=join(secretDir,isMysqlFamily(config.kind)?'client.cnf':'mongo.yml')
-   const command=nativeToolCommand(task,config,database,entity,credentials,file,route)
+   let source=file,compressedInput=false
+   if(spec.write){
+     // UI-reviewed files are copied and checked against their SHA-256 before
+     // any native command sees them. The copy prevents replacement of the
+     // selected pathname after confirmation from changing the restored bytes.
+     const staged=join(secretDir,'reviewed-input')
+     const actual=await reviewNativeInput(file,signal,staged)
+     if(expected&&(actual.bytes!==expected.bytes||actual.sha256!==expected.sha256||actual.gzip!==expected.gzip))throw Error('NATIVE_BACKUP: 文件在审阅后发生变化')
+     source=staged;compressedInput=actual.gzip
+     if(task==='mongo-import'&&compressedInput)throw Error('NATIVE_BACKUP: 此导入格式不支持 Gzip')
+     if((task==='mysql-restore'||task==='mariadb-restore')&&compressedInput){
+       const plain=join(secretDir,'restore.sql')
+       await pipeline(createReadStream(staged),createGunzip(),createWriteStream(plain,{flags:'wx',mode:0o600}),{signal})
+       source=plain
+     }
+   }
+   const command=nativeToolCommand(task,config,database,entity,credentials,source,route,backup,compressedInput)
    await writeFile(credentials,command.contents,{mode:0o600,flag:'wx'})
    let resultPath:string|undefined
    if(spec.write){
-     if(!(await stat(file)).isFile())throw new Error('INVALID_INPUT: 数据文件')
-     if(task==='mysql-restore'||task==='mariadb-restore')inputHandle=await open(file,'r')
+     if(task==='mysql-restore'||task==='mariadb-restore')inputHandle=await open(source,'r')
    }else{
      // Native tools stream into a private temporary file. Do not truncate an
      // existing backup, and never publish output when the command failed.
@@ -121,6 +182,11 @@ export async function runNativeTool(path:string,task:NativeToolTask,config:Conne
    await child(path,command.args,{stdin:inputHandle?.fd,stdout:outputHandle?.fd,signal,timeout:30*60*1000})
    if(signal.aborted)throw new Error('CANCELLED: 已取消操作')
    await outputHandle?.close();outputHandle=undefined
+   if(resultPath&&backup?.kind==='sql'&&backup.gzip){
+     const compressed=join(outDir!,'output.gz')
+     await pipeline(createReadStream(resultPath),createGzip(),createWriteStream(compressed,{flags:'wx',mode:0o600}),{signal})
+     resultPath=compressed
+   }
    if(resultPath)await publishNewFile(resultPath,file,signal,task==='mongo-export')
  }finally{
    await inputHandle?.close().catch(()=>{});await outputHandle?.close().catch(()=>{})
