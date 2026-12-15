@@ -300,7 +300,11 @@ try {
   await page.reload()
   // The top toolbar exposes migration tools and settings. Language changes go through the
   // real preferences dialog and must persist after reload.
-  assert.equal(await page.locator('.top-actions > *').count(), 4)
+  // B10 adds sidebar visibility and the command palette. Assert named controls
+  // instead of coupling the desktop smoke to an incidental toolbar child count.
+  assert.equal(await page.locator('.top-actions .sidebar-toggle-button').count(), 1)
+  assert.equal(await page.locator('.top-actions .command-palette-button').count(), 1)
+  assert.equal(await page.locator('.top-actions .preferences-button').count(), 1)
   assert.equal(await page.locator('.migration-toolbar-button').count(), 2)
   assert.equal(await page.locator('.compare-toolbar-button').count(),1)
   const settings=page.locator('.preferences-button')

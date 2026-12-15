@@ -1486,7 +1486,8 @@ test('MariaDB has its own connection form, persisted settings and backup tools',
 
 test('top toolbar exposes migration tools and settings; language, theme and connection creation stay centralized',async({page})=>{
  const toolbar=page.locator('.top-actions')
- await expect(toolbar.locator(':scope > *')).toHaveCount(4)
+ await expect(toolbar.locator('.sidebar-toggle-button')).toHaveCount(1)
+ await expect(toolbar.locator('.command-palette-button')).toHaveCount(1)
  await expect(toolbar.getByRole('button',{name:'数据比较',exact:true})).toBeVisible()
  await expect(toolbar.getByRole('button',{name:'结构同步',exact:true})).toBeVisible()
  await expect(toolbar.getByRole('button',{name:'数据传输',exact:true})).toBeVisible()
@@ -1641,7 +1642,9 @@ test('macOS integrated title bar reserves native controls and keeps preferences 
    return {bar:css(el),controls:css(el,'::before'),settings:css(el.querySelector('.preferences-button')!)}
  })
  expect(regions).toEqual({bar:'drag',controls:'no-drag',settings:'no-drag'})
- await expect(bar.locator('.top-actions > *')).toHaveCount(4)
+ await expect(bar.locator('.top-actions .sidebar-toggle-button')).toHaveCount(1)
+ await expect(bar.locator('.top-actions .command-palette-button')).toHaveCount(1)
+ await expect(bar.locator('.top-actions .preferences-button')).toHaveCount(1)
  await expect(bar.locator('.migration-toolbar-button')).toHaveCount(2)
  const layout=await bar.evaluate(el=>({brand:el.querySelector('.brand')!.getBoundingClientRect().left,bar:el.getBoundingClientRect().left}))
  expect(layout.brand-layout.bar).toBeGreaterThanOrEqual(100)
@@ -5319,6 +5322,7 @@ test('B10 shortcut preferences capture conflicts, persist custom bindings and pr
 })
 
 test('B10 searchable command palette opens navigation search and fixed tabs survive batch close',async({page})=>{
+ await page.evaluate(()=>{(window as any).__dbexCatalogFixture=true})
  await connect(page,'Mongo Local')
  await page.keyboard.press('Control+Shift+P')
  const palette=page.getByRole('dialog',{name:'命令面板',exact:true})
@@ -5329,6 +5333,7 @@ test('B10 searchable command palette opens navigation search and fixed tabs surv
  await expect(palette).not.toBeVisible()
  await expect(page.locator('.navigation-search-input input')).toBeFocused()
  await page.locator('.resource-node[data-object-kind="database"]').first().click()
+ await page.locator('.resource-node[data-object-category="collections"]').first().click()
  const list=page.locator('.object-list-panel:visible'),tabs=page.locator('.object-tabbar:visible')
  await list.locator('tbody tr').filter({hasText:'users'}).dblclick()
  await tabs.getByRole('button',{name:'对象',exact:true}).click()

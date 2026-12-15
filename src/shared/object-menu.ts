@@ -8,7 +8,7 @@ import {isMysqlFamily} from './relational-capabilities'
 import {programKinds} from './program-design'
 import {canBatchObject,type ObjectBatchMode} from './object-batch'
 import type {NativeToolTask} from './preferences'
-export type ObjectMenuAction='programs'|'design-program'|'open'|'inspect'|'ddl'|'structure'|'query'|'refresh'|'copy-name'|'copy-qualified'|'schema'|'import'|'export'|'design-table'|'design-collection'|'create-table'|'create-collection'|'create-view'|'design-view'|'drop-view'|'rename-table'|'rename-collection'|'drop-collection'|'clear-collection'|'query-copy'|'query-delete'|'query-rename'|'query-import'|'query-export'|'query-export-sql'|'index-target'|'sync-structure'|'transfer-data'|'batch-drop'|'batch-clear'|'batch-truncate'|'batch-copy-structure'|'batch-copy-data'|'group-objects'|NativeToolTask
+export type ObjectMenuAction='events'|'routines'|'data-search'|'programs'|'design-program'|'open'|'inspect'|'ddl'|'structure'|'query'|'refresh'|'copy-name'|'copy-qualified'|'schema'|'import'|'export'|'design-table'|'design-collection'|'create-table'|'create-collection'|'create-view'|'design-view'|'drop-view'|'rename-table'|'rename-collection'|'drop-collection'|'clear-collection'|'query-copy'|'query-delete'|'query-rename'|'query-import'|'query-export'|'query-export-sql'|'index-target'|'sync-structure'|'transfer-data'|'batch-drop'|'batch-clear'|'batch-truncate'|'batch-copy-structure'|'batch-copy-data'|'group-objects'|NativeToolTask
 export const batchMenuModes:Record<string,ObjectBatchMode>={'batch-drop':'drop','batch-clear':'clear','batch-truncate':'truncate','batch-copy-structure':'copy-structure','batch-copy-data':'copy-data'}
 export const batchMenuLabels:Record<ObjectBatchMode,string>={'drop':'删除选中对象','clear':'清空选中对象','truncate':'截断选中表','copy-structure':'复制表（仅结构）','copy-data':'复制表（结构和数据）'}
 export const batchOpenSupported=(n:ExplorerNode)=>['table','collection','view','saved-query','mongo-indexes','mongo-function','gridfs-bucket','clickhouse-dictionary'].includes(n.kind)
@@ -40,6 +40,8 @@ export function objectMenu(kind:DatabaseKind,node:ExplorerNode,saved:boolean,tra
  if(isMysqlFamily(kind)&&node.kind==='sql-category'){
   add('open','打开')
   if(node.sqlCategory==='tables')add('create-table','新建表',{disabled:system||transaction})
+  if(node.sqlCategory==='events')add('events','事件管理…',{disabled:transaction})
+  if(node.sqlCategory==='procedures')add('routines','运行存储过程…',{disabled:transaction})
   if(mysqlProgramKind(node.sqlCategory))add('programs','视图与程序对象…',{disabled:system||transaction})
   if(node.sqlCategory==='backups'){
    add(kind==='mysql'?'mysql-backup':'mariadb-backup','备份',{disabled:transaction})
@@ -49,6 +51,8 @@ export function objectMenu(kind:DatabaseKind,node:ExplorerNode,saved:boolean,tra
  }
  if(isMysqlFamily(kind)&&(node.kind==='sql-program'||node.kind==='sql-event')){
   add('open','打开',{disabled:node.kind==='sql-program'&&transaction})
+  if(node.kind==='sql-event')add('events','事件管理…',{disabled:transaction})
+  if(node.kind==='sql-program'&&node.sqlCategory==='procedures')add('routines','运行存储过程…',{disabled:transaction})
   if(node.kind==='sql-program')add('design-program','设计',{disabled:system||transaction})
   if(node.entity){add('copy-name','复制名称',{divider:true});add('copy-qualified','复制完整名称')}
   add('refresh','刷新');return items
@@ -92,6 +96,7 @@ export function objectMenu(kind:DatabaseKind,node:ExplorerNode,saved:boolean,tra
  }
  if(['table','collection','view'].includes(node.kind)){
   if(saved&&!system&&migrationSupported(kind)&&['table','collection'].includes(node.kind)&&!node.readOnly){add('sync-structure','结构同步…',{divider:true});add('transfer-data','数据传输…')}
+  add('data-search','搜索数据…',{disabled:transaction,divider:true})
   add('query','新建查询',{divider:true})
   if(!node.readOnly&&kind!=='clickhouse')add('import','导入数据',{disabled:system||transaction})
   if(kind!=='clickhouse'){add('export','导出数据');add('schema','导出结构脚本')}

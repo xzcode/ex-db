@@ -39,3 +39,13 @@ test('native write confirmation is dispatched by adapter and cannot use another 
   assert.equal(adapterOperationWrites('redis',{action:'redis.command',args:['GET','a']},false),false)
   assert.equal(adapterOperationWrites('redis',{action:'redis.command',args:['DEL','a']},true),true)
 })
+
+
+test('B11 server administration is not inherited by the SQLite compatibility adapter',()=>{
+  for(const action of ['mysql.eventLoad','mysql.eventSave','mysql.routineLoad','mysql.routineCall','server.activityList','server.activityTerminate'])assert.equal(adapterAllowsAction('sqlite',action),false,action)
+  assert.equal(adapterAllowsAction('mysql','mysql.routineCall'),true)
+  assert.equal(adapterAllowsAction('mariadb','mysql.eventSave'),true)
+  assert.equal(adapterAllowsAction('mongodb','mysql.routineCall'),false)
+  assert.equal(adapterAllowsAction('redis','mysql.eventSave'),false)
+  assert.throws(()=>adapterOperationWrites('sqlite',{action:'server.activityList',engine:'mysql'},false),/INVALID_OPERATION/)
+})

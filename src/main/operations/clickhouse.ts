@@ -1,3 +1,4 @@
+import {executeClickHouseActivity} from './server-activity'
 import {executeChAccount} from './clickhouse-account-admin'
 import {executeServerProgram} from './program-design'
 import {clickHouseColumnDraft,clickHouseEngines} from '../../shared/clickhouse-design'
@@ -148,6 +149,7 @@ export class ClickHouseOperations{
   return sealDesign({kind:'clickhouse',database,entity,engine:info.engine!,definition:info.create_table_query!,columns,indexes:indexes.rows.map(r=>({name:r.name!,definition:r.type+' ('+r.expr+') GRANULARITY '+r.granularity,droppable:true,columns:columns.filter(c=>r.expr===c.name).map(c=>c.name)})),constraints:nativeCheckMetadata(info.create_table_query!),options:{commentSupported:String(commentSupported),sortingKey:info.sorting_key||'',partitionKey:info.partition_key||'',primaryKey:info.primary_key||'',samplingKey:info.sampling_key||'',comment:info.comment||''},writable:clickHouseEngines.includes(info.engine!)&&!['system','information_schema'].includes(database.toLowerCase())})
  }
  async execute(op:ClickHouseOperation,context:OperationContext):Promise<OperationResult>{
+  if(op.action==='server.activityList'||op.action==='server.activityTerminate')return executeClickHouseActivity(op,context,{query:(sql,params,limit)=>this.select(sql,params,context,limit),command:(sql,params)=>this.client.command({query:sql,query_params:params,query_id:randomUUID(),abort_signal:context.signal,clickhouse_settings:WRITE_SETTINGS})})
   if(op.action==='clickhouse.accountCatalog'||op.action==='clickhouse.accountDetail'||op.action==='clickhouse.changeAccount')return executeChAccount(op,context,{query:(sql,params,limit)=>this.select(sql,params,context,limit),command:sql=>this.client.command({query:sql,query_id:randomUUID(),abort_signal:context.signal,clickhouse_settings:WRITE_SETTINGS})})
   if(op.action==='program.list'||op.action==='program.load'||op.action==='program.save'||op.action==='program.drop')return executeServerProgram('clickhouse',op,context,{
    transactionActive:false,

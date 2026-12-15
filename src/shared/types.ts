@@ -117,6 +117,13 @@ export interface DataPreview {
   value?: string
 }
 export interface OperationResult extends DataPreview {
+  mysqlEvents?:import('./mysql-advanced').MysqlEventPage
+  mysqlEvent?:import('./mysql-advanced').MysqlEventSnapshot
+  mysqlRoutines?:import('./mysql-advanced').MysqlRoutinePage
+  mysqlRoutine?:import('./mysql-advanced').MysqlRoutineSnapshot
+  mysqlRoutineResult?:import('./mysql-advanced').MysqlRoutineCallResult
+  serverActivity?:import('./server-activity').ServerActivitySnapshot
+  serverActivityOutcome?:import('./server-activity').ServerActivityOutcome
   programDesign?:import('./program-design').ProgramSnapshot
   programObjects?:import('./program-design').ProgramSummary[]
   tableDesign?:import('./object-design').TableDesignSnapshot
@@ -187,6 +194,8 @@ export interface SqlGridDelete {key:SqlRow;original:SqlRow}
 export interface SqlGridEdit extends SqlGridDelete {changes:SqlRow}
 export interface MongoGridEdit {original:string;document:string}
 export type MysqlOperation =
+  | import('./mysql-advanced').MysqlAdvancedOperation
+  | import('./server-activity').ServerActivityOperation
   | import('./database-maintenance').MysqlMaintenance
   | import('./database-maintenance').SqliteMaintenance
   | import('./mysql-account-admin').MysqlAccountOperation
@@ -223,6 +232,7 @@ export interface MongoFindSettings {hint?:string;collation?:string;batchSize?:nu
 export type MongoExplainQuery = {mode:'find';filter?:string;projection?:string;sort?:string;offset?:number;limit?:number;settings?:MongoFindSettings}|{mode:'aggregate';pipeline:string;limit?:number}
 export type MongoScriptWriteMethod='updateOne'|'updateMany'|'replaceOne'|'deleteOne'|'deleteMany'|'findOneAndUpdate'|'findOneAndReplace'|'findOneAndDelete'
 export type MongoOperation =
+  | import('./server-activity').ServerActivityOperation
   | import('./database-maintenance').MongoMaintenance
   | import('./mongo-account-admin').MongoAdminOperation
   | ({ action: 'mongo.createDatabase'; database: string; initialCollection: string } & Confirmed)
@@ -259,6 +269,7 @@ export type MongoOperation =
   | ({action:'mongo.gridfsDelete';baseline:string} & Entity & Confirmed)
 export type RedisValueType = 'string' | 'hash' | 'list' | 'set' | 'zset' | 'stream'
 export type RedisOperation =
+  | import('./server-activity').ServerActivityOperation
   | import('./redis-acl-admin').RedisAclOperation
   | {action:'redis.getBinary';key:string;cursor?:string;offset?:number;pattern?:string}
   | ({action:'redis.setBinary';key:string;value:import('./redis-binary').RedisByteInput;expected:import('./redis-binary').RedisStringOriginal} & Confirmed)
@@ -288,6 +299,7 @@ export type ClickHouseChange =
 export type ClickHouseTransferFormat='csv'|'jsonl'|'parquet'|'native'
 export interface ClickHouseTransfer {database:string;entity:string;direction:'import'|'export';format:ClickHouseTransferFormat;fields?:string[];filter?:{field:string;value:string}}
 export type ClickHouseOperation =
+  | import('./server-activity').ServerActivityOperation
   | import('./clickhouse-account-admin').ChAccountOperation
   | import('./program-design').ProgramOperation
   | ({action:'clickhouse.tableDesign'} & Entity)

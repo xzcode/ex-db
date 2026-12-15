@@ -594,4 +594,35 @@ Started global and query-editor shortcut registry, preference conflict detection
 
 ### B10 — global workspace UI
 
-Configurable global/editor shortcuts, searchable command palette, pinned and ordered object tabs, guarded batch closing, persistent compact layout/toolbar/sidebar preferences and modal/menu keyboard consistency implemented. See [B10 scope and verification](B10_WORKSPACE_UI.md). Final cumulative CI required; B11–B13 remain separate proposals.
+Configurable global/editor shortcuts, searchable command palette, pinned and ordered object tabs, guarded batch closing, persistent compact layout/toolbar/sidebar preferences and modal/menu keyboard consistency implemented. See [B10 scope and verification](B10_WORKSPACE_UI.md). Final cumulative CI required; B12–B13 remain separate proposals.
+
+### B11 — events, procedures, data search and server activity（2026-12-15）
+
+All four B11 implementation groups are present in the development candidate:
+
+- **Event management — MySQL / MariaDB:** bounded catalog and original DDL,
+  schedule/body review, create/edit/enable/disable/drop, metadata revision checks
+  and preserved creation context. New events start disabled; enabling is a
+  separate confirmed operation. The global event scheduler is not changed.
+- **Procedure invocation — MySQL / MariaDB:** IN/OUT/INOUT metadata and typed
+  bound arguments, multiple result sets and output values, bounded previews and
+  cancellation. Calls and event writes use disposable authenticated connections;
+  the explorer connection retains its session state. Active transactions block
+  these actions, and cancellation cannot undo already committed effects.
+- **Explicit data search — MySQL / MariaDB / SQLite / MongoDB / ClickHouse:**
+  selected objects and fields, exact text/literal contains/NULL matching,
+  bounded results, progress, cancellation, independent object failures and
+  opening the existing object view. Catalog discovery does not scan data;
+  MongoDB field sampling requires an explicit request. Redis retains its
+  existing SCAN key-search workflow.
+- **Server activity — MySQL / MariaDB / MongoDB / Redis / ClickHouse:** bounded,
+  manually refreshed native activity and selected-target termination, with
+  engine-specific query/connection semantics, current/system target protection,
+  fresh identity review, write access and native confirmation. Redis actions
+  are node-local; SQLite has no server-activity action.
+
+See [B11 scope, native boundaries and verification](B11_ADVANCED_MANAGEMENT.md).
+This batch is separate from the historical M11 database-compatibility milestone.
+The B11 document records worktree verification; commit-specific cumulative CI and
+native-package acceptance are tracked in [PR #29](https://github.com/xzcode/ex-db/pull/29).
+Implementation status is not a master merge or release. B12–B13 remain proposals.

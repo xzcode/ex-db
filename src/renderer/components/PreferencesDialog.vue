@@ -19,7 +19,7 @@ const tabs=[['general','常规','⚙'],['tabs','选项卡','▣'],['shortcuts','
 type Tab=typeof tabs[number][0]
 const tab=ref<Tab>('general')
 const preferenceRoot=ref<HTMLElement>()
-useDialogFocus(preferenceRoot,()=>preferenceRoot.value?.querySelector<HTMLElement>('.preferences-tabs button.active'))
+useDialogFocus(preferenceRoot,()=>preferenceRoot.value?.querySelector<HTMLElement>('.preferences-tabs button.active')??undefined)
 const draft=ref(normalizePreferences(preferences.value))
 const shortcutErrors=computed(()=>shortcutConflicts(draft.value.shortcuts))
 const shortcutNotice=ref('')

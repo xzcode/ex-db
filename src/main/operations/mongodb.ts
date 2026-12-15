@@ -1,3 +1,4 @@
+import {executeMongoActivity} from './server-activity'
 import {createHash} from 'node:crypto'
 import {executeMongoMaintenance} from './database-maintenance'
 import {executeMongoAccount,nativeMongoAccountDriver} from './mongo-account-admin'
@@ -265,6 +266,16 @@ export class MongoOperations {
     if(!info||!['collection','view','timeseries'].includes(info.type||''))throw Error('MONGO_VIEW: 来源集合或视图不存在')
   }
   private async run(operation: MongoOperation, context: OperationContext, signal: AbortSignal): Promise<OperationResult> {
+    if(operation.action==='server.activityList'||operation.action==='server.activityTerminate')return executeMongoActivity(operation,{...context,signal},{
+      fixedEndpoint:this.client.options.directConnection===true,
+      aggregate:async(pipeline,comment,limit)=>{
+        const cursor=this.client.db('admin').aggregate(pipeline,{comment,readPreference:'primary',maxTimeMS:TIMEOUT_MS,timeoutMS:TIMEOUT_MS,batchSize:Math.min(limit,100)})
+        const stop=()=>{void cursor.close().catch(()=>{})};signal.addEventListener('abort',stop,{once:true})
+        try{checkAborted(signal);const rows=await cursor.limit(limit).toArray();checkAborted(signal);return rows}
+        finally{signal.removeEventListener('abort',stop);await cursor.close().catch(()=>{})}
+      },
+      command:command=>this.client.db('admin').command(command,{signal,timeoutMS:TIMEOUT_MS,readPreference:'primary'})
+    })
     if(operation.action==='mongo.accountCatalog'||operation.action==='mongo.accountDetail'||operation.action==='mongo.changeAccount')return executeMongoAccount(operation,{...context,signal},nativeMongoAccountDriver(this.client,signal))
     if(operation.action==='mongo.maintenance')return executeMongoMaintenance(operation,{...context,signal},{exists:async(db,collection)=>{const rows=await this.client.db(db).listCollections({name:collection},{nameOnly:false,batchSize:2,timeoutMS:TIMEOUT_MS,signal}).toArray();return rows.length===1&&rows[0]?.type==='collection'&&!rows[0]?.options?.timeseries&&!rows[0]?.options?.capped&&!rows[0]?.options?.encryptedFields&&!rows[0]?.options?.clusteredIndex},command:(db,cmd)=>this.client.db(db).command(cmd,{signal,timeoutMS:TIMEOUT_MS,readPreference:'primary'})})
     const database = resourceName(operation.database, '数据库')

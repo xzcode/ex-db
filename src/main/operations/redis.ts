@@ -1,3 +1,4 @@
+import {executeRedisActivity} from './server-activity'
 import {parseRedisClusterTopology,parseRedisReplicationTopology,type RedisTopologyConnection,type RedisTopologyMode} from '../../shared/redis-topology-inspection'
 import {executeRedisAcl} from './redis-acl-admin'
 import {redisConsoleReply} from '../../shared/redis-console'
@@ -86,6 +87,24 @@ export class RedisOperations {
   }
   private async run(op: RedisOperation, ctx: Context): Promise<OperationResult> {
     switch (op.action) {
+      case 'server.activityList':case 'server.activityTerminate':{
+        const selected=op.node===undefined?(this.nodes().find(n=>n.status==='ready')||this.nodes()[0]):this.node(op.node)
+        if(!selected)throw Error('SERVER_ACTIVITY: 当前没有可用的 Redis 节点')
+        if(selected.status==='wait')void selected.connect().catch(()=>{})
+        const deadline=Date.now()+5000
+        while(String(selected.status)!=='ready'&&['connecting','connect','reconnecting','wait'].includes(selected.status)&&Date.now()<deadline){
+          if(ctx.signal?.aborted)throw Error('CANCELLED: 操作已取消')
+          await new Promise(resolve=>setTimeout(resolve,50))
+        }
+        if(String(selected.status)!=='ready')throw Error('SERVER_ACTIVITY: 当前没有可用的 Redis 节点')
+        let disconnected=false
+        const disconnectedSocket=()=>{disconnected=true};selected.on('close',disconnectedSocket)
+        try{return await executeRedisActivity(op,ctx,{node:selected.options.host+':'+selected.options.port,call:(...parts)=>{
+          if(disconnected||selected.status!=='ready')throw Error('SERVER_ACTIVITY: Redis 检查连接已变化，请刷新后继续')
+          if(ctx.signal?.aborted)throw Error('CANCELLED: 操作已取消')
+          return selected.callBuffer(parts[0]!,...parts.slice(1))
+        }})}finally{selected.off('close',disconnectedSocket)}
+      }
       case 'redis.aclCatalog':case 'redis.aclDetail':case 'redis.aclChange':{
         const wanted=op.action==='redis.aclChange'?op.scope.node:op.node
         const selected=wanted===undefined?(this.nodes().find(n=>n.status==='ready')||this.nodes()[0]):this.node(wanted)

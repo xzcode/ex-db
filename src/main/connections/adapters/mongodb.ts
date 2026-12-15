@@ -1,3 +1,4 @@
+import {serverActivityActions,activityWrites,isServerActivity} from '../../../shared/server-activity'
 import {maintenanceWrites} from '../../../shared/database-maintenance'
 import {openMongoClient} from '../mongo-client'
 import {mongoAccountActions} from '../../../shared/mongo-account-admin'
@@ -9,10 +10,10 @@ import { MongoOperations } from '../../operations/mongodb'
 import { describeMongoConnectionError } from '../mongo-diagnostics'
 import type { DatabaseAdapter,OperationAction } from './types'
 
-const actions=[...mongoAccountActions,'mongo.maintenance','mongo.find','mongo.createDatabase','mongo.dropDatabase','mongo.createCollection','mongo.viewDesign','mongo.previewView','mongo.createView','mongo.alterView','mongo.dropView','mongo.collectionDesign','mongo.alterCollection','mongo.renameCollection','mongo.dropCollection','mongo.clearCollection','mongo.objectBatch','mongo.count','mongo.estimateCount','mongo.scriptWrite','mongo.aggregate','mongo.explain','mongo.profile','mongo.insert','mongo.maskedAppend','mongo.replace','mongo.replaceBatch','mongo.delete','mongo.deleteBatch','mongo.indexes','mongo.inspect','mongo.createIndex','mongo.alterIndex','mongo.dropIndex','mongo.gridfsDelete','mongo.gridfsList'] as const satisfies readonly OperationAction[]
+const actions=[...serverActivityActions,...mongoAccountActions,'mongo.maintenance','mongo.find','mongo.createDatabase','mongo.dropDatabase','mongo.createCollection','mongo.viewDesign','mongo.previewView','mongo.createView','mongo.alterView','mongo.dropView','mongo.collectionDesign','mongo.alterCollection','mongo.renameCollection','mongo.dropCollection','mongo.clearCollection','mongo.objectBatch','mongo.count','mongo.estimateCount','mongo.scriptWrite','mongo.aggregate','mongo.explain','mongo.profile','mongo.insert','mongo.maskedAppend','mongo.replace','mongo.replaceBatch','mongo.delete','mongo.deleteBatch','mongo.indexes','mongo.inspect','mongo.createIndex','mongo.alterIndex','mongo.dropIndex','mongo.gridfsDelete','mongo.gridfsList'] as const satisfies readonly OperationAction[]
 export const mongoAdapter:DatabaseAdapter={
   kind:'mongodb',actions,connectionError:describeMongoConnectionError,
-  writes(input){return input.action==='mongo.maintenance'?maintenanceWrites(input):['mongo.changeAccount','mongo.createDatabase','mongo.dropDatabase','mongo.createCollection','mongo.createView','mongo.alterView','mongo.dropView','mongo.alterCollection','mongo.renameCollection','mongo.dropCollection','mongo.clearCollection','mongo.objectBatch','mongo.scriptWrite','mongo.insert','mongo.maskedAppend','mongo.replace','mongo.replaceBatch','mongo.delete','mongo.deleteBatch','mongo.createIndex','mongo.alterIndex','mongo.dropIndex','mongo.gridfsDelete'].includes(input.action)},
+  writes(input){if(isServerActivity(input)&&activityWrites(input))return true;return input.action==='mongo.maintenance'?maintenanceWrites(input):['mongo.changeAccount','mongo.createDatabase','mongo.dropDatabase','mongo.createCollection','mongo.createView','mongo.alterView','mongo.dropView','mongo.alterCollection','mongo.renameCollection','mongo.dropCollection','mongo.clearCollection','mongo.objectBatch','mongo.scriptWrite','mongo.insert','mongo.maskedAppend','mongo.replace','mongo.replaceBatch','mongo.delete','mongo.deleteBatch','mongo.createIndex','mongo.alterIndex','mongo.dropIndex','mongo.gridfsDelete'].includes(input.action)},
   async connect({config,transport,tls}){
     const client=await openMongoClient(config,transport,tls)
     try{

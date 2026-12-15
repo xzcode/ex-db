@@ -24,6 +24,7 @@ interface LiveSession {
   tls: TlsConnectionOptions
   controller?: AbortController
   isolatedRead?:boolean
+  isolatedRoutine?:boolean
   scriptStop?:{requested:boolean}
 }
 export class SessionManager {
@@ -175,11 +176,13 @@ export class SessionManager {
         signal.throwIfAborted()
         driver=await adapter.connect({config,transport,tls:session.tls,sqliteProcessFactory:this.sqliteProcessFactory,sqliteModulePath:this.sqliteModulePath})
         signal.throwIfAborted()
-        const result=await Promise.race([driver.execute(input,{writable:false,confirmed:false,signal}),new Promise<never>((_,reject)=>{
-          signal.addEventListener('abort',()=>reject(new Error('CANCELLED: 查询已停止，原连接保留')),{once:true})
-        })])
-        signal.throwIfAborted()
-        return {...result,disconnected:false}
+        let rejectAborted:()=>void=()=>{}
+        const aborted=new Promise<never>((_,reject)=>{rejectAborted=()=>reject(new Error('CANCELLED: 查询已停止，原连接保留'));signal.addEventListener('abort',rejectAborted,{once:true})})
+        try{
+          const result=await Promise.race([driver.execute(input,{writable:false,confirmed:false,signal}),aborted])
+          signal.throwIfAborted()
+          return {...result,disconnected:false}
+        }finally{signal.removeEventListener('abort',rejectAborted)}
       }catch(e){
         if(signal.aborted)throw new Error(parent.aborted?'CANCELLED: 查询已停止，原连接保留':'TIMEOUT: 查询超时，原连接保留')
         throw databaseError(e)
@@ -277,7 +280,7 @@ export class SessionManager {
   cancelQuery(id:string):boolean{
     const session=this.session(id)
     if(session.scriptStop){session.scriptStop.requested=true;return true}
-    if(!session.isolatedRead||!session.controller)return false
+    if((!session.isolatedRead&&!session.isolatedRoutine)||!session.controller)return false
     session.controller.abort()
     return true
   }
@@ -286,9 +289,52 @@ export class SessionManager {
     if (Buffer.byteLength(JSON.stringify(input)) > 4 * 1024 * 1024) throw new Error('LIMIT_EXCEEDED: 单次操作参数最多4 MiB')
     const session = this.session(id)
     if(!adapterAllowsAction(session.info.kind,input.action))throw new Error('INVALID_OPERATION: 操作与连接类型不匹配')
+    if(input.action==='mysql.routineCall'||input.action==='mysql.eventSave'||input.action==='mysql.eventStatus'||input.action==='mysql.eventDrop')return this.executeMysqlAdvancedWrite(id,input)
     const result=await this.guard(id,({driver},context)=>driver.execute(input,context),'confirmed'in input&&input.confirmed===true)
     if (result.disconnected) await this.disconnect(id)
     return result
+  }
+  /** Event DDL and procedures can change session variables, transactions and SQL mode. Run
+   * them on a disposable authenticated connection; the explorer never inherits
+   * their connection state. Already committed effects cannot be rolled back. */
+  private async executeMysqlAdvancedWrite(id:string,input:Extract<DatabaseOperation,{action:'mysql.routineCall'|'mysql.eventSave'|'mysql.eventStatus'|'mysql.eventDrop'}>):Promise<OperationResult>{
+    const session=this.session(id),adapter=databaseAdapter(session.info.kind)
+    if(!['mysql','mariadb'].includes(session.info.kind)||!session.info.writable||input.confirmed!==true)throw new Error('WRITE_CONFIRMATION_REQUIRED: 请先解锁会话，并主动确认写入')
+    return this.external(id,true,async(config,parent)=>{
+      const routine=input.action==='mysql.routineCall'
+      session.isolatedRoutine=routine
+      const controller=new AbortController()
+      const signal=AbortSignal.any([parent,controller.signal])
+      const timer=setTimeout(()=>controller.abort(),30000)
+      let transport:ConnectionTransport|undefined,driver:AdapterSession|undefined
+      const stop=()=>{void driver?.close().catch(()=>{});void transport?.close().catch(()=>{})}
+      signal.addEventListener('abort',stop,{once:true})
+      try{
+        signal.throwIfAborted()
+        transport=await createTransport({ssh:config.ssh,proxy:config.proxy,timeoutMs:config.connectTimeoutMs})
+        signal.throwIfAborted()
+        driver=await adapter.connect({config,transport,tls:session.tls})
+        signal.throwIfAborted()
+        let rejectAborted:()=>void=()=>{}
+        const aborted=new Promise<never>((_,reject)=>{rejectAborted=()=>reject(new Error('ROUTINE_CANCELLED'));signal.addEventListener('abort',rejectAborted,{once:true})})
+        try{
+          const result=await Promise.race([driver.execute(input,{writable:true,confirmed:true,signal}),aborted])
+          signal.throwIfAborted()
+          return {...result,disconnected:false,transaction:false}
+        }finally{signal.removeEventListener('abort',rejectAborted)}
+      }catch(error){
+        if(signal.aborted&&!routine)throw new Error('MYSQL_ADVANCED: 事件操作已停止或超时，原连接保留；操作可能已生效，请刷新核对。')
+        if(signal.aborted)throw new Error(parent.aborted?'ROUTINE_CANCELLED: 已取消存储过程调用，原连接保留；服务端可能继续执行或已提交修改，请核对结果。':'ROUTINE_TIMEOUT: 存储过程调用超时，原连接保留；服务端可能继续执行或已提交修改，请核对结果。')
+        const safe=databaseError(error)
+        if(/^(SESSION_CLOSED|TIMEOUT):/.test(safe.message))throw new Error((routine?'ROUTINE_UNCERTAIN':'MYSQL_ADVANCED')+': 临时连接执行失败，原连接保留；操作可能已生效，请刷新核对。')
+        throw safe
+      }finally{
+        clearTimeout(timer);signal.removeEventListener('abort',stop)
+        await driver?.close().catch(()=>{})
+        await transport?.close().catch(()=>{})
+        session.isolatedRoutine=false
+      }
+    })
   }
   async roots(id:string):Promise<ExplorerNode[]>{
     return this.guard(id,({driver},context)=>driver.roots(context))

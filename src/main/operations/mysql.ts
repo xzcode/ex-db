@@ -1,3 +1,5 @@
+import {executeMysqlAdvanced} from './mysql-advanced'
+import {executeMysqlActivity} from './server-activity'
 import {executeMysqlMaintenance} from './database-maintenance'
 import {executeMysqlAccount} from './mysql-account-admin'
 import {validateSqlEditValue} from '../../shared/sql-edit-validation'
@@ -170,6 +172,8 @@ export class MysqlOperations {
   }
   private async run(operation: MysqlOperation, context: OperationContext, signal: AbortSignal): Promise<OperationResult> {
     switch (operation.action) {
+      case 'mysql.eventList':case 'mysql.eventLoad':case 'mysql.eventSave':case 'mysql.eventStatus':case 'mysql.eventDrop':case 'mysql.routineList':case 'mysql.routineLoad':case 'mysql.routineCall':return executeMysqlAdvanced(this.kind,operation,{...context,signal},{transactionActive:this.transaction,core:this.core,invalidate:()=>this.destroy(),query:(sql,parameters,limit,prepared)=>this.query(sql,parameters,signal,limit,prepared,true)})
+      case 'server.activityList':case 'server.activityTerminate':return executeMysqlActivity(this.kind,operation,{...context,signal},{transactionActive:this.transaction,query:async(sql,params,limit,prepared)=>{const r=this.result(await this.query(sql,params,signal,limit,prepared,true));return {rows:r.rawRows||[],truncated:r.truncated}}})
       case 'mysql.accounts':case 'mysql.accountGrants':case 'mysql.changeGrant':case 'mysql.accountLifecycle':case 'mysql.roleGraph':case 'mysql.changeRole':return executeMysqlAccount(this.kind,operation,{...context,signal},{transactionActive:this.transaction,query:(sql,parameters,limit,prepared)=>this.query(sql,parameters,signal,limit,prepared,true)})
       case 'program.list':case 'program.load':case 'program.save':case 'program.drop':return executeServerProgram(this.kind,operation,context,{
        transactionActive:this.transaction,invalidate:()=>this.destroy(),
