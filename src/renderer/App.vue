@@ -38,6 +38,9 @@ import { protectedDatabase,canCreateObject,canDesignObject } from '../shared/dat
 import PreferencesDialog from './components/PreferencesDialog.vue'
 import {workspaceStorageKey,PRIMARY_WORKSPACE} from '../shared/workspace-windows'
 import { normalizeWorkspace, mergePendingWorkspace,forgetWorkspaceConnection,workspacePosition, categoryForNode, matchWorkspaceNode, validWorkbenchTab, type WorkspacePosition,type WorkspaceSnapshot, type WorkbenchTab } from '../shared/workspace-recovery'
+import CommandPalette,{type PaletteEntry} from './components/CommandPalette.vue'
+import {orderedTabs,togglePinned,moveWorkspaceTab,closeTabRange,type TabCloseRange} from '../shared/workspace-tabs'
+import {menuKeyboard} from './menu-keyboard'
 import {matchesShortcut,bindingLabel,editingTarget,visibleModal} from './shortcuts'
 import {shortcutActions,type ShortcutAction} from '../shared/shortcuts'
 import { preferences, resolvedTheme } from './preferences'
@@ -61,7 +64,7 @@ import ConfirmDialog from './components/ConfirmDialog.vue'
 import { useConfirmation } from './composables/useConfirmation'
 import type { ConnectionAppearancePatch, ConnectionDraft, ExplorerNode, SavedConnection, SessionInfo } from '../shared/types'
 
-interface ObjectTab {node:ExplorerNode;tab?:WorkbenchTab;requestedTab?:WorkbenchTab;tabRequest?:number;busy?:boolean;dirty?:boolean;mounted?:boolean}
+interface ObjectTab {node:ExplorerNode;pinned?:boolean;tab?:WorkbenchTab;requestedTab?:WorkbenchTab;tabRequest?:number;busy?:boolean;dirty?:boolean;mounted?:boolean}
 interface QueryEditorHandle {requestClose:()=>Promise<boolean>}
 const queryEditors=new Map<string,QueryEditorHandle>()
 const queryEditorKey=(id:string,tabId:string)=>JSON.stringify([id,tabId])
@@ -223,21 +226,44 @@ const workspaceId=window.dbex?.workspaceWindowId||PRIMARY_WORKSPACE
 const workspaceKey=workspaceStorageKey(workspaceId)
 async function newWorkspaceWindow(){await task(async()=>{await window.dbex.newWorkspaceWindow()})}
 const paletteOpen=ref(false)
+let paletteOrigin:HTMLElement|undefined
+function openPalette(){paletteOrigin=document.activeElement instanceof HTMLElement?document.activeElement:undefined;paletteOpen.value=true}
+function closePalette(restoreFocus=true){paletteOpen.value=false;if(restoreFocus)void nextTick(()=>{if(paletteOrigin?.isConnected)paletteOrigin.focus({preventScroll:true})});paletteOrigin=undefined}
+const paletteEntries=computed<PaletteEntry[]>(()=>{
+ const commands:PaletteEntry[]=shortcutActions.filter(a=>a[3]==='workspace'&&a[0]!=='commandPalette').map(([id,label])=>({id:'command:'+id,label:t(label),group:t('命令'),shortcut:bindingLabel(id),disabled:!commandAvailable(id)}))
+ const active=activeSession.value,state=active?explorers[active.id]:undefined
+ const tabs:PaletteEntry[]=(state?.tabs||[]).map(item=>({id:'tab:'+item.node.id,label:objectTabTitle(item.node),detail:item.node.database,group:t('已打开对象'),disabled:!active||busy.value||sessionBusy(state)}))
+ const connected:PaletteEntry[]=sessions.value.map(s=>({id:'session:'+s.id,label:s.name,detail:s.displayHost,group:t('连接'),disabled:busy.value}))
+ return [...commands,...tabs,...connected]
+})
+function choosePalette(id:string){
+ const entry=paletteEntries.value.find(x=>x.id===id)
+ if(!entry||entry.disabled)return
+ closePalette(false)
+ if(id.startsWith('command:')){executeCommand(id.slice(8) as ShortcutAction);return}
+ if(id.startsWith('session:')){const s=sessions.value.find(x=>x.id===id.slice(8));if(s)current.value=s.id;return}
+ const sid=current.value,tab=sid?explorers[sid]?.tabs.find(x=>x.node.id===id.slice(4)):undefined
+ if(sid&&tab)activateObject(sid,tab.node)
+}
+
 function activeDatabase(){const s=activeSession.value,state=s?explorers[s.id]:undefined;return state?.selected?.database||state?.catalog?.database||state?.roots[0]?.database}
 function cycleObject(delta:number){const id=current.value,state=id?explorers[id]:undefined;if(!id||!state||sessionBusy(state)||!state.tabs.length)return;const i=state.tabs.findIndex(t=>t.node.id===state.activeObject),next=i<0?(delta>0?0:state.tabs.length-1):(i+delta+state.tabs.length)%state.tabs.length;activateObject(id,state.tabs[next]!.node)}
 function cycleConnection(delta:number){const all=sessions.value;if(all.length<2)return;const index=all.findIndex(s=>s.id===current.value);current.value=all[(index+delta+all.length)%all.length]!.id}
 function commandAvailable(action:ShortcutAction){
  const s=activeSession.value,state=s?explorers[s.id]:undefined,ready=!!s&&!sessionBusy(state)
- if(busy.value||!workspaceReady.value)return false
+ if(busy.value||!workspaceReady.value||tabBatchBusy.value)return false
  switch(action){
   case 'preferences':case 'newWindow':case 'newConnection':case 'commandPalette':case 'searchNavigation':case 'refresh':return true
   case 'newQuery':return ready&&s!.kind!=='redis'&&!!activeDatabase()&&(state?.tabs.length??0)<12
   case 'nextObject':case 'previousObject':return ready&&!!state?.tabs.length
-  case 'closeObject':return ready&&!!state?.activeObject
+  case 'closeObject':return ready&&!!state?.activeObject&&!state.tabs.find(t=>t.node.id===state.activeObject)?.pinned
   case 'nextConnection':case 'previousConnection':return sessions.value.length>1
   case 'locate':return canLocate.value
   case 'backup':return ready
   case 'accounts':return ready&&s!.kind!=='sqlite'
+  case 'maintenance':return ready&&!!activeDatabase()&&['mysql','mariadb','sqlite','mongodb'].includes(s!.kind)&&!s!.transaction&&!protectedDatabase(s!.kind,activeDatabase()!)
+  case 'structureSync':case 'dataTransfer':case 'dataCompare':return true
+  case 'catalog':return ready&&s!.kind!=='redis'
   default:return false
  }
 }
@@ -249,7 +275,7 @@ function executeCommand(action:ShortcutAction){
   case 'preferences':preferencesOpen.value=true;break
   case 'newWindow':void newWorkspaceWindow();break
   case 'newConnection':newConnection();break
-  case 'commandPalette':paletteOpen.value=true;break
+  case 'commandPalette':openPalette();break
   case 'searchNavigation':sidebarRef.value?.focusSearch();break
   case 'newQuery':if(id)openQuery(id,activeDatabase());break
   case 'refresh':void refreshAllConnections();break
@@ -261,10 +287,15 @@ function executeCommand(action:ShortcutAction){
   case 'closeObject':if(id&&state?.activeObject)void closeObject(id,state.activeObject);break
   case 'backup':openBackupCenter(s,activeDatabase());break
   case 'accounts':openAccountAdmin(s,activeDatabase());break
+  case 'maintenance':if(id&&activeDatabase())maintenanceDialog.value={sessionId:id,database:activeDatabase()!};break
+  case 'structureSync':openMigration('schema');break
+  case 'dataTransfer':openMigration('structure-data');break
+  case 'dataCompare':openDataCompare();break
+  case 'catalog':if(id)activateCatalog(id);break
  }
 }
 function settingsKey(event:KeyboardEvent){
- if(event.defaultPrevented||event.isComposing||event.repeat||visibleModal())return
+ if(event.defaultPrevented||event.isComposing||event.repeat||visibleModal()||tabMenu.value||dbMenu.value||tabBatchBusy.value)return
  for(const [action,,,scope] of shortcutActions){
   if(scope!=='workspace'||!matchesShortcut(event,action))continue
   // Explicit command and settings shortcuts are usable from an editor;
@@ -286,7 +317,7 @@ function workspaceSnapshot(){
     if(!s.connectionId||ids.includes(s.connectionId))continue
     ids.push(s.connectionId)
     const state=explorers[s.id]
-    positions[s.connectionId]={...workspacePosition(state?.selected,state?.tab),tabs:state?.tabs.map(item=>workspacePosition(item.node,item.tab))}
+    positions[s.connectionId]={...workspacePosition(state?.selected,state?.tab),tabs:state?.tabs.map(item=>workspacePosition(item.node,item.tab,!!item.pinned))}
   }
   return mergePendingWorkspace(normalizeWorkspace({ids,active:activeSession.value?.connectionId,positions}),pendingWorkspace.value)
 }
@@ -317,12 +348,13 @@ function showCatalog(state:ExplorerState,node=state.catalog){
  if(state.catalog?.id!==node?.id)state.catalogSelection=undefined
  state.catalog=node;state.catalogVisible=true;state.activeObject=undefined;state.selected=node;state.tab='data'
 }
-function openObject(state:ExplorerState,node:ExplorerNode,tab?:WorkbenchTab){
+function openObject(state:ExplorerState,node:ExplorerNode,tab?:WorkbenchTab,pinned=false){
  let item=state.tabs.find(x=>x.node.id===node.id||!!node.queryId&&x.node.queryId===node.queryId)
  if(!item){
    if(state.tabs.length>=12){error.value='最多打开 12 个对象标签页，请先关闭不使用的标签页。';return}
-   state.tabs.push({node,tab,mounted:!restoringWorkspace});item=state.tabs[state.tabs.length-1]!
+   state.tabs.push({node,tab,...(pinned?{pinned:true}:{}),mounted:!restoringWorkspace});item=state.tabs[state.tabs.length-1]!
  }
+ if(pinned)item.pinned=true
  if(!restoringWorkspace)item.mounted=true
  state.activeObject=item.node.id;state.catalogVisible=false;state.selected=item.node;state.tab=item.tab||'data'
 }
@@ -359,10 +391,10 @@ async function mayCloseTab(id:string,state:ExplorerState,item:ObjectTab):Promise
  return editor.requestClose()
 }
 async function closeObject(id:string,objectId:string){
- const state=explorers[id];if(!state||sessionBusy(state))return
+ const state=explorers[id];if(!state||sessionBusy(state)||tabBatchBusy.value)return
  const index=state.tabs.findIndex(x=>x.node.id===objectId);if(index<0)return
  const item=state.tabs[index]!
- if(!await mayCloseTab(id,state,item))return
+ if(item.pinned||!await mayCloseTab(id,state,item))return
  // Saving refreshes the query catalog asynchronously. That unrelated
  // refresh must not veto a successful Save & Close.
  if(explorers[id]!==state||!state.tabs.includes(item)||item.busy)return
@@ -373,6 +405,59 @@ async function closeObject(id:string,objectId:string){
    else showCatalog(state)
  }
 }
+const tabMenu=ref<{sessionId:string;objectId:string;x:number;y:number}>()
+const tabMenuHost=ref<HTMLElement>()
+let tabMenuOrigin:HTMLElement|undefined
+const tabMenuState=computed(()=>tabMenu.value?explorers[tabMenu.value.sessionId]:undefined)
+const tabMenuItem=computed(()=>tabMenuState.value?.tabs.find(t=>t.node.id===tabMenu.value?.objectId))
+const tabMenuIndex=computed(()=>tabMenuState.value?.tabs.indexOf(tabMenuItem.value!)??-1)
+const tabBatchBusy=ref(false)
+function closeTabMenuOnResize(){closeTabMenu()}
+function closeTabMenu(focus=false){tabMenu.value=undefined;if(focus)void nextTick(()=>{if(tabMenuOrigin?.isConnected)tabMenuOrigin.focus({preventScroll:true})});else tabMenuOrigin=undefined}
+async function showTabMenu(event:MouseEvent|KeyboardEvent,id:string,objectId:string){
+ const state=explorers[id]
+ if(!state||busy.value||sessionBusy(state)||tabBatchBusy.value||visibleModal())return
+ event.preventDefault();event.stopPropagation();closeDbMenu()
+ tabMenuOrigin=event.currentTarget as HTMLElement
+ const rect=tabMenuOrigin.getBoundingClientRect(),mouse='clientX'in event
+ tabMenu.value={sessionId:id,objectId,x:mouse?event.clientX:rect.left,y:mouse?event.clientY:rect.bottom}
+ await nextTick()
+ if(tabMenu.value&&tabMenuHost.value){const r=tabMenuHost.value.getBoundingClientRect();tabMenu.value.x=Math.max(4,Math.min(tabMenu.value.x,window.innerWidth-r.width-4));tabMenu.value.y=Math.max(4,Math.min(tabMenu.value.y,window.innerHeight-r.height-4));tabMenuHost.value.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus()}
+}
+function tabTargets(mode:TabCloseRange){const state=tabMenuState.value,id=tabMenu.value?.objectId;return state&&id?closeTabRange(state.tabs,id,mode):[]}
+function tabCanMove(delta:number){const state=tabMenuState.value,item=tabMenuItem.value,index=tabMenuIndex.value,other=state?.tabs[index+delta];return !!item&&!!other&&!!item.pinned===!!other.pinned}
+async function closeTabsInRange(id:string,objectId:string,mode:TabCloseRange){
+ const state=explorers[id];if(!state||sessionBusy(state)||tabBatchBusy.value)return
+ const items=closeTabRange(state.tabs,objectId,mode)
+ if(!items.length)return
+ const previous=state.activeObject,index=state.tabs.findIndex(t=>t.node.id===previous)
+ tabBatchBusy.value=true
+ try{
+  // Obtain all user decisions before removing any tab. Saves selected in
+  // individual prompts may already persist, but no tab disappears on cancel.
+  if(!await mayCloseTabs(id,items))return
+  if(explorers[id]!==state||items.some(t=>t.busy||t.pinned||!state.tabs.includes(t)))return
+  const ids=new Set(items.map(t=>t.node.id))
+  state.tabs=state.tabs.filter(t=>!ids.has(t.node.id))
+  const keep=state.tabs.find(t=>t.node.id===previous)||state.tabs[Math.min(Math.max(index,0),state.tabs.length-1)]
+  if(keep)openObject(state,keep.node)
+  else showCatalog(state)
+ }finally{tabBatchBusy.value=false}
+}
+function tabAction(action:'pin'|'moveLeft'|'moveRight'|'close'|TabCloseRange){
+ const menu=tabMenu.value,state=tabMenuState.value,item=tabMenuItem.value
+ if(!menu||!state||!item||sessionBusy(state)||tabBatchBusy.value)return
+ const index=state.tabs.indexOf(item)
+ closeTabMenu()
+ if(action==='pin'){state.tabs=togglePinned(state.tabs,item.node.id);return}
+ if(action==='moveLeft'||action==='moveRight'){const target=state.tabs[index+(action==='moveLeft'?-1:1)];if(target)state.tabs=moveWorkspaceTab(state.tabs,item.node.id,target.node.id);return}
+ if(action==='close'){void closeObject(menu.sessionId,item.node.id);return}
+ void closeTabsInRange(menu.sessionId,item.node.id,action)
+}
+const draggedTab=ref<{sessionId:string;objectId:string}>()
+function tabDragStart(event:DragEvent,id:string,item:ObjectTab){if(!event.dataTransfer||busy.value||sessionBusy(explorers[id])||tabBatchBusy.value){event.preventDefault();return}draggedTab.value={sessionId:id,objectId:item.node.id};event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('application/x-dbex-tab','tab')}
+function tabDragOver(event:DragEvent,id:string,item:ObjectTab){const drag=draggedTab.value,state=explorers[id];if(drag?.sessionId===id&&state&&!sessionBusy(state)&&state.tabs.some(t=>t.node.id===drag.objectId&&!!t.pinned===!!item.pinned)){event.preventDefault();if(event.dataTransfer)event.dataTransfer.dropEffect='move'}}
+function tabDrop(event:DragEvent,id:string,item:ObjectTab){event.preventDefault();const drag=draggedTab.value,state=explorers[id];draggedTab.value=undefined;if(drag?.sessionId===id&&state&&!sessionBusy(state)&&!tabBatchBusy.value&&event.dataTransfer?.getData('application/x-dbex-tab')==='tab')state.tabs=moveWorkspaceTab(state.tabs,drag.objectId,item.node.id)}
 async function mayCloseTabs(id:string,items:ObjectTab[]):Promise<boolean>{
  const state=explorers[id];if(!state)return false
  for(const item of items){if(explorers[id]!==state||!await mayCloseTab(id,state,item))return false}
@@ -424,7 +509,7 @@ async function refreshCatalog(id:string){
 async function restorePosition(session:SessionInfo,position:WorkspacePosition|undefined){
   const state=explorers[session.id]
   if(!state||!position)return
-  state.tab=validWorkbenchTab(session.kind,position.tab)
+  state.tab=validWorkbenchTab(session.kind,position.tab,!!position.pinned)
   const desired=position.node
   if(!desired){state.baseTab=state.tab;if(state.tabs.length&&session.kind!=='redis')showCatalog(state);return}
   const root=state.roots.find(n=>n.database===desired.database)
@@ -434,7 +519,7 @@ async function restorePosition(session:SessionInfo,position:WorkspacePosition|un
   if(desired.kind==='saved-query'&&desired.queryId&&session.connectionId&&session.kind!=='redis'){
     const item=await window.dbex.getSavedQuery(session.id,desired.database,desired.queryId)
     state.catalog=queryFolder(desired.database,session.kind,item.mode)
-    openObject(state,savedQueryNode(querySummary(item)),position.tab);return
+    openObject(state,savedQueryNode(querySummary(item)),position.tab,!!position.pinned);return
   }
   if((desired.kind==='query-folder'||desired.kind==='mongo-category'&&(desired.category==='queries'||desired.category==='pipelines'))&&session.kind!=='redis'){
     const folder=queryFolder(desired.database,session.kind,desired.queryMode||(session.kind==='mongodb'?(desired.category==='pipelines'?'mongo-aggregation':'mongo-find'):'sql'))
@@ -445,7 +530,7 @@ async function restorePosition(session:SessionInfo,position:WorkspacePosition|un
     const mode=desired.queryMode||(session.kind==='mongodb'?'mongo-find':'sql')
     if((session.kind==='mongodb')===(mode==='sql'))return
     state.catalog=queryFolder(desired.database,session.kind,mode)
-    openObject(state,{id:'query-draft:'+desired.draftId,draftId:desired.draftId,kind:'saved-query',label:'未命名查询',database:desired.database,queryMode:mode},position.tab)
+    openObject(state,{id:'query-draft:'+desired.draftId,draftId:desired.draftId,kind:'saved-query',label:'未命名查询',database:desired.database,queryMode:mode},position.tab,!!position.pinned)
     return
   }
   if(desired.kind==='saved-query'){showCatalog(state,root);return}
@@ -467,7 +552,7 @@ async function restorePosition(session:SessionInfo,position:WorkspacePosition|un
     }
   }
   state.catalog=state.catalog||root
-  if(found&&!expandable(found))openObject(state,found,validWorkbenchTab(session.kind,position.tab,found.readOnly))
+  if(found&&!expandable(found))openObject(state,found,validWorkbenchTab(session.kind,position.tab,found.readOnly),!!position.pinned)
   else{showCatalog(state,found||root);if(found&&expandable(found))await loadCatalog(session.id,found)}
 }
 
@@ -496,7 +581,7 @@ async function refreshRoots(id: string, preserve=false) {
       state.expanded=state.expanded.filter(id=>keep.has(id))
     }else{state.children={};state.expanded=[];state.tableElements={}}
     state.roots=roots
-    state.tabs=state.tabs.filter(tab=>exists(tab.node.database))
+    state.tabs=state.tabs.filter(tab=>exists(tab.node.database)||tab.dirty)
     if(state.catalog&&!exists(state.catalog.database)){state.catalog=undefined;state.catalogSelection=undefined}
     if(state.activeObject&&!state.tabs.some(tab=>tab.node.id===state.activeObject))showCatalog(state)
     if(state.selected?.database&&!exists(state.selected.database))state.selected=undefined
@@ -527,6 +612,7 @@ async function connectSaved(connection: SavedConnection) {
         for(const tab of position?.tabs||[])try{await restorePosition(session,tab)}catch(reason){error.value=messageOf(reason)}
         try{await restorePosition(session,position)}catch(reason){error.value=messageOf(reason)}
         const state=explorers[session.id],activeTab=state?.tabs.find(tab=>tab.node.id===state.activeObject)
+        if(state)state.tabs=orderedTabs(state.tabs)
         if(activeTab)activeTab.mounted=true
         pendingWorkspace.value=forgetWorkspaceConnection(pendingWorkspace.value,connection.id)
       }finally{restoringWorkspace=wasRestoring;persistWorkspace()}
@@ -592,14 +678,14 @@ async function refreshAllConnections(){
  for(const s of [...sessions.value])if(!sessionBusy(explorers[s.id]))await refreshVisibleTree(s.id)
 }
 function closeDbMenu(){dbMenu.value=undefined}
-function outsideMenu(event:PointerEvent){if(dbMenu.value&&!dbMenuHost.value?.contains(event.target as Node))closeDbMenu()}
-function menuKey(event:KeyboardEvent){if(event.key==='Escape')closeDbMenu()}
+function outsideMenu(event:PointerEvent){if(dbMenu.value&&!dbMenuHost.value?.contains(event.target as Node))closeDbMenu();if(tabMenu.value&&!tabMenuHost.value?.contains(event.target as Node))closeTabMenu()}
+function menuKey(event:KeyboardEvent){if(event.defaultPrevented)return;if(tabMenu.value){menuKeyboard(event,tabMenuHost.value,()=>closeTabMenu(true));return}if(dbMenu.value)menuKeyboard(event,dbMenuHost.value,closeDbMenu)}
 async function showDbMenu(event:MouseEvent|KeyboardEvent,node?:ExplorerNode,sessionId=current.value||'',nodes?:ExplorerNode[]){
   const session=sessions.value.find(item=>item.id===sessionId)
   if(!session||databaseCapabilities(session.kind).browser==='keyspace'||busy.value||ordinarySessionBusy(explorers[session.id])||dbDialog.value||nativeDialog.value||objectDialog.value||objectBatchDialog.value||tableDialog.value||viewDialog.value||eventDialog.value||programDialog.value||migrationDialog.value)return
   if(node&&node.kind!=='database'&&!objectMenu(session.kind,node,!!session.connectionId,session.transaction).length&&!nodes?.some(objectIdentity))return
   if((!node||node.kind==='database')&&sessionBusy(explorers[session.id]))return
-  event.preventDefault();event.stopPropagation()
+  event.preventDefault();event.stopPropagation();closeTabMenu()
   const rect=(event.currentTarget as HTMLElement).getBoundingClientRect()
   const mouse='clientX' in event
   current.value=session.id
@@ -1011,7 +1097,7 @@ onMounted(() => {
     if (Number.isFinite(saved.sidebar)) sidebarWidth.value = Math.max(170, Math.min(520, saved.sidebar))
   } catch { /* Ignore invalid preference data. */ }
   document.documentElement.dataset.theme = theme.value
-  window.addEventListener('pointerdown',outsideMenu); window.addEventListener('keydown',menuKey); window.addEventListener('keydown',settingsKey,true); window.addEventListener('resize',closeDbMenu)
+  window.addEventListener('pointerdown',outsideMenu); window.addEventListener('keydown',menuKey); window.addEventListener('keydown',settingsKey,true); window.addEventListener('resize',closeDbMenu); window.addEventListener('resize',closeTabMenuOnResize)
   void (async()=>{
     try{
       const restore=preferences.value.startup==='workspace'
@@ -1033,7 +1119,7 @@ onMounted(() => {
     }catch{}finally{restoringWorkspace=false;workspaceReady.value=true;persistWorkspace();if(window.dbex.restoreWorkspaceWindows)await window.dbex.restoreWorkspaceWindows(preferences.value.startup==='workspace').catch(()=>{})}
   })()
 })
-onBeforeUnmount(() => { stopResize?.(); window.removeEventListener('pointerdown',outsideMenu); window.removeEventListener('keydown',menuKey); window.removeEventListener('keydown',settingsKey,true); window.removeEventListener('resize',closeDbMenu) })
+onBeforeUnmount(() => { stopResize?.(); window.removeEventListener('pointerdown',outsideMenu); window.removeEventListener('keydown',menuKey); window.removeEventListener('keydown',settingsKey,true); window.removeEventListener('resize',closeDbMenu); window.removeEventListener('resize',closeTabMenuOnResize) })
 </script>
 
 <template>
@@ -1051,9 +1137,9 @@ onBeforeUnmount(() => { stopResize?.(); window.removeEventListener('pointerdown'
   <section v-for="session in sessions" v-show="session.id===current" :key="session.id" class="object-workspace">
     <nav v-if="session.kind!=='redis'" class="object-tabbar" :aria-label="t('对象')">
       <button class="object-list-tab" type="button" :aria-pressed="!!explorers[session.id]?.catalogVisible" :class="{active:explorers[session.id]?.catalogVisible}" :disabled="sessionBusy(explorers[session.id])" @click="activateCatalog(session.id)">{{ t('对象') }}</button>
-      <div v-for="item in explorers[session.id]?.tabs||[]" :key="item.node.id" :class="['object-tab',{'active':explorers[session.id]?.activeObject===item.node.id,'has-color':!!sessionColor(session)}]" :style="colorStyle(sessionColor(session))">
-        <button class="object-tab-main" type="button" :aria-pressed="explorers[session.id]?.activeObject===item.node.id" :title="objectTabTooltip(item.node,session)" :disabled="sessionBusy(explorers[session.id])" @click="activateObject(session.id,item.node)"><ObjectTreeIcon :node="item.node" class="catalog-object-icon"/><span class="ellipsis">{{ objectTabTitle(item.node) }}<template v-if="item.node.database">@{{ item.node.database }}</template></span><span v-if="item.dirty" class="object-dirty" aria-hidden="true">•</span></button>
-        <button class="tab-close" type="button" :title="t('关闭')+' '+objectTabTitle(item.node)" :aria-label="t('关闭')+' '+objectTabTitle(item.node)" :disabled="sessionBusy(explorers[session.id])" @click="closeObject(session.id,item.node.id)">×</button>
+      <div v-for="item in explorers[session.id]?.tabs||[]" :key="item.node.id" :class="['object-tab',{'active':explorers[session.id]?.activeObject===item.node.id,'has-color':!!sessionColor(session),pinned:!!item.pinned}]" :style="colorStyle(sessionColor(session))" @dragover="tabDragOver($event,session.id,item)" @drop="tabDrop($event,session.id,item)">
+        <button class="object-tab-main" type="button" :aria-pressed="explorers[session.id]?.activeObject===item.node.id" :title="objectTabTooltip(item.node,session)" :disabled="sessionBusy(explorers[session.id])" @click="activateObject(session.id,item.node)" @contextmenu.prevent.stop="showTabMenu($event,session.id,item.node.id)" @keydown.shift.f10.prevent.stop="showTabMenu($event,session.id,item.node.id)" :draggable="!sessionBusy(explorers[session.id])&&!tabBatchBusy" @dragstart="tabDragStart($event,session.id,item)" @dragend="draggedTab=undefined"><ObjectTreeIcon :node="item.node" class="catalog-object-icon"/><span v-if="item.pinned" class="tab-pin-indicator" :title="t('已固定')" aria-hidden="true">◆</span><span class="ellipsis">{{ objectTabTitle(item.node) }}<template v-if="item.node.database">@{{ item.node.database }}</template></span><span v-if="item.dirty" class="object-dirty" aria-hidden="true">•</span></button>
+        <button v-if="!item.pinned" class="tab-close" type="button" :title="t('关闭')+' '+objectTabTitle(item.node)" :aria-label="t('关闭')+' '+objectTabTitle(item.node)" :disabled="sessionBusy(explorers[session.id])" @click="closeObject(session.id,item.node.id)">×</button>
       </div>
     </nav>
     <div v-if="explorers[session.id]?.catalogVisible" class="workbench-shell catalog-shell">
@@ -1110,7 +1196,18 @@ onBeforeUnmount(() => { stopResize?.(); window.removeEventListener('pointerdown'
     <TableDesignerDialog v-else-if="tableDialog&&tableDialogSession" :session="tableDialogSession" :database="tableDialog.database" @close="tableDialog=undefined" @session="updateSession" @created="tableCreated"/>
     <ObjectBatchDialog v-if="objectBatchDialog&&objectBatchSession" :session="objectBatchSession" :database="objectBatchDialog.database" :nodes="objectBatchDialog.nodes" :mode="objectBatchDialog.mode" @close="closeObjectBatch" @session="updateSession" @disconnect="removeSession(objectBatchSession.id);objectBatchDialog=undefined"/>
     <ObjectActionDialog v-if="objectDialog&&objectDialogSession" :session="objectDialogSession" :node="objectDialog.node" :mode="objectDialog.mode" @close="objectDialog=undefined" @session="updateSession" @changed="objectChanged" @rename-query="objectRenamedQuery"/>
-    <Teleport to="body"><div v-if="paletteOpen" class="modal-backdrop" @keydown.esc.stop="paletteOpen=false" @click.self="paletteOpen=false"><section class="dialog" role="dialog" aria-modal="true" :aria-label="t('命令面板')"><header class="dialog-header"><h2>{{t('命令面板')}}</h2><button class="icon-button" @click="paletteOpen=false">×</button></header><div class="dialog-body"><template v-for="[action,label,,scope] in shortcutActions" :key="action"><button v-if="scope==='workspace'&&action!=='commandPalette'" class="btn secondary" :disabled="!commandAvailable(action)" @click="paletteOpen=false;executeCommand(action)">{{t(label)}} <kbd>{{bindingLabel(action)}}</kbd></button></template></div></section></div></Teleport>
+    <CommandPalette v-if="paletteOpen" :entries="paletteEntries" @close="closePalette()" @choose="choosePalette"/>
+    <Teleport to="body"><div v-if="tabMenu&&tabMenuItem" ref="tabMenuHost" class="connection-context-menu object-tab-menu" :style="{left:tabMenu.x+'px',top:tabMenu.y+'px'}" @contextmenu.prevent @pointerdown.stop>
+      <button class="context-action" @click="tabAction('pin')">{{t(tabMenuItem.pinned?'取消固定':'固定标签页')}}</button>
+      <button class="context-action" :disabled="!tabCanMove(-1)" @click="tabAction('moveLeft')">{{t('向左移动标签页')}}</button>
+      <button class="context-action" :disabled="!tabCanMove(1)" @click="tabAction('moveRight')">{{t('向右移动标签页')}}</button>
+      <div class="context-menu-divider"/>
+      <button class="context-action" :disabled="!!tabMenuItem.pinned" @click="tabAction('close')">{{t('关闭当前对象标签页')}}</button>
+      <button class="context-action" :disabled="!tabTargets('others').length" @click="tabAction('others')">{{t('关闭其他未固定标签页')}}</button>
+      <button class="context-action" :disabled="!tabTargets('left').length" @click="tabAction('left')">{{t('关闭左侧未固定标签页')}}</button>
+      <button class="context-action" :disabled="!tabTargets('right').length" @click="tabAction('right')">{{t('关闭右侧未固定标签页')}}</button>
+      <button class="context-action" :disabled="!tabTargets('all').length" @click="tabAction('all')">{{t('关闭全部未固定标签页')}}</button>
+    </div></Teleport>
     <PreferencesDialog v-if="preferencesOpen" v-show="!dialogOpen" :connection-busy="busy" @create-connection="newConnection" @new-window="newWorkspaceWindow" @close="preferencesOpen=false" />
     <ConnectionDialog v-if="dialogOpen" :draft="connectionDraft" @close="dialogOpen = false" @saved="refreshConnections" @connected="startSession" />
     <ConfirmDialog v-if="confirmation" v-bind="confirmation" @confirm="answer(true)" @cancel="answer(false)" />

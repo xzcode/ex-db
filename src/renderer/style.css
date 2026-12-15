@@ -788,3 +788,6 @@ html[dir=rtl] .tree-chevron:not(.expanded) { transform: rotate(180deg); }
 :root[data-theme='classic-light'] .data-table tbody tr.record-stripe td:not(.has-bson-color){background:#f5f8fa}
 :root[data-theme='classic-light'] .data-table tbody tr.selected td{background:var(--selected)}
 :root[data-theme='classic-light'] .data-table th{color:#353b40}
+
+/* B10 stable tab affordances; no data/editor font override. */
+.tab-pin-indicator{flex:none;font-size:9px;color:var(--accent)}.object-tab.pinned{border-top-color:var(--accent);background:color-mix(in srgb,var(--accent) 7%,var(--tabs-bg))}.object-tab.pinned.active{background:var(--tab-active-bg)}.object-tab-main[draggable=true]{cursor:grab}.object-tab-main[draggable=true]:active{cursor:grabbing}.object-tab-menu{width:248px}
