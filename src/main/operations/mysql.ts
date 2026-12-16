@@ -1,3 +1,4 @@
+import {executeMysqlSchemaModel} from './schema-model'
 import {executeMysqlAdvanced} from './mysql-advanced'
 import {executeMysqlActivity} from './server-activity'
 import {executeMysqlMaintenance} from './database-maintenance'
@@ -86,7 +87,8 @@ export class MysqlOperations {
     context.signal?.addEventListener('abort', onAbort, { once: true })
     this.controller = controller
     this.trace=sqlTraceActions.has(operation.action)?{entries:[],size:0,truncated:false}:undefined
-    const timer = setTimeout(() => controller.abort(new Error('TIMEOUT: 操作超过 30 秒；MySQL 会话已断开，请重新连接')), TIMEOUT_MS)
+    const timeoutMs=operation.action==='schemaModel.read'?120_000:TIMEOUT_MS
+    const timer = setTimeout(() => controller.abort(new Error('TIMEOUT: 操作超过 '+(timeoutMs/1000)+' 秒；MySQL 会话已断开，请重新连接')), timeoutMs)
     try {
       checkAborted(context.signal)
       const result = await this.run(operation, context, controller.signal)
@@ -162,7 +164,7 @@ export class MysqlOperations {
       const rows=keys.filter(r=>r.Key_name===name).sort((a,b)=>Number(a.Seq_in_index)-Number(b.Seq_in_index))
       const first=rows[0]!,nativeType=String(first?.Index_type||''),comment=String(first?.Index_comment||'')
       const optimizer=indexCapabilities(this.kind,serverVersion).optimizer?(this.kind==='mysql'?first.Visible==='YES'?'enabled' as const:first.Visible==='NO'?'disabled' as const:undefined:first.Ignored==='YES'?'disabled' as const:first.Ignored==='NO'?'enabled' as const:undefined):undefined
-      return {name,nativeType,comment,...(optimizer?{optimizer}:{}),definition:(name==='PRIMARY'?'PRIMARY':Number(rows[0]?.Non_unique)===0?'UNIQUE':String(rows[0]?.Index_type||''))+' ('+rows.map(r=>String(r.Column_name??r.Expression??'?')+(r.Sub_part?'('+r.Sub_part+')':'')+(r.Collation==='D'?' DESC':'')).join(', ')+')',primary:name==='PRIMARY',columns:rows.filter(r=>typeof r.Column_name==='string').map(r=>String(r.Column_name)),droppable:name!=='PRIMARY'}
+      return {name,nativeType,comment,...(optimizer?{optimizer}:{}),definition:(name==='PRIMARY'?'PRIMARY':Number(rows[0]?.Non_unique)===0?'UNIQUE':String(rows[0]?.Index_type||''))+' ('+rows.map(r=>String(r.Column_name??r.Expression??'?')+(r.Sub_part?'('+r.Sub_part+')':'')+(r.Collation==='D'?' DESC':'')).join(', ')+')',primary:name==='PRIMARY',columns:rows.filter(r=>typeof r.Column_name==='string').map(r=>String(r.Column_name)),droppable:name!=='PRIMARY',unique:Number(first.Non_unique)===0,expression:rows.some(r=>typeof r.Column_name!=='string'),prefix:rows.some(r=>r.Sub_part!==null&&r.Sub_part!==undefined)}
     })
     const writable=info.TABLE_TYPE==='BASE TABLE'&&!protectedDatabase(this.kind,database)&&['InnoDB','MyISAM','Aria','MEMORY'].some(v=>v.toLowerCase()===String(info.ENGINE).toLowerCase())
     // The counter is data-dependent. Retain the entire original DDL for
@@ -172,6 +174,7 @@ export class MysqlOperations {
   }
   private async run(operation: MysqlOperation, context: OperationContext, signal: AbortSignal): Promise<OperationResult> {
     switch (operation.action) {
+      case 'schemaModel.catalog':case 'schemaModel.read':return executeMysqlSchemaModel(this.kind,operation,{...context,signal},{transactionActive:this.transaction,query:async(sql,params,limit)=>{const data=await this.query(sql,params,signal,limit,true);return {rows:this.records(data),truncated:data.truncated}},table:(database,entity)=>this.tableDesign(database,entity,signal)})
       case 'mysql.eventList':case 'mysql.eventLoad':case 'mysql.eventSave':case 'mysql.eventStatus':case 'mysql.eventDrop':case 'mysql.routineList':case 'mysql.routineLoad':case 'mysql.routineCall':return executeMysqlAdvanced(this.kind,operation,{...context,signal},{transactionActive:this.transaction,serverVersion:this.serverVersion,core:this.core,invalidate:()=>this.destroy(),query:(sql,parameters,limit,prepared)=>this.query(sql,parameters,signal,limit,prepared,true)})
       case 'server.activityList':case 'server.activityTerminate':return executeMysqlActivity(this.kind,operation,{...context,signal},{transactionActive:this.transaction,query:async(sql,params,limit,prepared)=>{const r=this.result(await this.query(sql,params,signal,limit,prepared,true));return {rows:r.rawRows||[],truncated:r.truncated}}})
       case 'mysql.accounts':case 'mysql.accountGrants':case 'mysql.changeGrant':case 'mysql.accountLifecycle':case 'mysql.roleGraph':case 'mysql.changeRole':return executeMysqlAccount(this.kind,operation,{...context,signal},{transactionActive:this.transaction,query:(sql,parameters,limit,prepared)=>this.query(sql,parameters,signal,limit,prepared,true)})

@@ -117,6 +117,8 @@ export interface DataPreview {
   value?: string
 }
 export interface OperationResult extends DataPreview {
+  schemaModel?:import('./schema-model').SchemaModelDocument
+  schemaModelCatalog?:import('./schema-model-operations').SchemaModelCatalog
   mysqlEvents?:import('./mysql-advanced').MysqlEventPage
   mysqlEvent?:import('./mysql-advanced').MysqlEventSnapshot
   mysqlRoutines?:import('./mysql-advanced').MysqlRoutinePage
@@ -194,6 +196,7 @@ export interface SqlGridDelete {key:SqlRow;original:SqlRow}
 export interface SqlGridEdit extends SqlGridDelete {changes:SqlRow}
 export interface MongoGridEdit {original:string;document:string}
 export type MysqlOperation =
+  | import('./schema-model-operations').SchemaModelOperation
   | import('./mysql-advanced').MysqlAdvancedOperation
   | import('./server-activity').ServerActivityOperation
   | import('./database-maintenance').MysqlMaintenance
@@ -335,6 +338,12 @@ export interface SshImportResult { hosts: { name: string; ssh: SshOptions }[]; w
 export type ConnectionFileKind = 'certificate' | 'private-key' | 'sqlite' | 'sqlite-create'
 export interface NativeCliSnapshot {output:string;status:string;running:boolean;closed:boolean}
 export interface DbExAPI {
+  listSchemaModels():Promise<import('./schema-model').SchemaModelSummary[]>
+  getSchemaModel(id:string):Promise<import('./schema-model').SchemaModelDocument>
+  saveSchemaModel(document:import('./schema-model').SchemaModelDocument):Promise<import('./schema-model').SchemaModelDocument>
+  deleteSchemaModel(id:string):Promise<void>
+  importSchemaModel():Promise<import('./schema-model').SchemaModelDocument|null>
+  exportSchemaModel(document:import('./schema-model').SchemaModelDocument,format:'json'|'svg'|'png',content?:string):Promise<boolean>
   readonly windowChrome:import('./window-chrome').WindowChrome
   readonly workspaceWindowId:string
   selectFileWorksheet(id:string,token:string,sheet:string):Promise<import('./file-transfer').FilePreview>

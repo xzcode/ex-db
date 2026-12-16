@@ -159,12 +159,14 @@ export class SessionManager {
   async executeQuery(id:string,input:DatabaseOperation):Promise<OperationResult>{
     const session=this.session(id),adapter=databaseAdapter(session.info.kind)
     if(!input||typeof input!=='object'||!adapterAllowsAction(session.info.kind,input.action)||Buffer.byteLength(JSON.stringify(input))>4*1024*1024)throw new Error('INVALID_OPERATION: 不支持的操作')
-    const eligible=['mysql.query','clickhouse.query','mongo.find','mongo.aggregate','mongo.previewView','mongo.explain','mongo.count','mongo.estimateCount','mongo.indexes'].includes(input.action)
+    const schemaModel=input.action==='schemaModel.catalog'||input.action==='schemaModel.read'
+    if(schemaModel&&session.info.transaction)throw new Error('SESSION_BUSY: 请先提交或回滚当前事务')
+    const eligible=schemaModel||['mysql.query','clickhouse.query','mongo.find','mongo.aggregate','mongo.previewView','mongo.explain','mongo.count','mongo.estimateCount','mongo.indexes'].includes(input.action)
     const sessionSensitive=input.action==='mysql.query'&&sessionSensitiveSql(input.sql)
     if(!eligible||sessionSensitive||session.info.transaction||adapter.writes(input,session.info.writable))return this.execute(id,input)
     return this.external(id,false,async(config,parent)=>{
       session.isolatedRead=true
-      const signal=AbortSignal.any([parent,AbortSignal.timeout(30000)])
+      const signal=AbortSignal.any([parent,AbortSignal.timeout(input.action==='schemaModel.read'?120000:30000)])
       let transport:ConnectionTransport|undefined,driver:AdapterSession|undefined
       let closing:Promise<unknown>|undefined
       const close=()=>{if(!closing)closing=Promise.allSettled([driver?.close(),transport?.close()]);return closing}
@@ -289,6 +291,7 @@ export class SessionManager {
     if (Buffer.byteLength(JSON.stringify(input)) > 4 * 1024 * 1024) throw new Error('LIMIT_EXCEEDED: 单次操作参数最多4 MiB')
     const session = this.session(id)
     if(!adapterAllowsAction(session.info.kind,input.action))throw new Error('INVALID_OPERATION: 操作与连接类型不匹配')
+    if(input.action==='schemaModel.catalog'||input.action==='schemaModel.read')return this.executeQuery(id,input)
     if(input.action==='mysql.routineCall'||input.action==='mysql.eventSave'||input.action==='mysql.eventStatus'||input.action==='mysql.eventDrop')return this.executeMysqlAdvancedWrite(id,input)
     const result=await this.guard(id,({driver},context)=>driver.execute(input,context),'confirmed'in input&&input.confirmed===true)
     if (result.disconnected) await this.disconnect(id)

@@ -19,11 +19,12 @@ import DesignCheckFields from './DesignCheckFields.vue'
 import DesignForeignFields from './DesignForeignFields.vue'
 import {indexCapabilities,type MysqlTableOptions} from '../../shared/mysql-designer-options'
 import type {ExistingIndex,ExistingConstraint} from '../../shared/object-design'
-const props=defineProps<{session:SessionInfo;database:string;entity:string;initialSection?:'fields'|'indexes'|'constraints';initialField?:string}>()
+const props=defineProps<{session:SessionInfo;database:string;entity:string;initialSection?:'fields'|'indexes'|'constraints';initialField?:string;initialChanges?:TableChange[];initialRevision?:string}>()
 const emit=defineEmits<{close:[];session:[session:SessionInfo];created:[name:string]}>()
 const kind=computed<TableKind>(()=>supportsTableDesigner(props.session.kind)?props.session.kind:'mysql')
 const mysql=computed(()=>isMysqlFamily(kind.value)),sqlite=computed(()=>kind.value==='sqlite')
 const snapshot=ref<TableDesignSnapshot>(),options=ref<DatabaseCreationOptions>(),changes=ref<TableChange[]>([])
+let initialModelChecked=false
 const tab=ref<string>(props.initialSection||'fields'),busy=ref(false),writable=ref(props.session.writable),error=ref(''),validation=ref('')
 const selected=ref(''),column=ref<TableColumnDraft>(newTableColumn(kind.value)),mode=ref<'none'|'add'|'rename'|'modify'|'move'>('none'),nextName=ref(''),after=ref('')
 const index=ref<DesignIndex>({name:'',unique:false,columns:[],...(kind.value==='clickhouse'?{method:'minmax',granularity:4}:{})})
@@ -104,6 +105,15 @@ async function load(){
   engine.value='';charset.value='';collation.value='';changeComment.value=false;chOptions.value={};removeTtl.value=false;rowFormat.value='';autoStart.value='';indexRename.value=undefined;partitionLoaded.value=false;partitionRows.value=[];partitionNext.value=undefined;partitionOffset.value=0
   index.value={name:'',unique:false,columns:[],...(kind.value==='clickhouse'?{method:'minmax',granularity:4}:{})};foreign.value={name:'',columns:[],parent:'',parentColumns:[],onDelete:'RESTRICT',onUpdate:'RESTRICT'};check.value={name:'',column:'',operator:'>=',valueType:'number',value:'0'};formInitial.value=formState()
   if(mysql.value)try{options.value=(await window.dbex.execute(props.session.id,{action:'mysql.databaseOptions'})).databaseOptions}catch{/* defaults and existing metadata remain available */}
+  if(!initialModelChecked){
+   initialModelChecked=true
+   if(props.initialChanges?.length){
+    if(!props.initialRevision||snapshot.value.revision!==props.initialRevision)throw Error('SCHEMA_MODEL: 数据库结构已变化，请重新逆向生成模型后再应用修改')
+    // Compile against the fresh native snapshot, never imported rebuild SQL.
+    compileDesignChanges(snapshot.value,props.initialChanges,options.value)
+    changes.value=clone(props.initialChanges);tab.value='preview'
+   }
+  }
  }catch(e){error.value=displayOperationError(e)}finally{busy.value=false}
  if(tab.value==='partitions'&&snapshot.value)void readPartitions()
 }

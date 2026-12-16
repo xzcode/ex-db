@@ -33,7 +33,7 @@ import type {QueryBatchResult} from '../../shared/query-batch'
 import {sqlStatements} from '../../shared/sql-statements'
 import {useQueryRecovery} from '../composables/useQueryRecovery'
 import {cachedMetadata,rememberMetadata,metadataFields,metadataKey,inferMetadataTable,inferMetadataReferences,inferCteMetadata} from '../metadata-completion'
-const props=defineProps<{session:SessionInfo;availableSessions:SessionInfo[];node:ExplorerNode;active:boolean;tableSuggestions?:string[]}>()
+const props=defineProps<{session:SessionInfo;availableSessions:SessionInfo[];node:ExplorerNode;active:boolean;tableSuggestions?:string[];initialText?:string}>()
 const emit=defineEmits<{saved:[value:QuerySummary];busyChange:[value:boolean];dirtyChange:[value:boolean];updateSession:[session:SessionInfo];disconnect:[id:string];executionBusy:[id:string,value:boolean]}>()
 const homeDatabase=props.node.database||''
 const executionTarget=shallowRef({session:props.session,database:homeDatabase})
@@ -404,6 +404,7 @@ onMounted(()=>{void task(async()=>{
  if(currentId.value)applySaved(await window.dbex.getSavedQuery(props.session.id,homeDatabase,currentId.value))
  await refreshExecutionMetadata()
  if(!currentId.value)baseline.value=fingerprint.value
+ if(!currentId.value&&mode==='sql'&&props.initialText)sql.value=props.initialText
  loaded.value=true
 })})
 async function recordHistory(text:string,execution:QueryExecution,params?:string){

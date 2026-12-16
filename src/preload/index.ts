@@ -3,6 +3,12 @@ import type { DbExAPI } from '../shared/types'
 import { windowChromeForPlatform } from '../shared/window-chrome'
 // Every bridge method is explicit. Renderer receives no filesystem, raw IPC or driver handles.
 const api: DbExAPI = {
+  listSchemaModels:()=>ipcRenderer.invoke('schema-models:list'),
+  getSchemaModel:id=>ipcRenderer.invoke('schema-models:get',id),
+  saveSchemaModel:document=>ipcRenderer.invoke('schema-models:save',document),
+  deleteSchemaModel:id=>ipcRenderer.invoke('schema-models:delete',id),
+  importSchemaModel:()=>ipcRenderer.invoke('schema-models:import'),
+  exportSchemaModel:(document,format,content)=>ipcRenderer.invoke('schema-models:export',document,format,content),
   windowChrome:windowChromeForPlatform(process.platform),
   workspaceWindowId:process.argv.find(x=>x.startsWith('--dbex-workspace='))?.slice('--dbex-workspace='.length)||'primary',
   pickDataFile:(id,format,delimiter,encoding)=>ipcRenderer.invoke('file-transfer:pick',id,format,delimiter,encoding),

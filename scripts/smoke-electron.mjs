@@ -203,6 +203,55 @@ try {
     const after=await page.evaluate(id=>window.dbex.execute(id,{action:'mysql.query',sql:"SELECT name FROM sqlite_master WHERE name='confirm_smoke'"}),confirmSession.id)
     assert.equal(after.rows[0]?.name,'confirm_smoke')
   }finally{await page.evaluate(id=>window.dbex.disconnect(id),confirmSession.id)}
+  // B12 uses the shipped preload, real SQLite worker, native filesystem and
+  // encrypted model store. Only the OS file-picker choices are fixture-owned.
+  const modelSmoke=await page.evaluate(async filePath=>{
+    const session=await window.dbex.connectTemporary({name:'Model smoke',kind:'sqlite',host:'',port:0,filePath,ssh:{enabled:false},tls:{enabled:false}})
+    try{
+      const result=await window.dbex.executeQuery(session.id,{action:'schemaModel.read',database:'main',entities:['confirm_smoke'],name:'Native model smoke'})
+      const saved=await window.dbex.saveSchemaModel(result.schemaModel)
+      const loaded=await window.dbex.getSchemaModel(saved.id)
+      const list=await window.dbex.listSchemaModels()
+      return {saved,loaded,list}
+    }finally{await window.dbex.disconnect(session.id)}
+  },sqlitePath)
+  assert.deepEqual(modelSmoke.loaded,modelSmoke.saved)
+  assert.equal(modelSmoke.list.find(item=>item.id===modelSmoke.saved.id)?.tableCount,1)
+  const modelFile=await readFile(join(userData,'schema-models',modelSmoke.saved.id+'.secure.json'),'utf8')
+  assert.equal(JSON.parse(modelFile).version,1)
+  assert.match(JSON.parse(modelFile).encrypted,/^dbex:v2:/)
+  assert.equal(modelFile.includes('Native model smoke'),false)
+  const modelExports={json:join(userData,'model.json'),svg:join(userData,'model.svg'),png:join(userData,'model.png')}
+  await application.evaluate(({dialog},paths)=>{
+    globalThis.__dbexModelFileDialogs={save:dialog.showSaveDialog,open:dialog.showOpenDialog}
+    dialog.showSaveDialog=async(_win,options)=>({canceled:false,filePath:paths[options.filters[0].extensions[0]]})
+    dialog.showOpenDialog=async()=>({canceled:false,filePaths:[paths.json]})
+  },modelExports)
+  try{
+    const exported=await page.evaluate(async model=>{
+      const json=await window.dbex.exportSchemaModel(model,'json'),svg=await window.dbex.exportSchemaModel(model,'svg')
+      const canvas=document.createElement('canvas');canvas.width=24;canvas.height=24;canvas.getContext('2d').fillRect(0,0,24,24)
+      const png=await window.dbex.exportSchemaModel(model,'png',canvas.toDataURL('image/png').split(',')[1])
+      const imported=await window.dbex.importSchemaModel()
+      return {json,svg,png,imported,list:await window.dbex.listSchemaModels()}
+    },modelSmoke.saved)
+    assert(exported.json&&exported.svg&&exported.png)
+    assert.notEqual(exported.imported.id,modelSmoke.saved.id)
+    assert.deepEqual(exported.imported.tables,modelSmoke.saved.tables)
+    assert.equal(exported.list.length,1)
+    assert.equal(JSON.parse(await readFile(modelExports.json,'utf8')).format,'ex-db-schema-model')
+    assert.match(await readFile(modelExports.svg,'utf8'),/^<svg /)
+    const png=await readFile(modelExports.png)
+    assert.deepEqual([...png.subarray(0,8)],[137,80,78,71,13,10,26,10])
+    assert.equal(png.readUInt32BE(16),24);assert.equal(png.readUInt32BE(20),24)
+  }finally{
+    await application.evaluate(({dialog})=>{
+      dialog.showSaveDialog=globalThis.__dbexModelFileDialogs.save
+      dialog.showOpenDialog=globalThis.__dbexModelFileDialogs.open
+      delete globalThis.__dbexModelFileDialogs
+    })
+  }
+  console.log('Native B12 model storage, SQLite reverse engineering, JSON/SVG/PNG export and fresh-identity import passed')
   // Exercise the actual packaged preload, scoped saved-query IPC and on-disk encryption.
   const queryFixture=await page.evaluate(async filePath=>{
     const profile=await window.dbex.saveConnection({name:'Saved query smoke',kind:'sqlite',host:'',port:0,filePath,ssh:{enabled:false},tls:{enabled:false}})
@@ -284,6 +333,8 @@ try {
     const p=JSON.parse(localStorage.getItem('dbex.preferences.v1')||'{}');p.startup='welcome';localStorage.setItem('dbex.preferences.v1',JSON.stringify(p))
   },restartProfile)
   console.log('Native workspace restart passed: two persisted windows, isolated sessions and drafts, no restored write access')
+  assert.deepEqual(await page.evaluate(id=>window.dbex.getSchemaModel(id),modelSmoke.saved.id),modelSmoke.saved)
+  console.log('Native B12 model persistence across application restart passed')
   const pageErrors = []
   page.on('pageerror', error => pageErrors.push(error.message))
   // Only test handlers are replaced, in this smoke process. Shipped application code has no mocks.

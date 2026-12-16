@@ -1,4 +1,6 @@
 import {maintenanceWrites} from '../../shared/database-maintenance'
+import {schemaModelCatalogInput,schemaModelReadInput,schemaModelEnsureIdle,finishSchemaModelRead,sqliteModelForeignKeys,attachSqliteForeignNames} from './schema-model'
+import {schemaModelError,SCHEMA_MODEL_MAX_BYTES,SCHEMA_MODEL_MAX_COLUMNS,type SchemaModelForeignKey} from '../../shared/schema-model'
 import {executeSqliteMaintenance} from './database-maintenance'
 import {executeSqliteProgram} from './program-design'
 import {sqliteRebuildInfo,compileSqliteRebuild,needsSqliteRebuild} from '../../shared/sqlite-rebuild'
@@ -162,10 +164,12 @@ export class SqliteOperations {
     const indexRows=this.statement('SELECT name,"unique" AS unique_index,origin,partial FROM pragma_index_list(?,?) ORDER BY name LIMIT 501').all(entity,database)
     const foreign=this.statement('SELECT id,seq,"table","from","to",on_update,on_delete FROM pragma_foreign_key_list(?) ORDER BY id,seq LIMIT 501').all(entity)
     if(fields.length>500||metadata.length>500||indexRows.length>500||foreign.length>500||typeof row.sql!=='string')throw designError('无法完整读取对象结构')
+    const indexKeyMetadata=new Map<string,{name:string|null;collation:string}[]>()
     const indexes=indexRows.map(r=>{
-      const names=this.statement('SELECT name,desc FROM pragma_index_xinfo(?,?) WHERE "key"=1 ORDER BY seqno LIMIT 501').all(String(r.name),database)
+      const names=this.statement('SELECT name,desc,coll FROM pragma_index_xinfo(?,?) WHERE "key"=1 ORDER BY seqno LIMIT 501').all(String(r.name),database)
       if(names.length>500)throw designError('无法完整读取对象结构')
-      return {name:String(r.name),definition:String(metadata.find(m=>m.name===r.name)?.sql||((r.origin==='pk'?'PRIMARY KEY':r.unique_index?'UNIQUE':'INDEX')+' ('+names.map(n=>String(n.name)).join(', ')+')')),primary:r.origin==='pk',columns:names.filter(n=>typeof n.name==='string').map(n=>String(n.name)),droppable:r.origin==='c'}
+      indexKeyMetadata.set(String(r.name),names.map(n=>({name:typeof n.name==='string'?n.name:null,collation:String(n.coll||'')})))
+      return {name:String(r.name),definition:String(metadata.find(m=>m.name===r.name)?.sql||((r.origin==='pk'?'PRIMARY KEY':r.unique_index?'UNIQUE':'INDEX')+' ('+names.map(n=>String(n.name)).join(', ')+')')),primary:r.origin==='pk',columns:names.filter(n=>typeof n.name==='string').map(n=>String(n.name)),droppable:r.origin==='c',unique:r.unique_index===1n,partial:r.partial===1n,expression:names.some(n=>typeof n.name!=='string'),foreignCompatible:false}
     })
     const constraints:ExistingConstraint[]=metadata.filter(m=>m.type==='trigger').map(m=>({name:String(m.name),kind:'trigger',definition:String(m.sql||'')}))
     for(const id of [...new Set(foreign.map(r=>String(r.id)))]){
@@ -186,6 +190,15 @@ export class SqliteOperations {
         for(let i=constraints.length-1;i>=0;i--)if(constraints[i]!.kind==='foreign'&&!constraints[i]!.droppable&&constraints[i]!.name.startsWith('FK '))constraints.splice(i,1)
       }
     }
+    // SQLite requires a parent unique key's collations to match its columns.
+    // The ordinary column parser proves the absence of a COLLATE clause;
+    // only BINARY index keys over those fields are safe to propose as new FK
+    // targets. Complex/unproven cases keep their exact DDL for inspection.
+    // This also covers indexed primary keys; INTEGER rowid PKs have no index.
+    for(const index of indexes){
+      const keys=indexKeyMetadata.get(index.name)||[]
+      index.foreignCompatible=index.unique&&!index.partial&&!index.expression&&keys.length>0&&keys.every(key=>key.name!==null&&key.collation==='BINARY'&&!!columns.find(column=>column.name===key.name)?.draft)
+    }
     return sealDesign({kind:'sqlite',database,entity,engine:'SQLite',definition,columns,indexes,constraints,options:{strict:String(tableInfo?.strict===1n),withoutRowid:String(tableInfo?.wr===1n),schemaVersion:String(this.statement('PRAGMA main.schema_version').get()?.schema_version)},writable,primaryKeys,sqliteRebuild})
   }
   execute(op:MysqlOperation,ctx:OperationContext):OperationResult{
@@ -196,6 +209,44 @@ export class SqliteOperations {
     if(writing){requireWrite(ctx);this.writable();this.db.exec('PRAGMA query_only=OFF')}
     try{
       switch(op.action){
+        case 'schemaModel.catalog':{
+          schemaModelEnsureIdle(this.transaction)
+          const {limit,offset,search}=schemaModelCatalogInput('sqlite',op)
+          // Virtual tables, their shadow tables, views and sqlite_* internals
+          // have separate native semantics and are not editable model tables.
+          const rows=this.statement("SELECT s.name FROM main.sqlite_schema s JOIN pragma_table_list t ON t.name=s.name AND t.schema='main' WHERE s.type='table' AND t.type='table' AND s.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND instr(s.name,?)>0 ORDER BY s.name COLLATE BINARY LIMIT ? OFFSET ?").all(search,limit+1,offset)
+          return {...emptyResult(''),schemaModelCatalog:{tables:rows.slice(0,limit).map(row=>({name:String(row.name),engine:'SQLite'})),limit,offset,hasMore:rows.length>limit}}
+        }
+        case 'schemaModel.read':{
+          schemaModelEnsureIdle(this.transaction)
+          const {database,entities,name}=schemaModelReadInput('sqlite',op),snapshots:NonNullable<OperationResult['tableDesign']>[]=[],foreignKeys:Record<string,SchemaModelForeignKey[]>=Object.create(null)
+          let bytes=0,columns=0
+          // One read transaction gives all table/foreign-key snapshots the same
+          // schema view. The user's original connection/transaction is untouched
+          // when this runs on the manager's disposable read connection.
+          this.db.exec('BEGIN')
+          try{
+            for(const entity of entities){
+              checkAborted(ctx.signal)
+              const type=this.statement('SELECT type FROM pragma_table_list WHERE schema=? AND name=? COLLATE BINARY').get(database,entity)
+              if(type?.type!=='table'||entity.toLowerCase().startsWith('sqlite_'))throw schemaModelError('选择的表不存在或不支持逆向建模')
+              const snapshot=this.tableDesign(database,entity)
+              bytes+=Buffer.byteLength(JSON.stringify(snapshot));columns+=snapshot.columns.length
+              if(bytes>SCHEMA_MODEL_MAX_BYTES||columns>SCHEMA_MODEL_MAX_COLUMNS)throw schemaModelError('完整模型超过读取上限，请减少选择的表')
+              snapshots.push(snapshot)
+              const rows=this.statement('SELECT id,seq,"table","from","to",on_update,on_delete FROM pragma_foreign_key_list(?,?) ORDER BY id,seq LIMIT 501').all(entity,database)
+              foreignKeys[entity]=attachSqliteForeignNames(sqliteModelForeignKeys(rows as Parameters<typeof sqliteModelForeignKeys>[0],snapshot.columns.map(column=>column.name),parent=>{
+                const target=this.statement("SELECT name FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE").get(parent)
+                if(typeof target?.name!=='string')return
+                const fields=this.fields(database,target.name)
+                if(fields.length>500)throw schemaModelError('父表字段元数据超过完整读取上限')
+                return {name:target.name,columns:fields.map(field=>field.name),primaryKeys:this.keys(fields)}
+              }),snapshot)
+            }
+            checkAborted(ctx.signal)
+            return {...emptyResult(''),schemaModel:finishSchemaModelRead('sqlite',database,snapshots,name,foreignKeys)}
+          }finally{this.db.exec('ROLLBACK')}
+        }
         case 'program.list':case 'program.load':case 'program.save':case 'program.drop':return executeSqliteProgram(this.db,op,ctx,this.transaction)
         case 'sqlite.maintenance':return executeSqliteMaintenance(op,ctx,{transactionActive:this.transaction,read:sql=>this.result(sql,[],500),write:sql=>this.db.exec(sql)})
         case 'mysql.tableDesign':return {...emptyResult(''),tableDesign:this.tableDesign(op.database,op.entity)}

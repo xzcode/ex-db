@@ -1,3 +1,4 @@
+import {schemaModelActions} from '../../../shared/schema-model-operations'
 import {mysqlAdvancedActions,mysqlAdvancedWrites} from '../../../shared/mysql-advanced'
 import {serverActivityActions,activityWrites,isServerActivity} from '../../../shared/server-activity'
 import {maintenanceWrites} from '../../../shared/database-maintenance'
@@ -10,7 +11,7 @@ import { MysqlOperations } from '../../operations/mysql'
 import { inspectSql, quoteIdentifier } from '../../operations/sql-policy'
 import type { DatabaseAdapter, OperationAction } from './types'
 
-export const mysqlActions = [...mysqlAdvancedActions,...serverActivityActions,...programActions,...mysqlAccountActions,'mysql.maintenance','mysql.query','mysql.databaseOptions','mysql.tableDesign','mysql.partitionInfo','mysql.alterTable','mysql.renameTable','mysql.objectBatch','mysql.createTable','mysql.createDatabase','mysql.dropDatabase','mysql.browse','mysql.profile','mysql.structure','mysql.inspect','mysql.insert','mysql.insertBatch','mysql.binaryInsert','mysql.binaryUpdate','mysql.mixedUpdateBatch','mysql.update','mysql.updateBatch','mysql.delete','mysql.deleteBatch','mysql.import','mysql.maskedAppend','mysql.generateTables','mysql.begin','mysql.commit','mysql.rollback'] as const satisfies readonly OperationAction[]
+export const mysqlActions = [...schemaModelActions,...mysqlAdvancedActions,...serverActivityActions,...programActions,...mysqlAccountActions,'mysql.maintenance','mysql.query','mysql.databaseOptions','mysql.tableDesign','mysql.partitionInfo','mysql.alterTable','mysql.renameTable','mysql.objectBatch','mysql.createTable','mysql.createDatabase','mysql.dropDatabase','mysql.browse','mysql.profile','mysql.structure','mysql.inspect','mysql.insert','mysql.insertBatch','mysql.binaryInsert','mysql.binaryUpdate','mysql.mixedUpdateBatch','mysql.update','mysql.updateBatch','mysql.delete','mysql.deleteBatch','mysql.import','mysql.maskedAppend','mysql.generateTables','mysql.begin','mysql.commit','mysql.rollback'] as const satisfies readonly OperationAction[]
 
 const writes=new Set<OperationAction>(['mysql.changeGrant','mysql.accountLifecycle','mysql.changeRole','program.save','program.drop','mysql.alterTable','mysql.renameTable','mysql.objectBatch','mysql.createTable','mysql.createDatabase','mysql.dropDatabase','mysql.insert','mysql.insertBatch','mysql.binaryInsert','mysql.binaryUpdate','mysql.mixedUpdateBatch','mysql.update','mysql.updateBatch','mysql.delete','mysql.deleteBatch','mysql.import','mysql.maskedAppend','mysql.generateTables','mysql.begin','mysql.commit'])
 export function createMysqlFamilyAdapter(kind:'mysql'|'mariadb'):DatabaseAdapter{return {

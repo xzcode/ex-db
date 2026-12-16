@@ -65,6 +65,8 @@ jobs:
         run: bash scripts/test-native-tools-docker.sh
         env:
           DB_EX_TEST_MONGO_IMAGE: mongo:7
+      - name: Verify B12 native schema models
+        run: bash scripts/test-b12-docker.sh
       - name: Verify MariaDB 10.11 and 11.4 against isolated databases
         run: |
           DB_EX_TEST_MARIADB_IMAGE=mariadb:10.11 bash scripts/test-mariadb-docker.sh

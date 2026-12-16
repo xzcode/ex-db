@@ -20,6 +20,9 @@ import {confirmationCancelledCode} from '../shared/confirmation-cancel'
 import {supportsTableDesigner} from '../shared/table-designer'
 import {createDesignStatements,compileDesignChanges} from '../shared/object-design'
 import {FilePresetStore} from './storage/file-presets'
+import {SchemaModelStore,schemaModelId} from './storage/schema-models'
+import {SCHEMA_MODEL_MAX_BYTES,parseSchemaModel,validateSchemaModel,serializeSchemaModel,schemaModelSvg,schemaModelError,type SchemaModelDocument} from '../shared/schema-model'
+import {schemaModelPng,schemaModelFilename,SCHEMA_MODEL_PNG_MAX_BYTES} from './operations/schema-model-files'
 import type {FileTransferPreset} from '../shared/file-transfer'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, shell, utilityProcess, nativeImage, screen, session as electronSession } from 'electron'
 import { windowChromeOptions } from '../shared/window-chrome'
@@ -30,7 +33,7 @@ import { normalizeWorkspaceWindows,PRIMARY_WORKSPACE,type WorkspaceWindow } from
 import { join, basename, extname, dirname } from 'node:path'
 import { mkdirSync } from 'node:fs'
 import { legacyProfilePath } from './storage/profile-path'
-import { readFile, stat, writeFile, mkdir, mkdtemp, rm, chmod } from 'node:fs/promises'
+import { readFile, readdir, stat, writeFile, mkdir, mkdtemp, rm, chmod } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import type { ConnectionConfig, DatabaseOperation, FileImport, QuerySnippet } from '../shared/types'
 import { ConnectionStore } from './connections/store'
@@ -121,6 +124,20 @@ const backupHistory=new BackupHistory({
  save:rows=>writeJson('backup-history.secure.json',{version:1,encrypted:encrypt(rows)})
 })
 const snippets = new SnippetStore()
+const schemaModels=new SchemaModelStore({
+ async ids(){
+  try{return (await readdir(join(app.getPath('userData'),'schema-models'))).filter(name=>/^[A-Za-z0-9_-]{1,100}\.secure\.json$/.test(name)).map(name=>name.slice(0,-12))}
+  catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return [];throw error}
+ },
+ async read(id){
+  const file=await readJson<{version:number;encrypted:string}>('schema-models/'+schemaModelId(id)+'.secure.json')
+  if(!file)return undefined
+  if(file.version!==1||typeof file.encrypted!=='string')throw schemaModelError('模型文件无效')
+  return decrypt<SchemaModelDocument>(file.encrypted)
+ },
+ write:(id,document)=>writeJson('schema-models/'+schemaModelId(id)+'.secure.json',{version:1,encrypted:encrypt(document)}),
+ remove:id=>rm(join(app.getPath('userData'),'schema-models',schemaModelId(id)+'.secure.json'))
+})
 const savedQueries=new SavedQueryStore({
   async read(){
     const file=await readJson<{version:number;encrypted:string}>('saved-queries.secure.json')
@@ -798,6 +815,44 @@ function registerIpc(): void {
     return saveText(win,name+(format==='sql'?'.sql':'.dbex-query.json'),format==='sql'?item.text:JSON.stringify(portableQuery(item),null,2),format==='sql'?'text':'json','导出查询')
   }))
   ipcMain.handle('snippets:list', handler(() => snippets.list()))
+  ipcMain.handle('schema-models:list',handler(()=>schemaModels.list()))
+  ipcMain.handle('schema-models:get',handler((_win,id:string)=>schemaModels.get(id)))
+  ipcMain.handle('schema-models:save',handler((_win,document:unknown)=>schemaModels.save(document)))
+  ipcMain.handle('schema-models:delete',handler(async(win,id:string)=>{
+    const model=await schemaModels.get(id)
+    await confirm(win,'删除已保存的模型？',model.name+' · '+model.database,'删除')
+    await schemaModels.remove(id,model.updatedAt)
+  }))
+  ipcMain.handle('schema-models:import',handler(async win=>{
+    const selected=await dialog.showOpenDialog(win,{title:tr('导入模型'),properties:['openFile'],filters:[{name:tr('数据库模型'),extensions:['json']}]})
+    if(selected.canceled||!selected.filePaths[0])return null
+    const path=selected.filePaths[0],info=await stat(path)
+    if(!info.isFile()||info.size>SCHEMA_MODEL_MAX_BYTES)throw schemaModelError('模型文件无效或超过 8 MiB')
+    const model=parseSchemaModel(await readFile(path,'utf8')),now=new Date().toISOString()
+    // A portable file opens as a new local model; importing cannot replace an
+    // existing library entry by smuggling its ID or saved revision.
+    return validateSchemaModel({...model,id:randomUUID(),createdAt:now,updatedAt:now})
+  }))
+  ipcMain.handle('schema-models:export',handler(async(win,input:unknown,format:unknown,content:unknown)=>{
+    if(format!=='json'&&format!=='svg'&&format!=='png')throw schemaModelError('模型导出格式无效')
+    const model=validateSchemaModel(input)
+    let bytes:Buffer
+    if(format==='png'){
+      const raw=schemaModelPng(content),picture=nativeImage.createFromBuffer(raw)
+      if(picture.isEmpty())throw schemaModelError('PNG 文件无效或超过 16 MiB')
+      bytes=picture.toPNG()
+      if(bytes.length>SCHEMA_MODEL_PNG_MAX_BYTES)throw schemaModelError('PNG 文件无效或超过 16 MiB')
+    }else{
+      if(content!==undefined)throw schemaModelError('模型导出参数无效')
+      bytes=Buffer.from(format==='json'?serializeSchemaModel(model):schemaModelSvg(model),'utf8')
+      if(bytes.length>SCHEMA_MODEL_MAX_BYTES)throw schemaModelError('模型文件无效或超过 8 MiB')
+    }
+    const suffix=format==='json'?'.exdb-model.json':'.'+format
+    const answer=await dialog.showSaveDialog(win,{title:tr('导出模型'),defaultPath:schemaModelFilename(model.name)+suffix,filters:[{name:format.toUpperCase(),extensions:[format]}]})
+    if(answer.canceled||!answer.filePath)return false
+    await writeFile(answer.filePath,bytes,{mode:0o600})
+    return true
+  }))
   ipcMain.handle('snippets:save', handler((_win, value: Omit<QuerySnippet, 'id' | 'updatedAt'> & { id?: string }) => snippets.save(value)))
   ipcMain.handle('snippets:delete', handler((_win, id: string) => snippets.delete(id)))
   ipcMain.handle('files:import', handler(win => openText(win, '选择数据文件（最多4 MiB）')))

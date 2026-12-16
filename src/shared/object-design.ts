@@ -10,7 +10,7 @@ export interface DesignIndex{ name:string;columns:{name:string;direction:IndexDi
 export interface DesignForeignKey{name:string;columns:string[];parent:string;parentDatabase?:string;parentColumns:string[];onDelete:'RESTRICT'|'CASCADE'|'SET NULL'|'NO ACTION';onUpdate:'RESTRICT'|'CASCADE'|'SET NULL'|'NO ACTION'}
 export interface DesignCheck{name:string;column:string;operator:'='|'!='|'<'|'<='|'>'|'>='|'IS NULL'|'IS NOT NULL';valueType:'text'|'number';value:string;expression?:string}
 export interface ExistingColumn{name:string;type:string;nullable:boolean;key:boolean;defaultExpression?:string;extra?:string;comment?:string;draft?:TableColumnDraft;collation?:string;protected?:boolean;nativeDefinition?:string}
-export interface ExistingIndex{name:string;definition:string;primary?:boolean;columns?:string[];droppable:boolean;nativeType?:string;optimizer?:IndexOptimizer;comment?:string}
+export interface ExistingIndex{name:string;definition:string;primary?:boolean;columns?:string[];droppable:boolean;nativeType?:string;optimizer?:IndexOptimizer;comment?:string;unique?:boolean;partial?:boolean;expression?:boolean;prefix?:boolean;foreignCompatible?:boolean}
 export interface ExistingConstraint{name:string;definition:string;kind:'foreign'|'check'|'trigger'|'other';droppable?:boolean;foreign?:DesignForeignKey}
 export interface TableDesignSnapshot{kind:TableKind;database:string;entity:string;engine:string;definition:string;columns:ExistingColumn[];indexes:ExistingIndex[];constraints:ExistingConstraint[];options:Record<string,string>;revision:string;writable:boolean;primaryKeys?:string[];sqliteRebuild?:SqliteRebuildInfo}
 export type TableChange=

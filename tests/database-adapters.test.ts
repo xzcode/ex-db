@@ -49,3 +49,17 @@ test('B11 server administration is not inherited by the SQLite compatibility ada
   assert.equal(adapterAllowsAction('redis','mysql.eventSave'),false)
   assert.throws(()=>adapterOperationWrites('sqlite',{action:'server.activityList',engine:'mysql'},false),/INVALID_OPERATION/)
 })
+
+test('B12 schema modeling reads are limited to the three relational model engines',()=>{
+ for(const kind of ['mysql','mariadb','sqlite'] as const){
+  const database=kind==='sqlite'?'main':'app'
+  assert.equal(adapterAllowsAction(kind,'schemaModel.catalog'),true)
+  assert.equal(adapterAllowsAction(kind,'schemaModel.read'),true)
+  assert.equal(adapterOperationWrites(kind,{action:'schemaModel.catalog',database},false),false)
+  assert.equal(adapterOperationWrites(kind,{action:'schemaModel.read',database,entities:['items']},false),false)
+ }
+ for(const kind of ['mongodb','redis','clickhouse'] as const){
+  assert.equal(adapterAllowsAction(kind,'schemaModel.read'),false)
+  assert.throws(()=>adapterOperationWrites(kind,{action:'schemaModel.read',database:'app',entities:['items']},true),/INVALID_OPERATION/)
+ }
+})

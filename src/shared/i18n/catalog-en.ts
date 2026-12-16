@@ -1,6 +1,7 @@
 import {mysqlAdvancedEnglish} from './catalog-mysql-advanced'
 import {activityEnglish} from './catalog-server-activity'
 import {dataSearchEnglish} from './catalog-data-search'
+import {schemaModelEnglish} from './catalog-schema-model'
 import {programDesignEnglish} from './catalog-program-design'
 import {designerAdvancedEnglish} from './catalog-designer-advanced'
 import {mongoSchemaEnglish} from './catalog-mongo-schema'
@@ -2162,4 +2163,5 @@ export const en: Readonly<Record<string, string>> = {
   ...mysqlAdvancedEnglish,
   ...activityEnglish,
   ...dataSearchEnglish,
+  ...schemaModelEnglish,
 }

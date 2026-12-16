@@ -625,4 +625,22 @@ See [B11 scope, native boundaries and verification](B11_ADVANCED_MANAGEMENT.md).
 This batch is separate from the historical M11 database-compatibility milestone.
 The B11 document records worktree verification; commit-specific cumulative CI and
 native-package acceptance are tracked in [PR #29](https://github.com/xzcode/ex-db/pull/29).
-Implementation status is not a master merge or release. B12–B13 remain proposals.
+Implementation status is not a master merge or release.
+
+### B12 — 数据库模型与关系图（2026-12-16）
+
+MySQL、MariaDB、SQLite 的数据库模型工作区已实现：
+
+- 原生表目录分页筛选、显式选择、完整结构快照与逆向工程。
+- 复合外键、自引用、循环关系及外部表关系图；拖动、平移、缩放、适应画布、
+  自动布局和小地图，选中关系可检查两端字段。
+- 可视化新建表、字段、主键、索引及外键；现有表修改暂存、撤销、原始 DDL
+  与结构 SQL 计划审阅，按依赖关系安排外键删除、删表、改表、建表和添加外键。
+- 离线模型库、独立加密保存及并发版本保护，版本化 JSON 导入导出、SVG 和 PNG
+  导出；完整字段、原生定义、待应用修改及画布位置随模型保存。
+- SQL 计划打开为尚未执行的新查询；需要原生重建的修改交给已有表设计器，
+  先检查源结构版本，再沿用写入权限和确认流程。
+
+详见 [B12 范围、原生边界与验收](B12_DATABASE_MODELS.md)。该批次与历史 M12
+数据迁移里程碑独立；提交对应的完整 CI 和三平台原生安装包验收继续记录在
+[PR #29](https://github.com/xzcode/ex-db/pull/29)。B13 保持后续提案状态。
