@@ -10,6 +10,7 @@ import {connectionMatches,sessionMatches} from '../../shared/navigation-tree'
 import type {DatabaseKind} from '../../shared/types'
 import ConnectionColorPicker from './ConnectionColorPicker.vue'
 import DatabaseIcon from './DatabaseIcon.vue'
+import UiIcon from './UiIcon.vue'
 
 const props = defineProps<{ connections: SavedConnection[]; sessions: SessionInfo[]; current: string | null; busy: boolean; resourceMatches?:(id:string,query:string,activeOnly:boolean)=>boolean; canLocate?:boolean;renameGroup?:(previous:string,next:string)=>Promise<boolean> }>()
 const emit = defineEmits<{
@@ -284,7 +285,7 @@ onBeforeUnmount(() => { window.removeEventListener('storage',groupStorageChanged
             <button type="button" class="tree-chevron connection-chevron" :class="{expanded:!!active(connection)&&resourcesVisible(active(connection)!,resourceQuery(connection))}" :aria-expanded="!!active(connection)&&resourcesVisible(active(connection)!,resourceQuery(connection))" :aria-label="t(active(connection)&&sessionExpanded(active(connection)!.id)?'折叠连接':'展开连接')+' '+connection.name" :disabled="busy||connection.locked" @click.stop="toggleConnection(connection)" @dblclick.stop>›</button>
             <DatabaseIcon :kind="connection.kind" size="small" />
             <div class="connection-description"><div class="connection-title"><strong :title="connectionTooltip(connection)">{{ connection.name }}</strong><span :class="['connection-indicator',{online:!!active(connection)}]" :title="t(active(connection)?'已连接':'未连接')"></span><span v-if="connection.starred" class="connection-star" :title="t('已收藏连接')">★</span><span v-if="connection.locked" class="tiny-badge">{{ t('待迁移') }}</span><span v-if="active(connection)?.transaction" class="tiny-badge">TX</span><span v-if="active(connection)?.writable" class="tiny-badge write">RW</span></div></div>
-            <div class="connection-actions"><button v-if="!active(connection)" class="ghost-icon row-connect" :title="t('连接')" :aria-label="t('连接')" :disabled="busy || connection.locked" @click.stop="open(connection)" @dblclick.stop>▶</button><button class="ghost-icon row-menu" :title="t('连接菜单')" :aria-label="t('连接菜单')" :aria-expanded="menu?.id === connection.id" :disabled="busy" @pointerdown.stop @click.stop="showMenu($event, connection, true)" @dblclick.stop>···</button></div>
+            <div class="connection-actions"><button v-if="!active(connection)" class="ghost-icon row-connect" :title="t('连接')" :aria-label="t('连接')" :disabled="busy || connection.locked" @click.stop="open(connection)" @dblclick.stop><UiIcon name="play"/></button><button class="ghost-icon row-menu" :title="t('连接菜单')" :aria-label="t('连接菜单')" :aria-expanded="menu?.id === connection.id" :disabled="busy" @pointerdown.stop @click.stop="showMenu($event, connection, true)" @dblclick.stop><UiIcon name="more"/></button></div>
           </div>
           <slot v-if="active(connection)&&resourcesVisible(active(connection)!,resourceQuery(connection))" name="resources" :session="active(connection)!" :grouped="!!group" :query="resourceQuery(connection)" :active-only="activeOnly" />
           </template>
@@ -354,6 +355,8 @@ onBeforeUnmount(() => { window.removeEventListener('storage',groupStorageChanged
 .connection-group{display:flex;align-items:center}.group-toggle{min-width:0;flex:1}.empty-group-remove{width:22px;flex:none;color:var(--muted)}.root-refresh{display:flex;justify-content:space-between;gap:12px}.root-refresh small{color:var(--muted)}.connection-manager{width:min(1100px,94vw);max-width:none;height:min(680px,88vh);display:flex;flex-direction:column}.connection-manager-toolbar{display:flex;gap:8px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--border);flex-wrap:wrap}.connection-manager-toolbar input{margin-inline-start:auto;min-width:140px}.connection-manager-scroll{flex:1;min-height:0;overflow:auto}.connection-manager table{width:100%;border-collapse:collapse;font-size:12px}.connection-manager th,.connection-manager td{text-align:start;padding:9px 12px;border-bottom:1px solid var(--border-soft)}.connection-manager th{position:sticky;top:0;background:var(--header-bg);z-index:1}.manager-name{display:flex;align-items:center;gap:8px}.manager-actions{white-space:nowrap}.manager-actions button{margin:2px}.connection-manager tr:hover td{background:var(--selected)}
 </style>
 <style scoped>
+.connection-actions .ghost-icon{padding:2px;overflow:hidden}
+.connection-actions .ui-icon{width:16px;height:16px}
 .navigation-search{display:grid;gap:4px;padding-bottom:6px}
 .navigation-search-input{display:flex;align-items:center;min-width:0;position:relative}
 .navigation-search-input input{min-width:0;padding-inline-end:25px}

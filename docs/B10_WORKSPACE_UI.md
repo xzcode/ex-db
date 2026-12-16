@@ -51,3 +51,13 @@ acceptance result. Current worktree verification is recorded in
 [B11 verification](B11_ADVANCED_MANAGEMENT.md); cumulative CI and native-package
 acceptance are recorded against the resulting commit in
 [PR #29](https://github.com/xzcode/ex-db/pull/29).
+
+## B10.8 Grouped desktop toolbars (2026-12-16)
+
+Main workspace tools, object operations, result-grid selection actions and the
+DDL inspector now use consistent SVG icons and grouped desktop controls.
+Secondary import/export/data/record/key actions use keyboard-accessible menus;
+frequent record controls remain direct. Responsive layouts retain all actions
+with both side panels open, and CJK-font overflow in the connection-row menu
+button is fixed. Existing write permissions and confirmations remain in force.
+See [command locations, interaction and verification](WORKSPACE_TOOLBARS.md).

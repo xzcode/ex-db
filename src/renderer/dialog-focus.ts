@@ -8,11 +8,19 @@ function modalRoot(){
 function focusable(root:HTMLElement){
  return [...root.querySelectorAll<HTMLElement>('button,input,select,textarea,a[href],[tabindex],[contenteditable=true]')].filter(el=>visible(el)&&el.tabIndex>=0&&!el.matches(':disabled,[aria-disabled=true]')&&!el.closest('[inert]'))
 }
+/** A teleported command menu returns Tab to its owning dialog's focus order. */
+export function advanceModalFocus(anchor:HTMLElement|undefined,backwards:boolean){
+ const root=modalRoot();if(!root||!anchor||!root.contains(anchor))return false
+ const list=focusable(root);if(!list.length)return false
+ const index=list.indexOf(anchor),next=index<0?(backwards?list.length-1:0):(index+(backwards?-1:1)+list.length)%list.length
+ list[next]?.focus({preventScroll:true});return true
+}
 /** Trap Tab within the topmost modal without making Enter accept any action.
  * Existing component-specific Escape, validation and close rules remain. */
 export function installModalKeyboard(){
  document.addEventListener('keydown',event=>{
   if(event.key!=='Tab'||event.defaultPrevented||event.isComposing)return
+  if(event.target instanceof Element&&event.target.closest('[data-ui-tool-menu]'))return
   const root=modalRoot();if(!root)return
   const list=focusable(root);if(!list.length)return
   const current=document.activeElement,index=list.indexOf(current as HTMLElement)

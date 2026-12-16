@@ -3,6 +3,9 @@ import { t } from '../i18n'
 import Papa from 'papaparse'
 import {gridPasteDrafts,markedGridText} from '../../shared/grid-paste'
 import GridColumnSettings from './GridColumnSettings.vue'
+import UiToolButton from './UiToolButton.vue'
+import UiToolMenu from './UiToolMenu.vue'
+import type { UiToolMenuItem } from './toolbar-types'
 import {normalizeGridLayout,visibleGridColumns,gridRange,tsvCell,moveGridColumn,type GridLayout,type GridPoint} from '../../shared/grid-layout'
 import type {GridMenuAction,GridMenuCan,GridMenuRequest} from '../../shared/cell-menu'
 import {sqlBinarySpec} from '../../shared/sql-binary'
@@ -457,6 +460,18 @@ function goRecord(index:number){
  if(!Number.isInteger(index)||index<0||index>=props.rows.length)return
  focusCell(index,focus.value?.column??0,false,true);goPosition.value=index+1
 }
+const gridSelectionActions=computed<UiToolMenuItem[]>(()=>[
+ ...(props.exportSelection?[{id:'export-selection',label:t('导出所选记录'),icon:'export',disabled:!selectionRows.value.length}]:[]),
+ ...(props.markedCellText?[{id:'copy-marked',label:t('复制含 NULL 标记'),icon:'copy',disabled:!rangeCount.value}]:[]),
+ ...(props.editableCellText?[{id:'fill',label:t('填充选区'),icon:'edit',disabled:rangeCount.value<2||!!props.insertFields}]:[]),
+])
+function gridSelectionAction(id:string){
+ const action=gridSelectionActions.value.find(item=>item.id===id)
+ if(!action||action.disabled||props.active===false)return
+ if(id==='export-selection')emit('exportRows',selectionRows.value)
+ else if(id==='copy-marked')void copyMarkedRange()
+ else if(id==='fill')openFill()
+}
 function selectGridRecord(event:MouseEvent,row:number){
  if(!props.workspaceTools||props.insertFields||!displayedColumns.value.length)return
  event.stopPropagation()
@@ -588,19 +603,54 @@ function display(value: unknown): string {
 </script>
 
 <template>
-  <div v-if="workspaceTools" class="grid-tools">
-    <button class="btn secondary small" :disabled="!focus" @click="focus&&emit('cellView',focus.row,displayedColumns[focus.column]!)">{{t('字段编辑器')}}</button><button class="btn secondary small" @click="settingsOpen=true">{{t('列管理')}}</button><button class="btn secondary small" @click="showFind?showFind=false:openFind()">{{t('查找替换')}}</button><button class="btn secondary small" :disabled="!rangeCount" @click="copyRange()">{{t('复制选区')}}</button><button v-if="exportSelection" class="btn secondary small" :disabled="!selectionRows.length" @click="emit('exportRows',selectionRows)">{{t('导出所选记录')}}</button><button v-if="markedCellText" class="btn secondary small" :disabled="!rangeCount" @click="copyMarkedRange">{{t('复制含 NULL 标记')}}</button><button v-if="editableCellText" class="btn secondary small" :disabled="!focus||!!insertFields" @click="openPasteDialog">{{t('粘贴选区')}}</button><button v-if="editableCellText" class="btn secondary small" :disabled="!canUndoDraft" @click="emit('undoDraft')">{{t('撤销修改')}}</button><button v-if="editableCellText" class="btn secondary small" :disabled="!canRedoDraft" @click="emit('redoDraft')">{{t('重做修改')}}</button><button v-if="editableCellText" class="btn secondary small" :disabled="rangeCount<2||!!insertFields" @click="openFill()">{{t('填充选区')}}</button><span v-if="markedCopyError" class="muted-text">{{t(markedCopyError)}}</span><span class="muted-text grid-selection-count" :title="rangeCount?rangeCount+' '+t('个单元格'):undefined">{{rangeCount?rangeCount+' '+t('个单元格'):'\u00a0'}}</span>
-    <button v-if="binaryCells||mongo" class="btn secondary small" :class="{selected:layout.showImages}" @click="saveLayout({...layout,showImages:!layout.showImages})">{{t('图片缩略图')}}</button>
-    <div class="grid-record-nav" v-if="rows.length&&!insertFields">
-      <button class="btn secondary small" :aria-label="t('首条记录')" :disabled="selected===0" @click="goRecord(0)">|‹</button>
-      <button class="btn secondary small" :aria-label="t('上一条记录')" :disabled="selected<=0" @click="goRecord(selected-1)">‹</button>
-      <input type="number" min="1" :max="rows.length" v-model.number="goPosition" :aria-label="t('跳转到当前页记录')" :placeholder="t('记录')" @keydown.enter.prevent="goRecord(Number(goPosition)-1)"/>
-      <span class="muted-text">/ {{rows.length}}</span><button class="btn secondary small" :aria-label="t('下一条记录')" :disabled="selected>=rows.length-1" @click="goRecord(Math.max(0,selected+1))">›</button>
-      <button class="btn secondary small" :aria-label="t('末条记录')" :disabled="selected===rows.length-1" @click="goRecord(rows.length-1)">›|</button>
+  <div v-if="workspaceTools" class="grid-tools" role="toolbar" :aria-label="t('结果表格工具栏')">
+    <div class="grid-command-row">
+      <div class="grid-command-main">
+        <div class="ui-tool-group grid-inspect-tools">
+          <UiToolButton class="grid-field-editor-tool" icon="edit" :label="t('字段编辑器')" :disabled="!focus" @click="focus&&emit('cellView',focus.row,displayedColumns[focus.column]!)" />
+          <UiToolButton icon="columns" :label="t('列管理')" compact :active="settingsOpen" @click="settingsOpen=true" />
+          <UiToolButton icon="find" :label="t('查找替换')" :title="t('查找替换')+' · ⌘/Ctrl F'" compact :active="showFind" @click="showFind?showFind=false:openFind()" />
+        </div>
+        <span class="ui-tool-separator" aria-hidden="true"></span>
+        <div class="ui-tool-group grid-clipboard-tools">
+          <UiToolButton icon="copy" :label="t('复制选区')" :title="t('复制选区')+' · ⌘/Ctrl C'" compact :disabled="!rangeCount" @click="copyRange()" />
+          <UiToolButton v-if="editableCellText" icon="paste" :label="t('粘贴选区')" :title="t('粘贴选区')+' · ⌘/Ctrl V'" compact :disabled="!focus||!!insertFields" @click="openPasteDialog" />
+        </div>
+        <template v-if="editableCellText">
+          <span class="ui-tool-separator" aria-hidden="true"></span>
+          <div class="ui-tool-group grid-draft-tools">
+            <UiToolButton icon="undo" :label="t('撤销修改')" :title="t('撤销修改')+' · ⌘/Ctrl Z'" compact :disabled="!canUndoDraft" @click="emit('undoDraft')" />
+            <UiToolButton icon="redo" :label="t('重做修改')" :title="t('重做修改')+' · ⌘/Ctrl ⇧ Z'" compact :disabled="!canRedoDraft" @click="emit('redoDraft')" />
+          </div>
+        </template>
+        <UiToolMenu v-if="gridSelectionActions.length" class="grid-selection-menu" :label="t('选区操作')" icon="more" :items="gridSelectionActions" compact :disabled="active===false" @select="gridSelectionAction" />
+      </div>
+      <div class="grid-command-status">
+        <span class="muted-text grid-selection-count" :class="{empty:!rangeCount}" :title="rangeCount?rangeCount+' '+t('个单元格'):undefined">{{rangeCount?rangeCount+' '+t('个单元格'):'\u00a0'}}</span>
+        <UiToolButton v-if="binaryCells||mongo" class="grid-image-tool" icon="image" :label="t('图片缩略图')" compact :active="layout.showImages" @click="saveLayout({...layout,showImages:!layout.showImages})" />
+        <div class="grid-record-nav" v-if="rows.length&&!insertFields" role="group" :aria-label="t('当前页记录导航')">
+          <UiToolButton icon="first" :label="t('首条记录')" compact :disabled="selected===0" @click="goRecord(0)" />
+          <UiToolButton icon="chevron-left" :label="t('上一条记录')" compact :disabled="selected<=0" @click="goRecord(selected-1)" />
+          <input type="number" min="1" :max="rows.length" v-model.number="goPosition" :aria-label="t('跳转到当前页记录')" :placeholder="t('记录')" @keydown.enter.prevent="goRecord(Number(goPosition)-1)" />
+          <span class="muted-text grid-record-total">/ {{rows.length}}</span>
+          <UiToolButton icon="chevron-right" :label="t('下一条记录')" compact :disabled="selected>=rows.length-1" @click="goRecord(Math.max(0,selected+1))" />
+          <UiToolButton icon="last" :label="t('末条记录')" compact :disabled="selected===rows.length-1" @click="goRecord(rows.length-1)" />
+        </div>
+      </div>
     </div>
-    <div v-if="showFind" class="grid-find-tools"><select v-model="findMode" :aria-label="t('查找范围')"><option value="data">{{t('查找数据')}}</option><option value="fields">{{t('查找字段')}}</option></select><input ref="findInput" v-model="search" :aria-label="t('查找')" :placeholder="t('查找')" @keydown.enter.prevent="nextMatch($event.shiftKey?-1:1)" @keydown.esc.prevent="showFind=false"/><button class="btn secondary small" :disabled="!matches.length" @click="nextMatch(-1)">{{t('查找上一处')}}</button><button class="btn secondary small" :disabled="!matches.length" @click="nextMatch()">{{t('查找下一处')}} · {{matches.length}}</button>
-      <label class="inline-field"><input type="checkbox" v-model="matchCase"/>{{t('区分大小写')}}</label><label class="inline-field"><input type="checkbox" v-model="highlightAll"/>{{t('高亮全部匹配')}}</label><label class="inline-field"><input type="checkbox" v-model="incrementalFind"/>{{t('增量查找')}}</label>
-      <template v-if="editableCellText&&findMode==='data'"><input v-model="replace" :aria-label="t('替换为')" :placeholder="t('替换为')"/><button class="btn secondary small" :disabled="!matches.length" @click="replaceMatches(true)">{{t('替换当前匹配')}}</button><button class="btn secondary small" :disabled="!matches.length" @click="replaceMatches()">{{t('暂存当前页替换')}}</button></template><button class="btn secondary small" :aria-label="t('关闭查找')" @click="showFind=false">×</button></div>
+    <div v-if="markedCopyError" class="grid-toolbar-error" role="alert">{{t(markedCopyError)}}</div>
+    <div v-if="showFind" class="grid-find-tools">
+      <select v-model="findMode" :aria-label="t('查找范围')"><option value="data">{{t('查找数据')}}</option><option value="fields">{{t('查找字段')}}</option></select>
+      <input ref="findInput" v-model="search" :aria-label="t('查找')" :placeholder="t('查找')" @keydown.enter.prevent="nextMatch($event.shiftKey?-1:1)" @keydown.esc.prevent="showFind=false" />
+      <div class="ui-tool-group grid-find-navigation">
+        <UiToolButton icon="chevron-left" :label="t('查找上一处')" compact :disabled="!matches.length" @click="nextMatch(-1)" />
+        <span class="muted-text grid-match-count">{{matches.length}}</span>
+        <UiToolButton icon="chevron-right" :label="t('查找下一处')+' · '+matches.length" compact :disabled="!matches.length" @click="nextMatch()" />
+      </div>
+      <label class="inline-field"><input type="checkbox" v-model="matchCase" />{{t('区分大小写')}}</label><label class="inline-field"><input type="checkbox" v-model="highlightAll" />{{t('高亮全部匹配')}}</label><label class="inline-field"><input type="checkbox" v-model="incrementalFind" />{{t('增量查找')}}</label>
+      <template v-if="editableCellText&&findMode==='data'"><input v-model="replace" :aria-label="t('替换为')" :placeholder="t('替换为')" /><UiToolButton icon="edit" :label="t('替换当前匹配')" :disabled="!matches.length" @click="replaceMatches(true)" /><UiToolButton icon="save" :label="t('暂存当前页替换')" :disabled="!matches.length" @click="replaceMatches()" /></template>
+      <UiToolButton class="grid-find-close" icon="close" :label="t('关闭查找')" compact @click="showFind=false" />
+    </div>
     <GridColumnSettings v-if="settingsOpen" :fields="columns" :model-value="layout" :details="columnDetails" @update:model-value="saveLayout" @close="settingsOpen=false"/>
   </div>
   <div ref="scrollHost" class="grid-scroll" tabindex="0" :aria-label="t('结果表格')" @scroll.passive="onScroll" @keydown="keyGrid" @copy="copyRange" @paste="pasteRange">
@@ -737,6 +787,52 @@ function display(value: unknown): string {
 </template>
 
 <style scoped>
+
+/* Keep the grid's command and record controls on one desktop row. A narrow
+   content pane gets a deliberate status row instead of wrapping each button. */
+.grid-tools{container-name:gridTools;container-type:inline-size;flex:none;min-width:0;padding:4px 8px;background:var(--toolbar-bg);border-bottom:1px solid var(--border-soft)}
+.grid-command-row{display:flex;align-items:center;gap:8px;min-width:0;min-height:28px}
+.grid-command-main{display:flex;align-items:center;gap:7px;flex:none;min-width:0}
+.grid-tools .ui-tool-group{display:flex;align-items:center;gap:2px;flex:none}
+.grid-tools .ui-tool-separator{flex:none}
+.grid-command-status{display:flex;align-items:center;justify-content:flex-end;gap:7px;margin-inline-start:auto;min-width:0}
+.grid-selection-count{flex:0 1 auto;min-width:0;max-width:112px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-variant-numeric:tabular-nums}
+.grid-selection-count.empty{width:0}
+.grid-record-nav{display:flex;align-items:center;gap:2px;flex:none;padding-inline-start:5px;border-inline-start:1px solid var(--border-soft)}
+.grid-record-nav :deep(.ui-tool-button){width:24px;min-width:24px;min-height:24px;height:24px;padding:0}
+.grid-record-nav :deep(.ui-icon){width:14px;height:14px}
+.grid-record-nav input{width:42px;min-width:36px;max-width:54px;height:25px;padding:2px 4px;text-align:center;border:1px solid var(--border-soft);border-radius:3px;background:var(--input);font:inherit;font-size:11px;font-variant-numeric:tabular-nums;appearance:textfield}
+.grid-record-nav input:focus{border-color:var(--accent);outline:1px solid color-mix(in srgb,var(--accent) 28%,transparent)}
+.grid-record-nav input::-webkit-inner-spin-button,.grid-record-nav input::-webkit-outer-spin-button{margin:0;-webkit-appearance:none}
+.grid-record-total{font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap;padding-inline:2px}
+.grid-toolbar-error{padding:5px 3px 1px;color:var(--danger);font-size:11px;overflow-wrap:anywhere}
+.grid-find-tools{display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;border-top:1px solid var(--border-soft);margin-top:5px;padding-top:5px}
+.grid-find-tools>input{min-width:90px;max-width:180px;flex:1 1 130px}
+.grid-find-tools>select{min-width:90px;max-width:150px}
+.grid-find-tools>input,.grid-find-tools>select{height:27px;padding:3px 6px;font-size:12px}
+.grid-find-tools .inline-field{font-size:11px;white-space:nowrap;gap:4px}
+.grid-find-tools .inline-field input{min-width:0;max-width:none;flex:none;margin:0}
+.grid-match-count{font-size:11px;min-width:18px;text-align:center;font-variant-numeric:tabular-nums}
+.grid-find-close{margin-inline-start:auto}
+@container gridTools (max-width:760px){
+ .grid-field-editor-tool :deep(.ui-tool-label){display:none}
+ .grid-field-editor-tool{width:28px;min-width:28px;padding-inline:0;justify-content:center}
+ .grid-command-main{gap:5px}
+ .grid-command-status{gap:5px}
+}
+@container gridTools (max-width:620px){
+ .grid-command-row{flex-wrap:wrap;gap:3px}
+ .grid-command-status{flex:1 0 100%;padding-top:3px;border-top:1px solid var(--border-soft)}
+ .grid-selection-count{margin-inline-end:auto;max-width:140px}
+}
+@container gridTools (max-width:390px){
+ .grid-command-main{flex-wrap:wrap;flex:1 1 100%;gap:3px}
+ .grid-command-status{gap:3px}
+ .grid-record-nav{gap:1px;padding-inline-start:3px}
+ .grid-record-nav input{width:36px;min-width:30px}
+}
+
+.data-table td.grid-range-cell{box-shadow:inset 0 0 0 1px var(--accent);background:color-mix(in srgb,var(--selected) 68%,var(--panel))}.data-table td.grid-focus-cell{outline:2px solid var(--accent);outline-offset:-2px}.data-table td.grid-search-match .grid-value{text-decoration:underline;text-decoration-color:var(--warning);text-decoration-thickness:2px}.data-table td.grid-pinned-cell{background-color:var(--panel-raised)}.grid-tools+.grid-scroll .data-table .number-cell:first-child{position:sticky;inset-inline-start:0;z-index:3;background:var(--header-bg)}.grid-tools+.grid-scroll .data-table th[style*=sticky]{z-index:4!important}
 .grid-scroll { overflow-anchor: none; }
 .virtual-grid thead tr, .virtual-grid tbody tr:not(.virtual-spacer), .virtual-grid tbody tr:not(.virtual-spacer) td { height: 34px; }
 .virtual-grid tbody tr:not(.virtual-spacer) td { line-height: 17px; padding-top: 8px; padding-bottom: 8px; }
@@ -758,7 +854,7 @@ function display(value: unknown): string {
 .configured-grid.data-table tbody tr:not(.virtual-spacer),.configured-grid.data-table tbody tr:not(.virtual-spacer) td { height:var(--record-height);box-sizing:border-box; }
 .configured-grid.data-table tbody tr:not(.virtual-spacer) td { font-size:var(--record-font-size);font-family:var(--record-font);padding-top:3px;padding-bottom:3px;line-height:calc(var(--record-font-size) + 4px); }
 .configured-grid.data-table tbody tr.record-stripe:not(.selected):not(:hover) td:not(.has-bson-color) { background:color-mix(in srgb,var(--panel-raised) 70%,var(--panel)); }
-.grid-tools{display:flex;align-items:center;flex-wrap:wrap;gap:5px;padding:4px 8px;background:var(--toolbar-bg);border-bottom:1px solid var(--border);flex:none}.grid-tools input{max-width:160px;min-width:80px}.data-table td.grid-range-cell{box-shadow:inset 0 0 0 1px var(--accent);background:color-mix(in srgb,var(--selected) 68%,var(--panel))}.data-table td.grid-focus-cell{outline:2px solid var(--accent);outline-offset:-2px}.data-table td.grid-search-match .grid-value{text-decoration:underline;text-decoration-color:var(--warning);text-decoration-thickness:2px}.data-table td.grid-pinned-cell{background-color:var(--panel-raised)}.grid-tools+.grid-scroll .data-table .number-cell:first-child{position:sticky;inset-inline-start:0;z-index:3;background:var(--header-bg)}.grid-tools+.grid-scroll .data-table th[style*=sticky]{z-index:4!important}
+
 
 .grid-cell-menu{width:264px;z-index:85}.grid-cell-submenu{width:212px;z-index:86}.grid-cell-menu .submenu-trigger{display:flex;align-items:center;justify-content:space-between}.grid-cell-submenu .context-action{padding:5px 9px}.grid-cell-menu .context-action:disabled{opacity:.45}.sql-insert-row td{background:var(--selected)!important;padding:0 2px;overflow:visible}
 .sql-insert-row .number-cell{font-weight:700;color:var(--accent)}
@@ -771,12 +867,11 @@ function display(value: unknown): string {
 </style>
 
 <style>
-.grid-find-tools{display:flex;align-items:center;gap:5px;flex-wrap:wrap;width:100%;border-top:1px solid var(--border-soft);padding-top:4px}.grid-find-tools .inline-field input{min-width:0;max-width:none}.grid-record-nav{display:flex;align-items:center;gap:3px;margin-inline-start:auto}.grid-record-nav input{min-width:46px;max-width:66px;width:66px}.grid-header-meta{font-size:11px;line-height:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-weight:400}.header-drag-target{box-shadow:inset 3px 0 var(--accent)}.grid-heading-content{user-select:none;-webkit-user-select:none;display:flex;align-items:center;gap:5px;min-width:0;white-space:nowrap}.grid-heading-content .grid-column-title{min-width:0;overflow:hidden;text-overflow:ellipsis;flex:1}.column-menu-trigger{width:23px;height:22px;flex:none;padding:0;border:0;border-radius:3px;background:transparent;color:var(--accent);font-size:17px;line-height:18px;font-weight:700;opacity:0;cursor:pointer}.column-actionable:hover .column-menu-trigger,.column-active .column-menu-trigger,.column-menu-trigger:focus-visible,.column-menu-trigger[aria-expanded=true]{opacity:1}.column-sort-indicator{flex:none;color:var(--accent);font-size:12px;font-weight:700}.column-sort-indicator small{font-size:9px}.data-table th.column-active{color:var(--text);box-shadow:inset 0 -2px var(--accent)}.data-table tbody td.column-active{background:color-mix(in srgb,var(--accent) 18%,var(--panel));}.data-table tbody tr.selected td.column-active{background:color-mix(in srgb,var(--accent) 28%,var(--panel));}.grid-column-menu{width:208px;z-index:85}.grid-column-menu .context-action{display:flex;align-items:center;gap:9px;padding:8px 10px}.column-menu-symbol{display:inline-flex;width:18px;justify-content:center;align-items:center;font-size:16px;color:var(--muted)}.column-menu-symbol.clear-sort{color:var(--danger)}
-.grid-tools{display:flex;align-items:center;flex-wrap:wrap;gap:5px;padding:4px 8px;background:var(--toolbar-bg);border-bottom:1px solid var(--border);flex:none}.grid-tools input{max-width:160px;min-width:80px}.data-table td.grid-range-cell{box-shadow:inset 0 0 0 1px var(--accent);background:color-mix(in srgb,var(--selected) 68%,var(--panel))}.data-table td.grid-focus-cell{outline:2px solid var(--accent);outline-offset:-2px}.data-table td.grid-search-match .grid-value{text-decoration:underline;text-decoration-color:var(--warning);text-decoration-thickness:2px}.data-table td.grid-pinned-cell{background-color:var(--panel-raised)}.grid-tools+.grid-scroll .data-table .number-cell:first-child{position:sticky;inset-inline-start:0;z-index:3;background:var(--header-bg)}.grid-tools+.grid-scroll .data-table th[style*=sticky]{z-index:4!important}
+.grid-header-meta{font-size:11px;line-height:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-weight:400}.header-drag-target{box-shadow:inset 3px 0 var(--accent)}.grid-heading-content{user-select:none;-webkit-user-select:none;display:flex;align-items:center;gap:5px;min-width:0;white-space:nowrap}.grid-heading-content .grid-column-title{min-width:0;overflow:hidden;text-overflow:ellipsis;flex:1}.column-menu-trigger{width:23px;height:22px;flex:none;padding:0;border:0;border-radius:3px;background:transparent;color:var(--accent);font-size:17px;line-height:18px;font-weight:700;opacity:0;cursor:pointer}.column-actionable:hover .column-menu-trigger,.column-active .column-menu-trigger,.column-menu-trigger:focus-visible,.column-menu-trigger[aria-expanded=true]{opacity:1}.column-sort-indicator{flex:none;color:var(--accent);font-size:12px;font-weight:700}.column-sort-indicator small{font-size:9px}.data-table th.column-active{color:var(--text);box-shadow:inset 0 -2px var(--accent)}.data-table tbody td.column-active{background:color-mix(in srgb,var(--accent) 18%,var(--panel));}.data-table tbody tr.selected td.column-active{background:color-mix(in srgb,var(--accent) 28%,var(--panel));}.grid-column-menu{width:208px;z-index:85}.grid-column-menu .context-action{display:flex;align-items:center;gap:9px;padding:8px 10px}.column-menu-symbol{display:inline-flex;width:18px;justify-content:center;align-items:center;font-size:16px;color:var(--muted)}.column-menu-symbol.clear-sort{color:var(--danger)}
+
 </style>
 
 <style scoped>
-.grid-selection-count{flex:0 0 112px;max-width:112px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .inline-grid-input{width:100%;min-width:0;height:100%;padding:1px 4px;background:var(--input);color:var(--text);border:1px solid var(--accent);border-radius:0;font:inherit;outline:none}.inline-draft-cell{box-shadow:inset 0 -2px var(--warning)!important;background:color-mix(in srgb,var(--warning) 13%,var(--panel))!important}.inline-editable-cell{cursor:text}
-.grid-tools{display:flex;align-items:center;flex-wrap:wrap;gap:5px;padding:4px 8px;background:var(--toolbar-bg);border-bottom:1px solid var(--border);flex:none}.grid-tools input{max-width:160px;min-width:80px}.data-table td.grid-range-cell{box-shadow:inset 0 0 0 1px var(--accent);background:color-mix(in srgb,var(--selected) 68%,var(--panel))}.data-table td.grid-focus-cell{outline:2px solid var(--accent);outline-offset:-2px}.data-table td.grid-search-match .grid-value{text-decoration:underline;text-decoration-color:var(--warning);text-decoration-thickness:2px}.data-table td.grid-pinned-cell{background-color:var(--panel-raised)}.grid-tools+.grid-scroll .data-table .number-cell:first-child{position:sticky;inset-inline-start:0;z-index:3;background:var(--header-bg)}.grid-tools+.grid-scroll .data-table th[style*=sticky]{z-index:4!important}
+
 </style>

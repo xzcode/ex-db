@@ -1,0 +1,179 @@
+/* Workspace chrome shares the active theme; controls stay in the existing
+   draggable title bar and keep their original commands and accessible names. */
+.workspace-commandbar.topbar {
+  gap: 16px;
+  border-bottom-color: var(--border);
+}
+.workspace-commandbar .brand { gap: 9px; }
+.workspace-commandbar .brand-symbol { width: 29px; height: 29px; }
+.workspace-commandbar .brand-wordmark { display: flex; flex-direction: column; gap: 3px; }
+.workspace-commandbar .brand strong { font-size: 17px; line-height: 1.1; letter-spacing: .4px; }
+.workspace-commandbar .brand-subtitle { margin: 0; font-size: 8px; line-height: 1.1; letter-spacing: 1.1px; }
+.workspace-commandbar .top-actions {
+  gap: 8px;
+  align-self: stretch;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: nowrap;
+  padding-block: 3px;
+}
+.workspace-commandbar .workspace-toolbar-group {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  padding-inline-start: 8px;
+  border-inline-start: 1px solid var(--border-soft);
+}
+.workspace-commandbar .workspace-tool-button {
+  display: inline-flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 68px;
+  min-width: 60px;
+  min-height: 46px;
+  gap: 3px;
+  padding: 5px 4px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text);
+  font-size: calc(var(--ui-font-size, 13px) - 2px);
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.workspace-commandbar .workspace-tool-button:hover:not(:disabled),
+.workspace-commandbar .workspace-utility-button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--selected) 65%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+.workspace-commandbar .workspace-tool-button:active:not(:disabled),
+.workspace-commandbar .workspace-utility-button:active:not(:disabled) {
+  background: var(--selected);
+}
+.workspace-commandbar .workspace-tool-button:focus-visible,
+.workspace-commandbar .workspace-utility-button:focus-visible {
+  outline-offset: -2px;
+}
+.workspace-commandbar .workspace-tool-glyph,
+:root[data-toolbar-labels=full] .workspace-commandbar .workspace-tool-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 23px;
+  height: 23px;
+  color: var(--accent);
+  flex: none;
+}
+.workspace-commandbar .workspace-tool-glyph svg { width: 23px; height: 23px; }
+.workspace-commandbar .workspace-tool-label {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+.workspace-commandbar [data-group=workspace] .workspace-tool-glyph { color: var(--muted); }
+.workspace-commandbar .workspace-utility-button {
+  width: 32px;
+  height: 32px;
+  padding: 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: var(--muted);
+  background: transparent;
+}
+.workspace-commandbar .workspace-utility-button svg { width: 18px; height: 18px; }
+.workspace-commandbar .sidebar-toggle-button[aria-pressed=true] {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--selected) 40%, transparent);
+}
+.workspace-commandbar .preferences-button { margin-inline-start: 1px; }
+
+/* Connections and objects form distinct tab rows. Keep the connection colour
+   marker and the strong selected underline used throughout the workspace. */
+.workspace-chrome .tabbar,
+.workspace-chrome .object-tabbar { gap: 3px; padding-inline: 6px; }
+.workspace-chrome .tabbar { height: 37px; }
+.workspace-chrome .tabbar > .tab { height: 36px; min-height: 36px; }
+.workspace-chrome .session-tab {
+  margin-block-start: 3px;
+  border: 1px solid transparent;
+  border-block-start-width: 2px;
+  border-block-end: 0;
+  border-radius: 4px 4px 0 0;
+}
+.workspace-chrome .session-tab > .tab {
+  min-height: 28px;
+  height: 100%;
+  padding-inline: 10px;
+  gap: 7px;
+}
+.workspace-chrome .session-tab.active { border-inline-color: var(--border); }
+.workspace-chrome .session-tab.active:not(.has-color) { border-block-start-color: var(--accent); }
+.workspace-chrome .session-tab.has-color { border-block-start-color: var(--connection-color); }
+.workspace-chrome .session-tab .tab-close {
+  width: 22px;
+  height: 24px;
+  margin-inline-end: 4px;
+  border-radius: 3px;
+}
+.workspace-chrome .object-tabbar { height: 34px; }
+.workspace-chrome .object-tab,
+.workspace-chrome .object-list-tab {
+  margin-block-start: 3px;
+  border: 1px solid transparent;
+  border-block-start-width: 2px;
+  border-block-end: 0;
+  border-radius: 4px 4px 0 0;
+}
+.workspace-chrome .object-tab.active,
+.workspace-chrome .object-list-tab.active { border-inline-color: var(--border); }
+.workspace-chrome .object-tab.active:not(.has-color),
+.workspace-chrome .object-tab.pinned:not(.has-color),
+.workspace-chrome .object-list-tab.active { border-block-start-color: var(--accent); }
+.workspace-chrome .object-tab.has-color { border-block-start-color: var(--connection-color); }
+.workspace-chrome .object-tab .tab-close { width: 21px; height: 23px; border-radius: 3px; }
+.workspace-chrome .object-list-tab { padding-inline: 12px; }
+
+:root[data-density=compact] .workspace-commandbar .top-actions { padding-block: 2px; }
+:root[data-density=compact] .workspace-commandbar .workspace-tool-button { min-height: 39px; gap: 1px; padding-block: 3px; }
+:root[data-density=compact] .workspace-commandbar .workspace-tool-glyph,
+:root[data-density=compact] .workspace-commandbar .workspace-tool-glyph svg { width: 20px; height: 20px; }
+:root[data-density=compact] .workspace-chrome .session-tab > .tab { min-height: 26px; }
+:root[data-density=compact] .workspace-chrome .tabbar > .tab { height: 33px; min-height: 32px; }
+:root[data-density=compact] .workspace-chrome .session-tab,
+:root[data-density=compact] .workspace-chrome .object-tab,
+:root[data-density=compact] .workspace-chrome .object-list-tab { margin-block-start: 2px; }
+
+:root[data-toolbar-labels=compact] .workspace-commandbar .workspace-tool-button {
+  width: 34px;
+  min-width: 34px;
+  min-height: 34px;
+  height: 34px;
+  padding: 5px;
+  gap: 0;
+}
+:root[data-toolbar-labels=compact] .workspace-commandbar .workspace-tool-label { display: none; }
+:root[data-toolbar-labels=compact] .workspace-commandbar .workspace-tool-glyph,
+:root[data-toolbar-labels=compact] .workspace-commandbar .workspace-tool-glyph svg { width: 21px; height: 21px; }
+
+@media (max-width: 1280px) {
+  .workspace-commandbar .brand-subtitle { display: none; }
+  .workspace-commandbar .workspace-tool-button { width: 61px; min-width: 56px; }
+  .workspace-commandbar .workspace-toolbar-group { padding-inline-start: 6px; }
+  .workspace-commandbar .top-actions { gap: 6px; }
+}
+@media (max-width: 1100px) {
+  .workspace-commandbar.topbar { gap: 10px; }
+  .workspace-commandbar .brand { gap: 7px; }
+  .workspace-commandbar .brand-symbol { width: 26px; height: 26px; }
+  .workspace-commandbar .brand strong { font-size: 16px; }
+  .workspace-commandbar .workspace-tool-button { width: 56px; min-width: 50px; padding-inline: 3px; }
+  .workspace-commandbar .workspace-toolbar-group { gap: 0; padding-inline-start: 5px; }
+  .workspace-commandbar .top-actions { gap: 5px; }
+}

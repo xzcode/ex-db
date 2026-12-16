@@ -8,6 +8,8 @@ import ConnectionDialog from './ConnectionDialog.vue'
 import ConnectionSidebar from './components/ConnectionSidebar.vue'
 import {navigationRows,navigationPath,buildTableElements,tableElementsSupported,type TableElements,type TableElement} from '../shared/navigation-tree'
 import DatabaseIcon from './components/DatabaseIcon.vue'
+import UiIcon from './components/UiIcon.vue'
+import './workspace-toolbar.css'
 import ConnectionResourceTree from './components/ConnectionResourceTree.vue'
 import { colorStyle } from '../shared/connection-appearance'
 import DatabaseWorkbench from './DatabaseWorkbench.vue'
@@ -374,7 +376,7 @@ function executeCommand(action:ShortcutAction){
  }
 }
 function settingsKey(event:KeyboardEvent){
- if(event.defaultPrevented||event.isComposing||event.repeat||visibleModal()||tabMenu.value||dbMenu.value||tabBatchBusy.value)return
+ if(event.defaultPrevented||event.isComposing||event.repeat||visibleModal()||tabMenu.value||dbMenu.value||tabBatchBusy.value||[...document.querySelectorAll<HTMLElement>('[data-ui-tool-menu][role="menu"]')].some(menu=>menu.getClientRects().length>0))return
  for(const [action,,,scope] of shortcutActions){
   if(scope!=='workspace'||!matchesShortcut(event,action))continue
   // Explicit command and settings shortcuts are usable from an editor;
@@ -390,16 +392,30 @@ function toggleSidebar(){savePreferences({...preferences.value,layout:{...prefer
 const activeScope=computed(()=>{const s=activeSession.value,state=s?explorers[s.id]:undefined,n=state?.selected;return [n?.database,n?.entity].filter(Boolean).join('.')})
 const workspaceBusyCount=computed(()=>sessions.value.filter(s=>sessionBusy(explorers[s.id])).length)
 const toolbarEntries=computed(()=>[
- {id:'structureSync' as const,label:'结构同步',glyph:'⇄'},
- {id:'dataTransfer' as const,label:'数据传输',glyph:'↗'},
- {id:'dataCompare' as const,label:'数据比较',glyph:'≠'},
- {id:'schemaModel' as const,label:'数据库模型',glyph:'▦'},
- ...(activeSession.value&&activeSession.value.kind!=='sqlite'?[{id:'accounts' as const,label:'用户与权限',glyph:'♙'}]:[]),
- ...(activeSession.value&&activeSession.value.kind!=='redis'?[{id:'dataSearch' as const,label:'搜索数据',glyph:'⌕'}]:[]),
- ...(activeSession.value&&activeSession.value.kind!=='sqlite'?[{id:'serverActivity' as const,label:'会话监控',glyph:'▤'}]:[]),
- ...(activeSession.value?[{id:'backup' as const,label:'备份管理',glyph:'▣'}]:[]),
- {id:'commandPalette' as const,label:'命令面板',glyph:'⌘'}
+ {id:'structureSync' as const,label:'结构同步',shortLabel:'同步',icon:'schema-sync',group:'data'},
+ {id:'dataTransfer' as const,label:'数据传输',shortLabel:'传输',icon:'transfer',group:'data'},
+ {id:'dataCompare' as const,label:'数据比较',shortLabel:'比较',icon:'compare',group:'data'},
+ {id:'schemaModel' as const,label:'数据库模型',shortLabel:'模型',icon:'model',group:'data'},
+ ...(activeSession.value&&activeSession.value.kind!=='sqlite'?[{id:'accounts' as const,label:'用户与权限',shortLabel:'用户',icon:'users',group:'admin'}]:[]),
+ ...(activeSession.value&&activeSession.value.kind!=='redis'?[{id:'dataSearch' as const,label:'搜索数据',shortLabel:'搜索',icon:'search',group:'admin'}]:[]),
+ ...(activeSession.value&&activeSession.value.kind!=='sqlite'?[{id:'serverActivity' as const,label:'会话监控',shortLabel:'监控',icon:'activity',group:'admin'}]:[]),
+ ...(activeSession.value?[{id:'backup' as const,label:'备份管理',shortLabel:'备份',icon:'backup',group:'admin'}]:[]),
+ {id:'commandPalette' as const,label:'命令面板',shortLabel:'命令',icon:'command',group:'workspace'}
 ])
+const toolbarGroups=computed(()=>[
+ {id:'data',label:'数据工具'},
+ {id:'admin',label:'数据库管理'},
+ {id:'workspace',label:'工作区操作'}
+].map(group=>({...group,entries:toolbarEntries.value.filter(entry=>entry.group===group.id)})).filter(group=>group.entries.length))
+function toolbarKey(event:KeyboardEvent){
+ if(event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)||!(event.currentTarget instanceof HTMLElement)||!(event.target instanceof HTMLButtonElement))return
+ const toolbar=event.currentTarget,buttons=[...toolbar.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')].filter(button=>button.getClientRects().length>0)
+ if(!buttons.length)return
+ const index=buttons.indexOf(event.target),rtl=getComputedStyle(toolbar).direction==='rtl'
+ const delta=(event.key==='ArrowRight'?1:-1)*(rtl?-1:1)
+ const next=event.key==='Home'?0:event.key==='End'?buttons.length-1:(index+delta+buttons.length)%buttons.length
+ event.preventDefault();event.stopPropagation();buttons[next]?.focus()
+}
 const { confirmation, confirm, answer } = useConfirmation()
 let stopResize: (() => void) | undefined
 let restoringWorkspace=true
@@ -1224,11 +1240,13 @@ onBeforeUnmount(() => { stopResize?.(); window.removeEventListener('pointerdown'
 </script>
 
 <template>
-  <main class="desktop" :style="{ '--sidebar-width': sidebarWidth + 'px' }">
-    <header class="topbar"><div class="brand"><img class="brand-symbol" :src="brandLogo" alt="" draggable="false" aria-hidden="true"/><strong>EX DB</strong><span class="brand-subtitle">DATABASE WORKSPACE</span></div><div class="top-actions" data-no-drag>
-      <button class="icon-button sidebar-toggle-button" :aria-label="t('切换连接侧栏')" :title="t('切换连接侧栏')+' · '+bindingLabel('toggleSidebar')" :aria-pressed="sidebarVisible" @click="toggleSidebar"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="M6 3v10"/></svg></button>
-      <button v-for="entry in toolbarEntries" :key="entry.id" class="btn secondary workspace-tool-button" :class="{'migration-toolbar-button':entry.id==='structureSync'||entry.id==='dataTransfer','compare-toolbar-button':entry.id==='dataCompare','account-toolbar-button':entry.id==='accounts','backup-toolbar-button':entry.id==='backup','command-palette-button':entry.id==='commandPalette'}" :disabled="!commandAvailable(entry.id)" :aria-label="t(entry.label)" :title="t(entry.label)+(bindingLabel(entry.id)?' · '+bindingLabel(entry.id):'')" @click="executeCommand(entry.id)"><span class="workspace-tool-glyph" aria-hidden="true">{{entry.glyph}}</span><span class="workspace-tool-label">{{t(entry.label)}}</span></button>
-      <button class="icon-button preferences-button" :aria-label="t('偏好设置')" :title="t('偏好设置')+' · '+bindingLabel('preferences')" :disabled="!commandAvailable('preferences')" @click="executeCommand('preferences')">⚙</button>
+  <main class="desktop workspace-chrome" :style="{ '--sidebar-width': sidebarWidth + 'px' }">
+    <header class="topbar workspace-commandbar"><div class="brand"><img class="brand-symbol" :src="brandLogo" alt="" draggable="false" aria-hidden="true"/><div class="brand-wordmark"><strong>EX DB</strong><span class="brand-subtitle">DATABASE WORKSPACE</span></div></div><div class="top-actions" role="toolbar" :aria-label="t('工作区工具栏')" data-no-drag @keydown="toolbarKey">
+      <button class="icon-button sidebar-toggle-button workspace-utility-button" type="button" :aria-label="t('切换连接侧栏')" :title="t('切换连接侧栏')+' · '+bindingLabel('toggleSidebar')" :aria-pressed="sidebarVisible" @click="toggleSidebar"><UiIcon name="panel-left"/></button>
+      <div v-for="group in toolbarGroups" :key="group.id" class="workspace-toolbar-group" :data-group="group.id" role="group" :aria-label="t(group.label)">
+        <button v-for="entry in group.entries" :key="entry.id" type="button" class="workspace-tool-button" :class="{'migration-toolbar-button':entry.id==='structureSync'||entry.id==='dataTransfer','compare-toolbar-button':entry.id==='dataCompare','account-toolbar-button':entry.id==='accounts','backup-toolbar-button':entry.id==='backup','command-palette-button':entry.id==='commandPalette'}" :disabled="!commandAvailable(entry.id)" :aria-label="t(entry.label)" :title="t(entry.label)+(bindingLabel(entry.id)?' · '+bindingLabel(entry.id):'')" @click="executeCommand(entry.id)"><span class="workspace-tool-glyph" aria-hidden="true"><UiIcon :name="entry.icon"/></span><span class="workspace-tool-label">{{t(entry.shortLabel)}}</span></button>
+      </div>
+      <button class="icon-button preferences-button workspace-utility-button" type="button" :aria-label="t('偏好设置')" :title="t('偏好设置')+' · '+bindingLabel('preferences')" :disabled="!commandAvailable('preferences')" @click="executeCommand('preferences')"><UiIcon name="settings"/></button>
     </div></header>
     <div class="workspace"><ConnectionSidebar v-show="sidebarVisible" ref="sidebarRef" :connections="connections" :sessions="sessions" :current="current" :busy="busy" :resource-matches="resourceMatches" :can-locate="canLocate" :rename-group="renameConnectionGroup" @collapse-all="collapseNavigation" @locate="locateActiveObject" @refresh="refreshConnections" @refresh-all="refreshAllConnections" @close-all="closeAllConnections" @create="newConnection" @connect="connectSaved" @activate="current = $event" @disconnect="disconnect" @edit="editConnection" @remove="deleteConnection" @import="importConnections" @export="exportConnections" @appearance="updateAppearance" @resource-menu="(event,id)=>showDbMenu(event,undefined,id)" @create-database="openCreateDatabase" @refresh-resources="refreshSessionResources">
         <template #resources="{session,grouped,query,activeOnly}">

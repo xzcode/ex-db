@@ -28,6 +28,11 @@ import {canDesignObject} from '../shared/database-admin'
 import CodeEditor from './components/CodeEditor.vue'
 import MariaObjectDialog from './components/MariaObjectDialog.vue'
 import ResultGrid from './components/ResultGrid.vue'
+import ObjectTreeIcon from './components/ObjectTreeIcon.vue'
+import UiIcon from './components/UiIcon.vue'
+import UiToolButton from './components/UiToolButton.vue'
+import UiToolMenu from './components/UiToolMenu.vue'
+import type { UiToolMenuItem } from './components/toolbar-types'
 import {mongoIndexStatsTable} from '../shared/mongo-index-stats'
 import MongoPipelineDesigner from './components/MongoPipelineDesigner.vue'
 import MongoIndexForm from './components/MongoIndexForm.vue'
@@ -1891,13 +1896,107 @@ const recordRecovery=useQueryRecovery(()=>{
 })
 function closeEdit(){treeEdit.value=false;edit.value=null;recordRecovery.clear()}
 watch(()=>preferences.value.records,()=>{limit.value=pageSizeFor(preferences.value,props.session.kind)},{deep:true})
+// Commands remain bound to their existing guarded workflows. Menu selection
+// rechecks the current item state so an open menu cannot bypass a busy/dirty change.
+type WorkbenchAction = UiToolMenuItem & { run?: () => unknown }
+const browseToolbarActions = computed<WorkbenchAction[]>(() => {
+ if(tab.value!=='data'||isRedis.value)return []
+ return [
+  ...(locatorReturn.value?[{id:'restore-locator',label:t('返回原筛选'),icon:'undo',disabled:busy.value||gridDirty.value,run:restoreLocator}]:[]),
+  {id:'continuous',label:t(continuous.value?'退出连续浏览':'连续浏览'),icon:'link',checked:continuous.value,disabled:busy.value||!result.value||gridDirty.value,run:toggleContinuous},
+  ...(props.session.connectionId?[{id:'browse-profiles',label:t('浏览配置'),icon:'settings',disabled:busy.value||!hasEntity.value||gridDirty.value,run:openBrowseProfiles}]:[]),
+ ]
+})
+const importToolbarActions = computed<WorkbenchAction[]>(() => {
+ if(tab.value!=='data'||isRedis.value)return []
+ return [
+  ...(fileTransferSupported(props.session.kind)?[{id:'import-stream',label:t('流式导入向导'),icon:'wizard',disabled:busy.value||!hasEntity.value||gridDirty.value||continuous.value||props.node?.readOnly,run:()=>{fileWizard.value='import'}}]:[]),
+  {id:'import-file',label:t('导入')+' '+(isMysql.value?'CSV / JSON':'EJSON'),icon:'import',disabled:busy.value||!hasEntity.value||!canImportRecords.value,run:importData},
+  ...(inlineSqlInsert.value||isMongo.value?[{id:'append-clipboard',label:t('粘贴新增记录'),icon:'paste',disabled:busy.value||gridDirty.value||!canInsertRecord.value||!canImportRecords.value,run:openClipboardAppend}]:[]),
+ ]
+})
+const exportToolbarActions = computed<WorkbenchAction[]>(() => [
+ ...(tab.value==='data'&&!isRedis.value&&fileTransferSupported(props.session.kind)?[
+  {id:'export-stream',label:t('流式导出向导'),icon:'wizard',disabled:busy.value||!hasEntity.value||gridDirty.value,run:()=>{fileWizard.value='export'}},
+  {id:'export-divider',label:'',separator:true},
+ ]:[]),
+ {id:'export-json',label:t('导出当前页 JSON'),icon:'file-json',disabled:!result.value?.rows.length,run:()=>exportData('json')},
+ {id:'export-csv',label:t('导出当前页 CSV'),icon:'file-csv',disabled:!result.value?.rows.length,run:()=>exportData('csv')},
+])
+const dataToolbarActions = computed<WorkbenchAction[]>(() => {
+ if(tab.value!=='data'||isRedis.value)return []
+ return [
+  {id:'data-profile',label:t('数据分析'),icon:'analytics',disabled:busy.value||gridDirty.value||!result.value?.columns.length,run:()=>openDataProfile()},
+  ...(inlineSqlInsert.value||isMongo.value?[{id:'data-generate',label:t('数据生成'),icon:'generate',disabled:busy.value||gridDirty.value||!hasEntity.value||!result.value||(inlineSqlInsert.value&&!structure.value),run:openGeneration}]:[]),
+  ...(inlineSqlInsert.value&&props.session.connectionId?[{id:'multi-generate',label:t('多表数据生成'),icon:'generate',disabled:busy.value||gridDirty.value||!hasEntity.value||!result.value,run:openMultiGeneration}]:[]),
+  ...(inlineSqlInsert.value||isMongo.value?[
+   {id:'data-mask',label:t('数据脱敏'),icon:'mask',disabled:busy.value||gridDirty.value||!result.value?.rows.length||result.value.rows.length>500,run:openMasking},
+   {id:'data-history-divider',label:'',separator:true},
+   {id:'data-history',label:t('数据编辑历史'),icon:'history',disabled:busy.value,run:()=>{gridHistoryOpen.value=true}},
+  ]:[]),
+ ]
+})
+const recordToolbarActions = computed<WorkbenchAction[]>(() => {
+ if(tab.value!=='data'||isRedis.value)return []
+ return [
+  ...(isMongo.value||inlineSqlInsert.value?[{id:'duplicate-record',label:t('复制记录'),icon:'copy',disabled:!canDuplicateRecord(selectedRow.value),run:()=>duplicateRecord()}]:[]),
+  ...(canBatchInsert.value?[{id:'batch-insert',label:t('批量新增记录'),icon:'add',disabled:busy.value||gridDirty.value||gridUncertain.value||!!edit.value,run:openInsertBatch}]:[]),
+  ...(gridScope.value.kind==='column'?[{id:'edit-column',label:t('修改整列'),icon:'columns',disabled:!canEditColumn(gridScope.value.field)||!!columnDraft.value,run:()=>{if(gridScope.value.kind==='column')beginColumn(gridScope.value.field)}}]:[]),
+  ...(gridDeleteEligible.value?[{id:'batch-delete',label:t('批量删除记录')+' · '+gridDeleteChecked.value.length,icon:'remove',danger:true,title:t('当前页最多勾选 100 条完整记录'),disabled:busy.value||!canWrite.value||gridDirty.value||gridUncertain.value||!!edit.value||!gridDeleteChecked.value.length,run:openGridDelete}]:[]),
+ ]
+})
+const redisToolbarActions = computed<WorkbenchAction[]>(() => {
+ if(!isRedis.value||tab.value!=='data')return []
+ return [
+  {id:'redis-memory',label:t('内存分析'),icon:'analytics',disabled:busy.value||redisMemoryBusy.value,run:openRedisMemory},
+  {id:'redis-topology',label:t('节点拓扑'),icon:'link',disabled:busy.value||redisTopologyBusy.value,run:openRedisTopology},
+  {id:'redis-ttl',label:t('批量 TTL')+(checked.value.length?' '+checked.value.length:''),icon:'history',disabled:busy.value||!canWrite.value||!checked.value.length,run:openRedisBatchTtl},
+  ...(!props.session.redisMode||props.session.redisMode==='standalone'?[
+   {id:'redis-archive-divider',label:'',separator:true},
+   {id:'redis-import',label:t('导入 Key 存档'),icon:'import',disabled:busy.value,run:()=>{if(guardRedisDraft())fileWizard.value='import'}},
+   {id:'redis-export',label:t('导出 Key 存档'),icon:'export',disabled:busy.value||redisFilteredExport.value&&!checked.value.length,title:redisFilteredExport.value?t('按类型或过期状态筛选时仅导出明确选中的 Key。'):undefined,run:()=>{fileWizard.value='export'}},
+  ]:[]),
+ ]
+})
+function runWorkbenchAction(id:string){
+ if(disposed||props.active===false)return
+ const action=[...browseToolbarActions.value,...importToolbarActions.value,...exportToolbarActions.value,...dataToolbarActions.value,...recordToolbarActions.value,...redisToolbarActions.value].find(item=>item.id===id)
+ if(!action||action.disabled||action.separator)return
+ return action.run?.()
+}
 onBeforeUnmount(() => { disposed = true; generation++; if (inspectionTimer) clearTimeout(inspectionTimer) })
 </script>
 
 <template>
   <div class="workbench-shell"><MongoSavedObjects v-if="isMongo && libraryKind && node?.database" :key="node.id" :session="session" :database="node.database" :kind="libraryKind" :busy="busy" @busy-change="libraryBusy=$event" @disconnect="cancel" :run="async op => { const next=await execute(op,false); if(!next)throw new Error(error || '操作失败'); return next }" /><div v-else :class="['workbench', { 'mongo-workbench': isMongo }]">
-    <MariaObjectDialog v-if="mariaObjectOpen&&node" :session="session" :node="node" @close="mariaObjectOpen=false" @session="emit('updateSession',$event)" @disconnect="emit('disconnect')"/><header class="workbench-header"><div><h2>{{ node?.kind === 'mongo-category' || node?.kind === 'database-query' ? t(node.label) : node?.label || session.name }}</h2></div><div class="header-tools"><span v-if="session.transaction" class="transaction-badge">{{ t('事务进行中') }}</span><span v-if="node?.readOnly" class="muted-text">{{ t('只读对象') }}</span><button v-else :class="['btn', session.writable ? 'warning' : 'secondary']" :disabled="busy" @click="toggleWrite">{{ session.writable ? t('写入已启用 · 锁定') : t('只读 · 启用写入') }}</button></div></header>
-    <nav class="workbench-tabs"><button :disabled="busy" :class="{ active: tab === 'data' }" @click="changeTab('data')">{{ isRedis ? t('Key 浏览器') : t('数据') }}</button><button v-if="isMysql" :disabled="busy" :class="{ active: tab === 'query' }" @click="changeTab('query')">{{ t('SQL 编辑器') }}</button><button v-if="isMongo" :disabled="busy" :class="{ active: tab === 'aggregation' }" @click="changeTab('aggregation')">Aggregation</button><button v-if="!isRedis && !node?.readOnly" :disabled="busy" :class="{ active: tab === 'structure' }" @click="changeTab('structure')">{{ isMysql ? t('结构与索引') : t('索引') }}</button><button v-if="isRedis" :disabled="busy" :class="{ active: tab === 'console' }" @click="changeTab('console')">{{ t('命令台') }}</button><button v-if="session.kind==='mariadb'&&node?.kind==='table'" :disabled="busy" @click="mariaObjectOpen=true">{{t(node.objectType==='sequence'?'序列状态':node.objectType==='system-versioned'?'历史版本':'分区')}}…</button><div class="tab-filler"></div><button :class="{ active: inspectorTab === 'info' }" @click="openInspector('info')">{{ t('对象信息') }}</button><button :class="{ active: inspectorTab === 'ddl' }" @click="openInspector('ddl')">{{ isRedis ? t('检查命令') : 'DDL' }}</button><button :class="{ active: inspectorTab === 'colors' }" @click="openInspector('colors')">{{ isMongo ? t('BSON 类型配色') : t('数据类型配色') }}</button><button v-if="!isRedis" @click="openHistory">{{ t('历史 / 收藏') }}</button></nav>
+    <MariaObjectDialog v-if="mariaObjectOpen&&node" :session="session" :node="node" @close="mariaObjectOpen=false" @session="emit('updateSession',$event)" @disconnect="emit('disconnect')"/><header class="workbench-header">
+      <div class="workbench-object-heading">
+        <span class="workbench-object-mark"><ObjectTreeIcon v-if="node" :node="node"/><UiIcon v-else name="database"/></span>
+        <h2>{{ node?.kind === 'mongo-category' || node?.kind === 'database-query' ? t(node.label) : node?.label || session.name }}</h2>
+        <span v-if="node?.database" class="workbench-object-context" :title="node.database">{{ node.database }}</span>
+      </div>
+      <div class="header-tools">
+        <span v-if="session.transaction" class="transaction-badge"><UiIcon name="link"/>{{ t('事务进行中') }}</span>
+        <span v-if="node?.readOnly" class="workbench-readonly"><UiIcon name="lock"/>{{ t('只读对象') }}</span>
+        <UiToolButton v-else class="workbench-write-state" :class="{'is-writable':session.writable}" :icon="session.writable?'unlock':'lock'" :label="session.writable?t('写入已启用 · 锁定'):t('只读 · 启用写入')" :disabled="busy" @click="toggleWrite"/>
+      </div>
+    </header>
+    <nav class="workbench-tabs" :aria-label="t('对象视图')">
+      <div class="workbench-view-tabs">
+        <button type="button" class="workbench-view-tab" :disabled="busy" :class="{active:tab==='data'}" :aria-pressed="tab==='data'" @click="changeTab('data')"><UiIcon :name="isRedis?'key':'grid'"/><span>{{isRedis?t('Key 浏览器'):t('数据')}}</span></button>
+        <button v-if="isMysql" type="button" class="workbench-view-tab" :disabled="busy" :class="{active:tab==='query'}" :aria-pressed="tab==='query'" @click="changeTab('query')"><UiIcon name="code"/><span>{{t('SQL 编辑器')}}</span></button>
+        <button v-if="isMongo" type="button" class="workbench-view-tab" :disabled="busy" :class="{active:tab==='aggregation'}" :aria-pressed="tab==='aggregation'" @click="changeTab('aggregation')"><UiIcon name="analytics"/><span>Aggregation</span></button>
+        <button v-if="!isRedis&&!node?.readOnly" type="button" class="workbench-view-tab" :disabled="busy" :class="{active:tab==='structure'}" :aria-pressed="tab==='structure'" @click="changeTab('structure')"><UiIcon name="columns"/><span>{{isMysql?t('结构与索引'):t('索引')}}</span></button>
+        <button v-if="isRedis" type="button" class="workbench-view-tab" :disabled="busy" :class="{active:tab==='console'}" :aria-pressed="tab==='console'" @click="changeTab('console')"><UiIcon name="terminal"/><span>{{t('命令台')}}</span></button>
+        <UiToolButton v-if="session.kind==='mariadb'&&node?.kind==='table'" icon="history" :label="t(node.objectType==='sequence'?'序列状态':node.objectType==='system-versioned'?'历史版本':'分区')+'…'" :disabled="busy" @click="mariaObjectOpen=true"/>
+      </div>
+      <div class="workbench-inspector-tabs" role="group" :aria-label="t('对象详情')">
+        <UiToolButton icon="info" compact :label="t('对象信息')" :active="inspectorTab==='info'" @click="openInspector('info')"/>
+        <UiToolButton icon="code" compact :label="isRedis?t('检查命令'):'DDL'" :active="inspectorTab==='ddl'" @click="openInspector('ddl')"/>
+        <UiToolButton icon="palette" compact :label="isMongo?t('BSON 类型配色'):t('数据类型配色')" :active="inspectorTab==='colors'" @click="openInspector('colors')"/>
+        <UiToolButton v-if="!isRedis" icon="history" compact :label="t('历史 / 收藏')" @click="openHistory"/>
+      </div>
+    </nav>
     <div v-if="error" class="inline-message error" role="alert">{{ localize(error) }}<button class="ghost-icon" :aria-label="t('关闭错误')" @click="error = ''">×</button></div>
     <div v-if="notice" class="inline-message notice" role="status">{{ localize(notice) }}</div>
     <p v-if="recordRecovery.error.value" class="compact-help">{{ t(recordRecovery.error.value) }}</p>
@@ -1905,26 +2004,77 @@ onBeforeUnmount(() => { disposed = true; generation++; if (inspectionTimer) clea
     <div v-if="busy" class="operation-progress"><span class="progress-indicator"></span> {{ t('正在执行') }} <button v-if="tab !== 'data' || isRedis || session.kind==='sqlite'" class="btn secondary small" @click="cancel">{{ t('取消并断开') }}</button></div>
 
     <template v-if="isMysql && tab === 'query'">
-      <div class="editor-toolbar"><button class="btn primary" :disabled="busy" @click="runQuery()">{{ t('运行选中 / 全部') }} <kbd>⌘ / Ctrl ↵</kbd></button><button class="btn secondary" :disabled="busy" @click="beautifySql">{{ t('美化语句') }}</button><label class="inline-field">{{ t('每页') }}<select v-model.number="limit"><option :value="100">100</option><option :value="200">200</option><option :value="500">500</option><option v-if="![100,200,500].includes(browsePageSize)" :value="browsePageSize">{{browsePageSize}}</option></select></label><span class="toolbar-spacer"></span><button v-if="capabilities.transactions" class="btn secondary" :disabled="busy || !canWrite || session.transaction" @click="transaction('mysql.begin')">{{ t('开始事务') }}</button><button v-if="capabilities.transactions" class="btn secondary" :disabled="busy || !session.transaction" @click="transaction('mysql.commit')">{{ t('提交') }}</button><button v-if="capabilities.transactions" class="btn secondary" :disabled="busy || !session.transaction" @click="transaction('mysql.rollback')">{{ t('回滚') }}</button></div>
+      <div class="editor-toolbar query-action-toolbar ui-toolbar" role="toolbar" :aria-label="t('SQL 编辑器')">
+        <div class="ui-tool-group">
+          <UiToolButton icon="play" variant="primary" :label="t('运行选中 / 全部')" :title="t('运行选中 / 全部')+' · ⌘ / Ctrl ↵'" :disabled="busy" @click="runQuery()"/>
+          <UiToolButton icon="code" :label="t('美化语句')" :disabled="busy" @click="beautifySql"/>
+        </div>
+        <span class="ui-tool-separator" aria-hidden="true"></span>
+        <label class="inline-field">{{t('每页')}}<select v-model.number="limit"><option :value="100">100</option><option :value="200">200</option><option :value="500">500</option><option v-if="![100,200,500].includes(browsePageSize)" :value="browsePageSize">{{browsePageSize}}</option></select></label>
+        <span class="toolbar-spacer"></span>
+        <UiToolMenu icon="export" :label="t('导出')" :items="exportToolbarActions" @select="runWorkbenchAction"/>
+        <div v-if="capabilities.transactions" class="ui-tool-group transaction-tools" role="group" :aria-label="t('事务操作')">
+          <UiToolButton icon="link" compact :label="t('开始事务')" :disabled="busy||!canWrite||session.transaction" @click="transaction('mysql.begin')"/>
+          <UiToolButton icon="check" compact :label="t('提交')" :disabled="busy||!session.transaction" @click="transaction('mysql.commit')"/>
+          <UiToolButton icon="undo" compact :label="t('回滚')" :disabled="busy||!session.transaction" @click="transaction('mysql.rollback')"/>
+        </div>
+      </div>
       <p v-if="recovery.error.value && tab==='query'" class="compact-help">{{ t(recovery.error.value) }}</p><div v-if="recovery.available.value && tab==='query'" class="recovery-banner"><span>{{ t('发现未恢复的查询草稿') }}</span><button class="btn secondary small" @click="recovery.restore">{{ t('恢复草稿') }}</button><button class="btn secondary small" @click="recovery.dismiss">{{ t('放弃草稿') }}</button></div><div class="query-editor"><CodeEditor ref="sqlEditor" v-model="sql" language="sql" :sql-dialect="session.kind==='mongodb'||session.kind==='redis'?undefined:session.kind" :suggestions="structure?.rows.map(row => row.Field || row.name || '') || []" :table-suggestions="tableSuggestions" @execute="runQuery()" /></div>
       <label class="parameter-line">{{ t('参数') }} <input v-model="parameters" :aria-label="t('SQL 参数 JSON 数组')" placeholder='["value", 123]' spellcheck="false" /><span>{{ t('用 ? 绑定参数；每次仅执行一条 SQL') }}</span></label>
     </template>
     <template v-if="isMongo && tab === 'aggregation'">
-      <div class="editor-toolbar"><button class="btn primary" :disabled="busy || !hasEntity" @click="runAggregation">{{ t('运行 Aggregation') }}</button><button class="btn secondary" :disabled="busy||!hasEntity||gridDirty" @click="openPipelineDesigner">{{t('聚合管道设计器')}}</button><span class="muted-text">{{ t('EJSON 管道 · 禁止 $out / $merge · 最多') }} {{ limit }} {{ t('条') }}</span></div>
+      <div class="editor-toolbar aggregation-action-toolbar ui-toolbar" role="toolbar" :aria-label="t('运行 Aggregation')">
+        <UiToolButton icon="play" variant="primary" :label="t('运行 Aggregation')" :disabled="busy||!hasEntity" @click="runAggregation"/>
+        <UiToolButton icon="analytics" :label="t('聚合管道设计器')" :disabled="busy||!hasEntity||gridDirty" @click="openPipelineDesigner"/>
+        <UiToolButton icon="view" compact :label="t('查看文档')" :disabled="selectedRow<0||!result?.documents?.[selectedRow]" @click="viewMongoDocument()"/>
+        <UiToolMenu icon="export" :label="t('导出')" :items="exportToolbarActions" @select="runWorkbenchAction"/>
+        <span class="toolbar-spacer"></span>
+        <span class="muted-text workbench-toolbar-note" :title="t('EJSON 管道 · 禁止 $out / $merge · 最多')+' '+limit+' '+t('条')">{{t('EJSON 管道 · 禁止 $out / $merge · 最多')}} {{limit}} {{t('条')}}</span>
+      </div>
       <p v-if="mongoRecovery.error.value && tab==='aggregation'" class="compact-help">{{ t(mongoRecovery.error.value) }}</p><div v-if="mongoRecovery.available.value && tab==='aggregation'" class="recovery-banner"><span>{{ t('发现未恢复的查询草稿') }}</span><button class="btn secondary small" @click="mongoRecovery.restore">{{ t('恢复草稿') }}</button><button class="btn secondary small" @click="mongoRecovery.dismiss">{{ t('放弃草稿') }}</button></div><div class="query-editor"><CodeEditor v-model="pipeline" language="json" completion-kind="mongodb" :suggestions="result?.columns || []" @execute="runAggregation" /></div>
     </template>
     <template v-if="isRedis&&tab==='console'"><p v-if="redisRecovery.error.value" class="compact-help">{{t(redisRecovery.error.value)}}</p><div v-if="redisRecovery.available.value" class="recovery-banner"><span>{{t('发现未恢复的查询草稿')}}</span><button class="btn secondary small" @click="redisRecovery.restore">{{t('恢复草稿')}}</button><button class="btn secondary small" @click="redisRecovery.dismiss">{{t('放弃草稿')}}</button></div></template>
     <RedisCommandConsole v-if="isRedis" v-show="tab==='console'" v-model="redisCommand" :busy="busy" :writable="canWrite" :run="runRedisCommand"/>
     <template v-if="tab === 'structure'">
-      <div class="editor-toolbar"><button v-if="canDesignObject(session.kind,node)" class="btn primary" :disabled="busy||session.transaction||gridDirty" @click="emit('designObject')">{{t(isMongo?'设计集合':'设计表')}}</button><button class="btn secondary" :disabled="busy || !hasEntity" @click="loadStructure">{{ t('刷新结构') }}</button><template v-if="capabilities.graphicalIndexes"><button class="btn secondary" :disabled="busy || !hasEntity || !canWrite" @click="openIndexCreation">{{ t('新建索引') }}</button><button v-if="isMongo" class="btn secondary" :disabled="busy||!canWrite||!selectedIndexBaseline" @click="openIndexAlter">{{t('修改索引属性')}}</button><button class="btn danger-text" :disabled="busy || !canWrite || selectedRow < 0" @click="dropIndex">{{ t('删除选中索引') }}</button><button v-if="isMongo" class="btn secondary" :disabled="busy||!hasEntity||!!node?.readOnly" @click="loadIndexStats">{{t('索引使用统计')}}</button></template><span v-if="isMysql" class="muted-text">{{ t('主键：') }}{{ primaryKeys.join(', ') || t('无（记录修改已禁用）') }}</span></div>
+      <div class="editor-toolbar structure-action-toolbar ui-toolbar" role="toolbar" :aria-label="t('结构与索引')">
+        <div class="ui-tool-group">
+          <UiToolButton v-if="canDesignObject(session.kind,node)" icon="table" variant="primary" :label="t(isMongo?'设计集合':'设计表')" :disabled="busy||session.transaction||gridDirty" @click="emit('designObject')"/>
+          <UiToolButton icon="refresh" :label="t('刷新结构')" :disabled="busy||!hasEntity" @click="loadStructure"/>
+        </div>
+        <template v-if="capabilities.graphicalIndexes">
+          <span class="ui-tool-separator" aria-hidden="true"></span>
+          <div class="ui-tool-group" role="group" :aria-label="t('索引操作')">
+            <UiToolButton icon="add" :label="t('新建索引')" :disabled="busy||!hasEntity||!canWrite" @click="openIndexCreation"/>
+            <UiToolButton v-if="isMongo" icon="edit" :label="t('修改索引属性')" :disabled="busy||!canWrite||!selectedIndexBaseline" @click="openIndexAlter"/>
+            <UiToolButton icon="remove" variant="danger" :label="t('删除选中索引')" :disabled="busy||!canWrite||selectedRow<0" @click="dropIndex"/>
+            <UiToolButton v-if="isMongo" icon="analytics" :label="t('索引使用统计')" :disabled="busy||!hasEntity||!!node?.readOnly" @click="loadIndexStats"/>
+          </div>
+        </template>
+        <span v-if="isMysql" class="muted-text workbench-toolbar-note" :title="t('主键：')+(primaryKeys.join(', ')||t('无（记录修改已禁用）'))">{{t('主键：')}}{{primaryKeys.join(', ')||t('无（记录修改已禁用）')}}</span>
+      </div>
       <ResultGrid v-if="structure" :columns="structure.columns" :rows="structure.rows" :selected="selectedRow" :bson-types="isMongo ? structure.bsonTypes : undefined" :documents="isMongo ? structure.documents : undefined" @select="selectedRow = $event" />
       <div v-else class="empty-state"><strong>{{ t('选择表或集合查看结构') }}</strong><span>{{ t('从左侧资源树选择一个对象。') }}</span></div>
     </template>
     <template v-else-if="isRedis && tab === 'console'"></template>
     <template v-else-if="isRedis && tab === 'data'">
-      <div class="editor-toolbar"><input v-model="redisPattern" :aria-label="t('Redis Key 匹配模式')" placeholder="Key pattern: user:*" :disabled="busy" @keyup.enter="scanRedis()" /><select v-model="redisKeyTypeFilter" :aria-label="t('Key 类型筛选')" :disabled="busy"><option v-for="kind in redisKeyTypes" :key="kind" :value="kind">{{kind==='all'?t('全部 Key 类型'):kind}}</option></select><select v-model="redisExpiryFilter" :aria-label="t('过期状态筛选')" :disabled="busy"><option v-for="state in redisExpiryFilters" :key="state" :value="state">{{t(redisExpiryLabels[state])}}</option></select><select v-if="redisNodes.length > 1" v-model="redisNode" :aria-label="t('Cluster 节点')"><option value="">{{ t('默认节点') }}</option><option v-for="nodeName in redisNodes" :key="nodeName" :value="nodeName">{{ nodeName }}</option></select><button class="btn primary" :disabled="busy" @click="scanRedis()">{{ t('扫描 Key') }}</button><button class="btn secondary" :disabled="busy||redisMemoryBusy" @click="openRedisMemory">{{t('内存分析')}}</button><button class="btn secondary" :disabled="busy||redisTopologyBusy" @click="openRedisTopology">{{t('节点拓扑')}}</button><button class="btn secondary" :disabled="busy" @click="openRedisDesigner()">{{t('新建 Key')}}</button><button class="btn secondary" :disabled="busy||!(result?.rows[selectedRow]?.key||redisDetail&&redisKey)" @click="openRedisDesigner(result?.rows[selectedRow]?.key||redisKey)">{{t('设计 Key')}}</button><button class="btn danger-text" :disabled="busy || !canWrite || !checked.length" @click="deleteKeys">{{ t('删除选中') }} {{ checked.length || '' }}</button><button class="btn secondary" :disabled="busy||!canWrite||!checked.length" @click="openRedisBatchTtl">{{t('批量 TTL')}} {{checked.length||''}}</button><template v-if="!session.redisMode||session.redisMode==='standalone'"><button class="btn secondary small" :disabled="busy" @click="guardRedisDraft()&&(fileWizard='import')">{{t('导入 Key 存档')}}</button><button class="btn secondary small" :disabled="busy||redisFilteredExport&&!checked.length" :title="redisFilteredExport?t('按类型或过期状态筛选时仅导出明确选中的 Key。'):undefined" @click="fileWizard='export'">{{t('导出 Key 存档')}}</button></template></div>
+      <div class="editor-toolbar redis-browser-toolbar ui-toolbar" role="toolbar" :aria-label="t('Key 浏览器')">
+        <div class="redis-scan-fields">
+          <input v-model="redisPattern" :aria-label="t('Redis Key 匹配模式')" placeholder="Key pattern: user:*" :disabled="busy" @keyup.enter="scanRedis()"/>
+          <select v-model="redisKeyTypeFilter" :aria-label="t('Key 类型筛选')" :disabled="busy"><option v-for="kind in redisKeyTypes" :key="kind" :value="kind">{{kind==='all'?t('全部 Key 类型'):kind}}</option></select>
+          <select v-model="redisExpiryFilter" :aria-label="t('过期状态筛选')" :disabled="busy"><option v-for="state in redisExpiryFilters" :key="state" :value="state">{{t(redisExpiryLabels[state])}}</option></select>
+          <select v-if="redisNodes.length>1" v-model="redisNode" :aria-label="t('Cluster 节点')"><option value="">{{t('默认节点')}}</option><option v-for="nodeName in redisNodes" :key="nodeName" :value="nodeName">{{nodeName}}</option></select>
+          <UiToolButton icon="search" variant="primary" :label="t('扫描 Key')" :disabled="busy" @click="scanRedis()"/>
+        </div>
+        <div class="ui-tool-group redis-key-tools">
+          <UiToolButton icon="add" :label="t('新建 Key')" :disabled="busy" @click="openRedisDesigner()"/>
+          <UiToolButton icon="edit" :label="t('设计 Key')" :disabled="busy||!(result?.rows[selectedRow]?.key||redisDetail&&redisKey)" @click="openRedisDesigner(result?.rows[selectedRow]?.key||redisKey)"/>
+          <UiToolButton icon="remove" variant="danger" :label="t('删除选中')+(checked.length?' '+checked.length:'')" :disabled="busy||!canWrite||!checked.length" @click="deleteKeys"/>
+          <span class="ui-tool-separator" aria-hidden="true"></span>
+          <UiToolMenu icon="settings" :label="t('Key 工具')" :items="redisToolbarActions" @select="runWorkbenchAction"/>
+        </div>
+      </div>
       <p class="compact-help">{{t('当前扫描条件')}}: {{appliedRedisScan.pattern}} · {{appliedRedisScan.keyType==='all'?t('全部 Key 类型'):appliedRedisScan.keyType}} · {{t(redisExpiryLabels[appliedRedisScan.expiry])}}<template v-if="appliedRedisScan.node"> · {{appliedRedisScan.node}}</template> · {{t('SCAN 不是快照；空页不代表结束。')}}</p>
-      <div class="redis-split"><div class="redis-key-list"><ResultGrid v-if="result" :columns="result.columns" :rows="result.rows" :redis-row-types="result.redisRowTypes" :active="active!==false" :checked="checked" :selected="selectedRow" :check-limit="100" selectable @check="checkRow" @check-all="checkAll" @select="selectedRow = $event" @open="openRedis(result.rows[$event].key)" /><div class="result-footer"><span>{{ t('双击 Key 打开 · 当前页') }} {{ result?.rows.length || 0 }} {{ t('个') }}</span><div class="browse-page-buttons"><button type="button" class="browse-icon" :aria-label="t('首批')" :title="t('首批')" :disabled="busy || redisScanIndex === 0" @click="scanRedis('0', 'first')">|‹</button><button type="button" class="browse-icon" :aria-label="t('上一批')" :title="t('上一批')" :disabled="busy || redisScanIndex === 0" @click="previousRedisBatch">‹</button><span>{{ redisScanIndex + 1 }}</span><button type="button" class="browse-icon" :aria-label="t('下一批 →')" :title="t('下一批 →')" :disabled="busy || result?.nextCursor===undefined" @click="nextRedisBatch">›</button></div></div></div>
+      <div class="redis-split"><div class="redis-key-list"><ResultGrid v-if="result" :columns="result.columns" :rows="result.rows" :redis-row-types="result.redisRowTypes" :active="active!==false" :checked="checked" :selected="selectedRow" :check-limit="100" selectable @check="checkRow" @check-all="checkAll" @select="selectedRow = $event" @open="openRedis(result.rows[$event].key)" /><div class="result-footer"><span>{{ t('双击 Key 打开 · 当前页') }} {{ result?.rows.length || 0 }} {{ t('个') }}</span><div class="browse-page-buttons"><button type="button" class="browse-icon" :aria-label="t('首批')" :title="t('首批')" :disabled="busy || redisScanIndex === 0" @click="scanRedis('0', 'first')"><UiIcon name="first"/></button><button type="button" class="browse-icon" :aria-label="t('上一批')" :title="t('上一批')" :disabled="busy || redisScanIndex === 0" @click="previousRedisBatch"><UiIcon name="chevron-left"/></button><span>{{ redisScanIndex + 1 }}</span><button type="button" class="browse-icon" :aria-label="t('下一批 →')" :title="t('下一批 →')" :disabled="busy || result?.nextCursor===undefined" @click="nextRedisBatch"><UiIcon name="chevron-right"/></button></div></div></div>
         <section class="redis-inspector"><div class="editor-toolbar"><input v-model="redisKey" :disabled="busy||redisQuickDirty" :aria-label="t('Redis Key 名称')" :placeholder="t('输入 Key 或双击左侧列表')" @keyup.enter="openRedis()" /><button class="btn secondary" :disabled="busy || !redisKey" @click="openRedis()">{{ t('读取') }}</button></div><div class="editor-toolbar"><label class="inline-field">{{ t('类型') }}<select v-model="redisType" disabled><option v-for="kind in Object.keys(mutationCommands)" :key="kind" :value="kind">{{ kind }}</option></select></label><label class="inline-field">{{ t('TTL（秒）') }}<input v-model.number="redisTtl" type="number" min="-1" :disabled="busy||!redisDetail||redisDetail.redisType==='none'" /></label><button class="btn secondary" :disabled="busy||!canWrite||!redisDetail||redisDetail.redisType==='none'||redisTtl===redisOriginalTtl" @click="setTtl">{{ t('保存 TTL') }}</button></div><p class="compact-help">{{ t('TTL = -1 永久，其他值须大于 0。列表与集合按页读取。') }}</p>
           <div v-if="redisDetail&&redisDetail.redisType!=='none'" class="editor-toolbar"><button class="btn primary small" :disabled="busy||redisQuickDirty" @click="openRedisDesigner(redisLoadedKey,'values')">{{t('打开原生编辑器')}}</button><span v-if="redisQuickDirty" class="muted-text">{{t('未保存修改')}}</span><button v-if="redisQuickDirty" class="btn secondary small" :disabled="busy" @click="resetRedisQuick">{{t('撤销值与 TTL 修改')}}</button></div>
           <template v-if="redisType === 'string'"><div class="redis-value-editor"><CodeEditor v-model="redisText" language="plaintext" :readonly="!redisStringEditable||!canWrite||busy" /></div><div class="editor-toolbar"><button class="btn primary" :disabled="busy||!canWrite||!redisStringEditable||redisText===(redisDetail?.value||'')" @click="saveRedisString">{{ t('保存 String') }}</button></div></template>
@@ -1933,7 +2083,24 @@ onBeforeUnmount(() => { disposed = true; generation++; if (inspectionTimer) clea
       </div>
     </template>
     <template v-else>
-      <div class="editor-toolbar browser-top-toolbar"><template v-if="tab === 'data' && !isRedis"><button class="btn secondary small" :disabled="busy||!hasEntity||gridDirty||!locatorKeys.length" @click="locatorOpen=true">{{t('定位记录')}}</button><button v-if="locatorReturn" class="btn secondary small" :disabled="busy||gridDirty" @click="restoreLocator">{{t('返回原筛选')}}</button><button class="btn secondary small" :class="{selected:continuous}" :disabled="busy||!result||gridDirty" @click="toggleContinuous">{{t(continuous?'退出连续浏览':'连续浏览')}}</button><button v-if="fileTransferSupported(session.kind)" class="btn secondary small" :disabled="busy||!hasEntity||gridDirty||continuous||node?.readOnly" @click="fileWizard='import'">{{t('流式导入向导')}}</button><button v-if="fileTransferSupported(session.kind)" class="btn secondary small" :disabled="busy||!hasEntity||gridDirty" @click="fileWizard='export'">{{t('流式导出向导')}}</button><button v-if="session.connectionId" class="btn secondary small" :disabled="busy||!hasEntity||gridDirty" @click="openBrowseProfiles">{{t('浏览配置')}}</button><button class="btn secondary small" :aria-label="t('编辑')" :disabled="busy || !canEditRow || !canWrite" @click="openEdit"><span aria-hidden="true">✎</span> {{ t('编辑') }}</button><button class="btn secondary small" :aria-label="t('查询条件')" :aria-expanded="showMongoFilters" :class="{ 'active-filter': filtersActive || showMongoFilters }" @click="showMongoFilters = !showMongoFilters"><span aria-hidden="true">⌕</span> {{ t('查询条件') }} <span v-if="filtersActive" aria-hidden="true">•</span></button><button class="btn secondary small" :disabled="busy || !hasEntity || !canImportRecords" @click="importData">{{ t('导入') }} {{ isMysql ? 'CSV / JSON' : 'EJSON' }}</button><button v-if="inlineSqlInsert||isMongo" class="btn secondary small" :disabled="busy||gridDirty||!canInsertRecord||!canImportRecords" @click="openClipboardAppend">{{t('粘贴新增记录')}}</button><button class="btn secondary small" :disabled="busy||gridDirty||!result?.columns.length" @click="openDataProfile()">{{t('数据分析')}}</button><button v-if="inlineSqlInsert||isMongo" class="btn secondary small" :disabled="busy||gridDirty||!hasEntity||!result||(inlineSqlInsert&&!structure)" @click="openGeneration">{{t('数据生成')}}</button><button v-if="inlineSqlInsert&&session.connectionId" class="btn secondary small" :disabled="busy||gridDirty||!hasEntity||!result" @click="openMultiGeneration">{{t('多表数据生成')}}</button><button v-if="inlineSqlInsert||isMongo" class="btn secondary small" :disabled="busy||gridDirty||!result?.rows.length||result.rows.length>500" @click="openMasking">{{t('数据脱敏')}}</button><button v-if="isMongo||inlineSqlInsert" class="btn secondary small" :disabled="busy" @click="gridHistoryOpen=true">{{t('数据编辑历史')}}</button></template><button v-if="isMongo && tab !== 'data'" class="btn secondary small" :disabled="selectedRow < 0 || !result?.documents?.[selectedRow]" @click="viewMongoDocument()">{{ t('查看文档') }}</button><span class="toolbar-spacer"></span><button class="btn secondary small" :disabled="!result?.rows.length" @click="exportData('json')">{{ t('导出当前页 JSON') }}</button><button class="btn secondary small" :disabled="!result?.rows.length" @click="exportData('csv')">CSV</button></div>
+      <div v-if="tab==='data'&&!isRedis" class="editor-toolbar browser-top-toolbar ui-toolbar" role="toolbar" :aria-label="t('数据操作')">
+        <template v-if="tab==='data'&&!isRedis">
+          <div class="ui-tool-group workbench-primary-tools">
+            <UiToolButton icon="locate" :label="t('定位记录')" :disabled="busy||!hasEntity||gridDirty||!locatorKeys.length" @click="locatorOpen=true"/>
+            <UiToolButton icon="edit" :label="t('编辑')" :disabled="busy||!canEditRow||!canWrite" @click="openEdit"/>
+            <UiToolButton icon="filter" :label="t('查询条件')" :aria-expanded="showMongoFilters" :active="filtersActive||showMongoFilters" :class="{'active-filter':filtersActive||showMongoFilters}" @click="showMongoFilters=!showMongoFilters"/>
+          </div>
+          <span class="ui-tool-separator" aria-hidden="true"></span>
+          <UiToolMenu icon="view" :label="t('浏览')" :items="browseToolbarActions" @select="runWorkbenchAction"/>
+          <UiToolMenu icon="import" :label="t('导入')" :items="importToolbarActions" @select="runWorkbenchAction"/>
+        </template>
+        <UiToolMenu icon="export" :label="t('导出')" :items="exportToolbarActions" @select="runWorkbenchAction"/>
+        <template v-if="tab==='data'&&!isRedis">
+          <span class="ui-tool-separator" aria-hidden="true"></span>
+          <UiToolMenu icon="analytics" :label="t('数据工具')" :items="dataToolbarActions" @select="runWorkbenchAction"/>
+          <span v-if="continuous" class="workbench-mode-badge"><UiIcon name="link"/>{{t('连续浏览')}}</span>
+        </template>
+      </div>
       <section v-if="tab === 'data' && !isRedis && showMongoFilters" class="browse-filter-panel">
         <header class="filter-panel-header"><span>{{ t('查询条件') }}</span><div v-if="isMongo||isMysql" class="filter-mode-switch"><button type="button" :class="{ active: filterMode === 'builder' }" @click="filterMode = 'builder'">{{ t('创建工具') }}</button><button type="button" :class="{ active: filterMode === 'text' }" @click="filterMode = 'text'">{{ t(isMysql?'SQL 条件':'文本') }}</button></div></header>
         <div v-if="filterError" class="inline-message error" role="alert">{{ localize(filterError) }}</div><p v-if="mongoFindRecovery.error.value" class="compact-help">{{ t(mongoFindRecovery.error.value) }}</p><div v-if="mongoFindRecovery.available.value" class="recovery-banner"><span>{{ t('发现未恢复的查询草稿') }}</span><button class="btn secondary small" @click="mongoFindRecovery.restore">{{ t('恢复草稿') }}</button><button class="btn secondary small" @click="mongoFindRecovery.dismiss">{{ t('放弃草稿') }}</button></div>
@@ -1951,33 +2118,31 @@ onBeforeUnmount(() => { disposed = true; generation++; if (inspectionTimer) clea
       <div v-if="continuous" class="continuous-bar"><span>{{t('连续浏览为只读；已加载记录')}}, {{result?.rows.length||0}}</span><button class="btn secondary small" :disabled="busy||result?.nextOffset===undefined||result.nextOffset>1000000" @click="appendPage">{{t('加载更多')}}</button><span v-if="appendError" class="inline-message error">{{localize(appendError)}}</span></div>
       <footer v-if="tab === 'data' && !isRedis" class="result-footer browse-footer">
         <div class="browse-record-actions">
-          <button class="browse-icon" type="button" :title="t('新增')" :aria-label="t('新增')" :disabled="busy || !hasEntity || !canInsertRecord || gridDirty || gridUncertain || !!edit" @click="openInsert">＋</button>
-          <button v-if="isMongo||inlineSqlInsert" class="btn secondary small" :disabled="!canDuplicateRecord(selectedRow)" @click="duplicateRecord()">{{t('复制记录')}}</button><button v-if="canBatchInsert" class="btn secondary small" :disabled="busy||gridDirty||gridUncertain||!!edit" @click="openInsertBatch">{{t('批量新增记录')}}</button>
-          <button class="browse-icon" type="button" :title="t('删除')" :aria-label="t('删除')" :disabled="busy || !canEditRow || !canWrite || !!sqlInsertFields" @click="deleteRow">−</button>
-          <button class="browse-icon grid-save" type="button" :aria-label="t('保存表格修改')" :title="t('保存表格修改')" :disabled="busy||!scopeHasEdits||!canWrite||gridUncertain" @click="saveGridScope()">✓</button>
-          <button class="browse-icon grid-discard" type="button" :aria-label="t('取消表格修改')" :title="t('取消表格修改')" :disabled="busy||!scopeHasEdits" @click="discardGridScope">×</button>
-          <button v-if="gridScope.kind==='column'" class="btn secondary small" :disabled="!canEditColumn(gridScope.field)||!!columnDraft" @click="beginColumn(gridScope.field)">{{ t('修改整列') }}</button>
-          <button v-if="gridDrafts.length>0" class="btn secondary small" :disabled="busy||!gridCanWrite" @click="saveGridScope(true)">{{t('保存全部修改')}}</button><button v-if="gridDrafts.length>0||gridUncertain" class="btn secondary small" :disabled="busy" @click="discardAllGrid">{{ t('取消全部修改') }}</button>
-          <button class="browse-icon" type="button" :title="t('刷新')" :aria-label="t('刷新')" :disabled="busy || !hasEntity" @click="loadData(offset)">↻</button>
-          <button class="browse-icon" type="button" :title="t('取消并断开')" :aria-label="t('取消并断开')" :disabled="!busy" @click="cancel">■</button>
+          <button class="browse-icon" type="button" :title="t('新增')" :aria-label="t('新增')" :disabled="busy || !hasEntity || !canInsertRecord || gridDirty || gridUncertain || !!edit" @click="openInsert"><UiIcon name="add"/></button>
+          <button class="browse-icon" type="button" :title="t('删除')" :aria-label="t('删除')" :disabled="busy || !canEditRow || !canWrite || !!sqlInsertFields" @click="deleteRow"><UiIcon name="remove"/></button>
+          <button class="browse-icon grid-save" type="button" :aria-label="t('保存表格修改')" :title="t('保存表格修改')" :disabled="busy||!scopeHasEdits||!canWrite||gridUncertain" @click="saveGridScope()"><UiIcon name="check"/></button>
+          <button class="browse-icon grid-discard" type="button" :aria-label="t('取消表格修改')" :title="t('取消表格修改')" :disabled="busy||!scopeHasEdits" @click="discardGridScope"><UiIcon name="close"/></button>
+          <UiToolMenu v-if="recordToolbarActions.length" class="record-tools-menu" icon="more" compact :label="t('记录操作')" :items="recordToolbarActions" @select="runWorkbenchAction"/>
+          <UiToolButton v-if="gridDrafts.length>0" icon="check" variant="primary" :label="t('保存全部修改')" :disabled="busy||!gridCanWrite" @click="saveGridScope(true)"/><UiToolButton v-if="gridDrafts.length>0||gridUncertain" icon="undo" :label="t('取消全部修改')" :disabled="busy" @click="discardAllGrid"/>
+          <button class="browse-icon" type="button" :title="t('刷新')" :aria-label="t('刷新')" :disabled="busy || !hasEntity" @click="loadData(offset)"><UiIcon name="refresh"/></button>
+          <button class="browse-icon" type="button" :title="t('取消并断开')" :aria-label="t('取消并断开')" :disabled="!busy" @click="cancel"><UiIcon name="stop"/></button>
         </div>
-        <button v-if="gridDeleteEligible" class="btn danger-text small" :title="t('当前页最多勾选 100 条完整记录')" :disabled="busy||!canWrite||gridDirty||gridUncertain||!!edit||!gridDeleteChecked.length" @click="openGridDelete">{{t('批量删除记录')}} · {{gridDeleteChecked.length}}</button>
         <span v-if="gridDirty" class="grid-pending-indicator" :title="t('待保存修改')">{{ t('待保存修改') }} · {{ sqlInsertFields?1:gridDrafts.length }}<template v-if="sqlInsertFields"> · {{t('新增记录')}}</template><template v-else-if="gridScope.kind==='column'"> · {{ gridScope.field }}</template></span>
         <span v-if="isMongo && mongoQuery" class="mongo-query-summary" dir="ltr" :title="mongoQuery">{{ mongoQuery }}</span><span v-else-if="isMysql && sqlQuerySummary" class="mongo-query-summary" dir="ltr" :title="sqlQuerySummary + (sqlQueryParameters.length ? '\n' + JSON.stringify(sqlQueryParameters) : '')">{{ sqlQuerySummary }}</span><span v-else class="toolbar-spacer"></span>
         <span class="browse-count">{{ result?.rows.length || 0 }} {{ t('条记录') }}<template v-if="totalRows"> / {{ countLimited ? '≥' : '' }}{{ totalRows }}</template></span>
         <div class="browse-page-buttons">
-          <button class="browse-icon" type="button" :aria-label="t('首页')" :title="t('首页')" :disabled="busy || offset === 0" @click="loadData(0)">|‹</button>
-          <button class="browse-icon" type="button" :aria-label="t('上一页')" :title="t('上一页')" :disabled="busy || offset === 0" @click="loadData(previousBrowseOffset)">‹</button>
+          <button class="browse-icon" type="button" :aria-label="t('首页')" :title="t('首页')" :disabled="busy || offset === 0" @click="loadData(0)"><UiIcon name="first"/></button>
+          <button class="browse-icon" type="button" :aria-label="t('上一页')" :title="t('上一页')" :disabled="busy || offset === 0" @click="loadData(previousBrowseOffset)"><UiIcon name="chevron-left"/></button>
           <form class="browse-page-input" @submit.prevent="jumpPage"><input v-model.number="pageInput" :aria-label="t('页码')" type="number" min="1" :max="Math.floor(1000000 / browsePageSize) + 1" :disabled="busy || !hasEntity" /></form>
-          <button class="browse-icon" type="button" :aria-label="t('下一页')" :title="t('下一页')" :disabled="busy || result?.nextOffset === undefined || result.nextOffset > 1000000" @click="result?.nextOffset !== undefined && loadData(result.nextOffset)">›</button>
-          <button class="browse-icon" type="button" :aria-label="t('末页')" :title="t('末页')" :disabled="busy || !hasEntity" @click="lastBrowsePage">›|</button>
-          <label class="inline-field browse-page-size" :title="t('每页')"><span aria-hidden="true">⚙</span><select :value="browsePageSize" :aria-label="t('每页')" :disabled="busy || !hasEntity" @change="changeBrowseSize"><option :value="100">100</option><option :value="200">200</option><option :value="500">500</option><option v-if="![100,200,500].includes(browsePageSize)" :value="browsePageSize">{{browsePageSize}}</option></select></label>
+          <button class="browse-icon" type="button" :aria-label="t('下一页')" :title="t('下一页')" :disabled="busy || result?.nextOffset === undefined || result.nextOffset > 1000000" @click="result?.nextOffset !== undefined && loadData(result.nextOffset)"><UiIcon name="chevron-right"/></button>
+          <button class="browse-icon" type="button" :aria-label="t('末页')" :title="t('末页')" :disabled="busy || !hasEntity" @click="lastBrowsePage"><UiIcon name="last"/></button>
+          <label class="inline-field browse-page-size" :title="t('每页')"><UiIcon name="settings"/><select :value="browsePageSize" :aria-label="t('每页')" :disabled="busy || !hasEntity" @change="changeBrowseSize"><option :value="100">100</option><option :value="200">200</option><option :value="500">500</option><option v-if="![100,200,500].includes(browsePageSize)" :value="browsePageSize">{{browsePageSize}}</option></select></label>
         </div>
-        <form class="browse-page-input" @submit.prevent="loadData(0,appliedMongo,appliedMysql,customSize)"><input v-model.number="customSize" type="number" min="1" max="500" :title="t('自定义每页数量')" :aria-label="t('自定义每页数量')" :disabled="busy"/><button class="browse-icon" :disabled="busy||!Number.isInteger(customSize)||customSize<1||customSize>500" :title="t('应用')">✓</button></form>
+        <form class="browse-page-input custom-page-size" @submit.prevent="loadData(0,appliedMongo,appliedMysql,customSize)"><input v-model.number="customSize" type="number" min="1" max="500" :title="t('自定义每页数量')" :aria-label="t('自定义每页数量')" :disabled="busy"/><button class="browse-icon" :disabled="busy||!Number.isInteger(customSize)||customSize<1||customSize>500" :title="t('应用')" :aria-label="t('应用')"><UiIcon name="check"/></button></form>
         <div class="browse-view-buttons">
-          <button class="browse-icon" type="button" :class="{ active: browseView === 'grid' }" :aria-label="t('表格视图')" :title="t('表格视图')" :aria-pressed="browseView === 'grid'" @click="changeBrowseView('grid')">▦</button>
-          <button class="browse-icon" type="button" :class="{ active: browseView === 'record' }" :aria-label="t('记录视图')" :title="t('记录视图')" :aria-pressed="browseView === 'record'" @click="changeBrowseView('record')">▤</button>
-          <button class="browse-icon" type="button" :class="{ active: browseView === 'text' }" :aria-label="t('文本视图')" :title="t('文本视图')" :aria-pressed="browseView === 'text'" @click="changeBrowseView('text')">{{ '{}' }}</button>
+          <button class="browse-icon" type="button" :class="{ active: browseView === 'grid' }" :aria-label="t('表格视图')" :title="t('表格视图')" :aria-pressed="browseView === 'grid'" @click="changeBrowseView('grid')"><UiIcon name="grid"/></button>
+          <button class="browse-icon" type="button" :class="{ active: browseView === 'record' }" :aria-label="t('记录视图')" :title="t('记录视图')" :aria-pressed="browseView === 'record'" @click="changeBrowseView('record')"><UiIcon name="view"/></button>
+          <button class="browse-icon" type="button" :class="{ active: browseView === 'text' }" :aria-label="t('文本视图')" :title="t('文本视图')" :aria-pressed="browseView === 'text'" @click="changeBrowseView('text')"><UiIcon name="code"/></button>
         </div>
       </footer>
       <footer v-else class="result-footer"><span>{{ result?.rows.length || 0 }} {{ t('条记录') }}<span v-if="result?.durationMs !== undefined"> · {{ result.durationMs }} ms</span><span v-if="result?.truncated"> {{ t('· 已达到单页限制') }}</span></span><div class="result-page-controls"><button v-if="offset > 0 && tab === 'query'" class="btn secondary small" :disabled="busy" @click="runQuery(Math.max(0, offset - limit))">{{ t('← 上一页') }}</button><button v-if="result?.nextOffset !== undefined && tab === 'query'" class="btn secondary small" :disabled="busy" @click="runQuery(result.nextOffset)">{{ t('下一页 →') }}</button></div><span>{{ session.writable ? t('可写会话') : t('只读会话') }}</span></footer>
@@ -2057,3 +2222,99 @@ onBeforeUnmount(() => { disposed = true; generation++; if (inspectionTimer) clea
     <div v-if="historyOpen" class="modal-backdrop"><section class="dialog history-dialog" role="dialog" aria-modal="true" aria-labelledby="history-title"><header class="dialog-header"><h2 id="history-title">{{ t('查询历史与收藏') }}</h2><button class="icon-button" @click="historyOpen = false">×</button></header><div v-if="historyError" class="inline-message error">{{ localize(historyError) }}</div><div class="editor-toolbar"><input v-model="snippetName" :placeholder="t('当前编辑器内容的收藏名称')" /><button class="btn primary" @click="favorite()">{{ t('收藏当前内容') }}</button><label class="checkbox-row"><input v-model="historyOnlyFavorites" type="checkbox" /> {{ t('仅收藏') }}</label></div><div class="history-list"><article v-for="item in visibleSnippets" :key="item.id"><div><strong>{{ item.name }}</strong><small>{{ item.database || t('未指定数据库') }} · {{ new Date(item.updatedAt).toLocaleString(locale) }}</small><pre>{{ item.text.slice(0, 600) }}</pre></div><div class="history-actions"><button class="btn secondary small" @click="useSnippet(item)">{{ t('打开') }}</button><button class="btn secondary small" @click="favorite(item)">{{ item.favorite ? t('★ 已收藏') : t('☆ 收藏') }}</button><button class="btn danger-text small" @click="removeSnippet(item)">{{ t('删除') }}</button></div></article><div v-if="!visibleSnippets.length" class="empty-state">{{ t('暂无保存的查询') }}</div></div></section></div>
   </div><ObjectInspector v-if="props.active!==false && inspectorTab && !libraryKind && (hasEntity || isRedis && !!node || inspectorTab==='colors')" :kind="session.kind" :name="inspectorName || ''" :database="node?.database" :connection="session.name" :tab="inspectorTab" :loading="inspectionLoading" :busy="busy" :inspection="inspection" :error="inspectionError" @change="openInspector" @close="closeGlobalInspector" @refresh="refreshInspection" /></div>
 </template>
+
+<style scoped>
+.workbench{container-type:inline-size;container-name:db-workbench}
+.workbench .workbench-header{min-height:40px;padding:5px 10px;gap:12px;border-bottom:1px solid var(--border-soft);background:var(--panel)}
+.workbench .workbench-header .workbench-object-heading{display:flex;align-items:center;gap:9px;min-width:0;flex:1}
+.workbench .workbench-object-heading h2{flex:0 1 auto;max-width:none;font-size:14px;font-weight:600;letter-spacing:-.12px}
+.workbench-object-mark{width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;flex:none;border:1px solid var(--border-soft);border-radius:4px;background:color-mix(in srgb,var(--accent) 7%,var(--panel))}
+.workbench-object-mark :deep(svg){width:18px;height:18px}
+.workbench-object-context{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:11px;padding-inline-start:9px;border-inline-start:1px solid var(--border)}
+.header-tools{flex:none;gap:7px}
+.workbench-readonly,.transaction-badge{display:inline-flex;align-items:center;gap:5px;font-size:11px;white-space:nowrap}
+.workbench-readonly{color:var(--muted)}
+.transaction-badge{padding:4px 6px;border:1px solid color-mix(in srgb,var(--warning) 25%,transparent);border-radius:3px;background:color-mix(in srgb,var(--warning) 8%,var(--panel))}
+.workbench-write-state{font-size:11px!important;min-height:27px!important;border:1px solid var(--border-soft)!important;color:var(--muted)!important}
+.workbench-write-state.is-writable{color:var(--warning)!important;border-color:color-mix(in srgb,var(--warning) 35%,var(--border))!important;background:color-mix(in srgb,var(--warning) 7%,var(--panel))!important}
+.workbench-tabs{display:flex;align-items:stretch;gap:8px;min-height:35px;padding:0 9px;background:var(--panel);border-bottom:1px solid var(--border)}
+.workbench-view-tabs{display:flex;align-items:center;gap:3px;min-width:0;flex:1;overflow-x:auto;scrollbar-width:none}
+.workbench-view-tab{height:35px;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0 10px;border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;color:var(--muted);font-size:12px;white-space:nowrap}
+.workbench-view-tab:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 6%,transparent);color:var(--text)}
+.workbench-view-tab.active{border-bottom-color:var(--accent);color:var(--accent);font-weight:600;background:color-mix(in srgb,var(--accent) 4%,transparent)}
+.workbench-inspector-tabs{display:flex;align-items:center;gap:3px;flex:none;padding-inline-start:7px;border-inline-start:1px solid var(--border-soft);margin-block:4px}
+.workbench-inspector-tabs :deep(.ui-tool-button){min-height:25px;width:27px;min-width:27px;padding:4px}
+.editor-toolbar.ui-toolbar{padding:5px 9px;gap:4px;min-height:38px;background:var(--toolbar-bg);border-bottom:1px solid var(--border-soft)}
+.browser-top-toolbar{flex-wrap:nowrap;overflow:visible}
+.browser-top-toolbar :deep(.ui-tool-button){white-space:nowrap;min-width:28px}
+.browser-top-toolbar .ui-tool-group{flex:none}
+.browser-top-toolbar .ui-tool-separator{margin-inline:3px}
+.workbench-mode-badge{display:inline-flex;align-items:center;gap:4px;flex:none;font-size:10px;color:var(--accent);padding:3px 5px;white-space:nowrap;margin-inline-start:auto}
+.workbench-mode-badge :deep(svg){width:13px;height:13px}
+.query-action-toolbar,.aggregation-action-toolbar,.structure-action-toolbar{flex-wrap:nowrap;overflow:visible}
+.workbench-toolbar-note{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.structure-action-toolbar .workbench-toolbar-note{margin-inline-start:auto}
+.transaction-tools{border-inline-start:1px solid var(--border-soft);padding-inline-start:5px}
+.redis-browser-toolbar{display:flex;flex-direction:column;align-items:stretch;gap:5px!important}
+.redis-scan-fields{display:flex;align-items:center;gap:5px;min-width:0;flex-wrap:wrap}
+.redis-scan-fields input{flex:1 1 150px;min-width:100px}
+.redis-scan-fields select{min-width:95px;max-width:150px;flex:0 1 auto}
+.redis-key-tools{display:flex;align-items:center;gap:3px}
+.browse-footer{padding:4px 7px;gap:5px;align-items:center;background:var(--toolbar-bg);border-top:1px solid var(--border-soft)}
+.browse-record-actions{display:flex;align-items:center;flex-wrap:nowrap;flex:none;gap:2px}
+.record-tools-menu{display:inline-flex;margin-inline:2px}
+.record-tools-menu :deep(.ui-tool-button){width:25px;min-width:25px;min-height:25px;padding:4px}
+.browse-icon{border-radius:3px}
+.browse-icon :deep(svg){width:16px;height:16px}
+.browse-icon.grid-save:not(:disabled){color:var(--accent);background:color-mix(in srgb,var(--accent) 9%,transparent)}
+.browse-page-buttons{display:flex;align-items:center;gap:2px;flex:none}
+.browse-page-input input{width:46px;min-width:0;border-radius:3px;font-variant-numeric:tabular-nums}
+.browse-page-input input::-webkit-inner-spin-button,.browse-page-input input::-webkit-outer-spin-button{appearance:none;margin:0}
+.custom-page-size{display:flex;align-items:center;gap:1px;border-inline-start:1px solid var(--border-soft);padding-inline-start:5px;flex:none}
+.custom-page-size input{width:39px}
+.browse-page-size{gap:3px}
+.browse-page-size :deep(svg){width:13px;height:13px;color:var(--muted)}
+.browse-count{font-variant-numeric:tabular-nums;color:var(--muted)}
+.browse-view-buttons{display:flex;align-items:center;flex:none;border-inline-start:1px solid var(--border-soft);padding-inline-start:4px}
+:root[data-density=compact] .workbench .workbench-header{min-height:35px;padding-block:3px}
+:root[data-density=compact] .workbench-tabs{min-height:31px}
+:root[data-density=compact] .workbench-view-tab{height:31px}
+:root[data-density=compact] .workbench-inspector-tabs{margin-block:3px}
+:root[data-density=compact] .editor-toolbar.ui-toolbar{padding-block:3px;min-height:32px}
+@container db-workbench (max-width:900px){
+ .workbench-primary-tools :deep(.ui-tool-label){display:none}
+ .structure-action-toolbar :deep(.ui-tool-label){display:none}
+ .structure-action-toolbar .workbench-toolbar-note{font-size:10px}
+}
+@container db-workbench (max-width:650px){
+ .workbench-object-context{display:none}
+ .workbench-tabs{padding-inline:5px;gap:3px}
+ .workbench-view-tabs{gap:0}
+ .workbench-view-tab{padding-inline:7px;font-size:11px;gap:4px}
+ .workbench-view-tab :deep(svg){width:14px;height:14px}
+ .workbench-inspector-tabs{gap:1px;padding-inline-start:4px}
+ .workbench-inspector-tabs :deep(.ui-tool-button){width:24px;min-width:24px}
+ .browser-top-toolbar :deep(.ui-tool-label),.aggregation-action-toolbar :deep(.ui-tool-label){display:none}
+ .query-action-toolbar .ui-tool-default :deep(.ui-tool-label){display:none}
+ .workbench-mode-badge{font-size:0;gap:0;padding-inline:3px}
+ .workbench-mode-badge :deep(svg){width:14px;height:14px}
+ .browse-footer .mongo-query-summary{display:none}
+ .browse-record-actions{flex-basis:100%}
+ .browse-footer{column-gap:4px;row-gap:3px}
+ .browse-footer .browse-count{margin-inline-end:auto}
+}
+@container db-workbench (max-width:430px){
+ .editor-toolbar.browser-top-toolbar{padding-inline:5px;gap:3px}
+ .browser-top-toolbar :deep(.ui-menu-trigger){padding-inline:5px}
+ .workbench .workbench-header{gap:6px;padding-inline:7px}
+ .workbench .workbench-header .workbench-object-heading{gap:6px}
+ .workbench-object-mark{width:24px;height:24px}
+ .workbench .workbench-object-heading h2{font-size:12px}
+ .workbench-write-state{padding-inline:5px!important}
+ .workbench-view-tab{padding-inline:6px}
+ .workbench-view-tab :deep(svg){display:none}
+ .query-action-toolbar :deep(.ui-tool-label){display:none}
+ .aggregation-action-toolbar .workbench-toolbar-note{display:none}
+ .redis-key-tools :deep(.ui-tool-label){display:none}
+}
+</style>

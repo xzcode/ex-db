@@ -1,5 +1,11 @@
 # EX DB v1.2.6 — macOS icon and database grid editing
 
+- Group the main workspace, data browser, result-grid and DDL inspector tools
+  into compact SVG controls and keyboard-accessible menus. Preserve direct
+  frequent actions, engine/write guards, icon-only preferences and native
+  window controls. Narrow layouts retain all actions with both side panels
+  open; connection-row icons no longer overflow under CJK fonts. See
+  [toolbar details and command locations](WORKSPACE_TOOLBARS.md).
 - Preserve the approved EX Brand V2.4 artwork, all pinned platform exports,
   the legacy ICNS and the existing app identity.
 - Generate an opaque, edge-to-edge Icon Composer square from the approved

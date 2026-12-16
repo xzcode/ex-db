@@ -6,6 +6,8 @@ import type { DatabaseKind } from '../../shared/types'
 import { formatBytes, type ObjectInspection, type ObjectMetric } from '../../shared/object-inspection'
 import TypeColorPanel from './TypeColorPanel.vue'
 import CodeEditor from './CodeEditor.vue'
+import UiIcon from './UiIcon.vue'
+import UiToolButton from './UiToolButton.vue'
 import {inspectorPreferences,updateInspector} from '../inspector-preferences'
 
 const props = defineProps<{ kind: DatabaseKind; name: string; database?: string; connection: string; tab: 'info' | 'ddl' | 'colors'; loading: boolean; busy: boolean; inspection?: ObjectInspection; error?: string }>()
@@ -59,14 +61,14 @@ watch([() => props.name, () => props.tab], () => { copyNotice.value = '' })
   <aside :class="['object-inspector', { 'inspector-expanded': expanded }]" :aria-label="t('对象详情')" :style="{'--inspector-width':inspectorPreferences.width+'px'}">
     <span class="inspector-resizer" role="separator" aria-orientation="vertical" :aria-label="t('调整详情面板宽度')" :aria-valuemin="220" :aria-valuemax="680" :aria-valuenow="inspectorPreferences.width" tabindex="0" @pointerdown="resize" @keydown="resizeKey" @dblclick="updateInspector({expanded:false,width:310})"/>
     <nav class="inspector-tabs">
-      <button type="button" :title="t('对象信息')" :aria-label="t('对象信息')" :aria-pressed="tab === 'info'" :class="{ active: tab === 'info' }" @click="emit('change', 'info')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 10.5v6m0-10v1.4"/></svg></button>
+      <button type="button" :title="t('对象信息')" :aria-label="t('对象信息')" :aria-pressed="tab === 'info'" :class="{ active: tab === 'info' }" @click="emit('change', 'info')"><UiIcon name="info"/></button>
       <button type="button" :title="kind === 'redis' ? t('检查命令') : 'DDL'" :aria-label="kind === 'redis' ? t('检查命令') : 'DDL'" :aria-pressed="tab === 'ddl'" :class="{ active: tab === 'ddl' }" @click="emit('change', 'ddl')"><span class="ddl-glyph">{{ kind === 'redis' ? 'CLI' : 'DDL' }}</span></button>
-      <button type="button" :title="t('数据类型配色')" :aria-label="t('数据类型配色')" :aria-pressed="tab === 'colors'" :class="{ active: tab === 'colors' }" @click="emit('change', 'colors')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="7.5" r="5"/><circle cx="7.5" cy="14.5" r="5"/><circle cx="16.5" cy="14.5" r="5"/></svg></button>
-      <span class="toolbar-spacer"></span><button type="button" :title="t('展开面板')" :aria-label="t('展开面板')" :aria-pressed="expanded" @click="updateInspector({expanded:!expanded})">⛶</button><button type="button" :title="t('关闭')" :aria-label="t('关闭')" @click="emit('close')">×</button>
+      <button type="button" :title="t('数据类型配色')" :aria-label="t('数据类型配色')" :aria-pressed="tab === 'colors'" :class="{ active: tab === 'colors' }" @click="emit('change', 'colors')"><UiIcon name="palette"/></button>
+      <span class="toolbar-spacer"></span><button type="button" :title="t('展开面板')" :aria-label="t('展开面板')" :aria-pressed="expanded" @click="updateInspector({expanded:!expanded})"><UiIcon :name="expanded?'collapse':'expand'"/></button><button type="button" :title="t('关闭')" :aria-label="t('关闭')" @click="emit('close')"><UiIcon name="close"/></button>
     </nav>
     <template v-if="tab === 'colors'"><div class="inspector-scroll"><TypeColorPanel :kind="kind" /></div></template>
     <template v-else>
-      <div class="inspector-object-header"><span class="inspector-object-icon">▦</span><div><strong :title="name">{{ name || t('未选择对象') }}</strong><span>{{ objectLabel }}</span></div><button class="ghost-icon" :aria-label="t('刷新')" :title="t('刷新')" :disabled="busy || !name" @click="emit('refresh')">↻</button></div>
+      <div class="inspector-object-header"><span class="inspector-object-icon"><UiIcon :name="kind==='redis'?'key':kind==='mongodb'?'document':'table'"/></span><div><strong :title="name">{{ name || t('未选择对象') }}</strong><span>{{ objectLabel }}</span></div><UiToolButton icon="refresh" :label="t('刷新')" compact :disabled="busy || !name" @click="emit('refresh')"/></div>
       <div class="inspector-source"><span :title="connection">{{ connection }}</span><span v-if="database" :title="database">{{ database }}</span></div>
       <div v-if="!name" class="compact-help">{{ t('未选择对象') }}</div>
       <div v-else-if="loading" class="compact-help">{{ t('正在加载资源…') }}</div>
@@ -79,7 +81,7 @@ watch([() => props.name, () => props.tab], () => { copyNotice.value = '' })
         </div>
       </template>
       <template v-else>
-        <div class="inspector-definition-toolbar"><button class="btn secondary small" type="button" :disabled="!ddl" @click="copy">{{ t('复制语句') }}</button><button class="btn secondary small" type="button" :disabled="!ddl" @click="exportDefinition">{{ t('导出语句') }}</button></div>
+        <div class="inspector-definition-toolbar" role="toolbar" :aria-label="t('DDL 工具栏')"><UiToolButton icon="copy" :label="t('复制语句')" :disabled="!ddl" @click="copy"/><UiToolButton icon="export" :label="t('导出语句')" :disabled="!ddl" @click="exportDefinition"/></div>
         <div v-if="copyNotice" class="compact-help">{{ localize(copyNotice) }}</div>
         <p v-if="inspection?.definitionNote" class="compact-help">{{ t(inspection.definitionNote) }}</p>
         <div v-if="ddl" class="inspector-definition"><CodeEditor :model-value="ddl" :language="(kind === 'mysql'||kind==='mariadb'||kind==='sqlite'||kind==='clickhouse') ? 'sql' : kind === 'mongodb' ? 'dbex-mongo-ddl' : 'plaintext'" readonly /></div>
