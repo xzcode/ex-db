@@ -13,7 +13,7 @@ B14 为 PostgreSQL、Oracle、SQL Server、达梦 DM、GaussDB、崖山 YashanDB
 | SQL Server | 1433 | 固定 database，树节点为 schema；默认 master / dbo | 随应用提供 Tedious 20.6.0；SQL 认证 |
 | 达梦 DM | 5236 | 原生 DM 会话与 schema；默认用户名 SYSDBA | 选择本机安装的官方 dmdb 1.0.52452 包目录；该专有驱动不随 EX DB 分发 |
 | GaussDB | 8000 | 原生 GaussDB database 与 schema，认证采用官方驱动 | 随应用提供 gaussdb-nodejs / cursor 0.2.3；不把 openGauss 或 PostgreSQL 测试结果算作 GaussDB 实库验收 |
-| 崖山 YashanDB | 1688 | 原生 JDBC 数据库名与 schema / owner | 随应用提供官方 JDBC 1.10.7 和 Java 8 桥接；本机需要 Java 8 或更新的 JRE |
+| 崖山 YashanDB | 1688 | 原生 JDBC 数据库名与 schema / owner | 随应用提供官方 JDBC 1.10.7 和 Java 8 桥接；复用 Java 8+，或按需下载 OpenJDK 21 JRE / JDK |
 
 数据库的实际端口、用户名、数据库名和服务名以部署配置为准。登录后连接到的 database / service 保持固定，切换树节点切换的是 schema；连接另一个 database 应新建连接或修改连接设置。
 
@@ -35,7 +35,7 @@ B14 为 PostgreSQL、Oracle、SQL Server、达梦 DM、GaussDB、崖山 YashanDB
 0814694886721c050f2c4a3103dd41733a0426f8cbc18f6a46e9b356c639f5c4
 ```
 
-可通过 `EX_DB_YASHAN_JDBC_JAR` 指定同一已下载文件进行离线构建；校验仍不可跳过。应用运行时不下载代码。桥接 Java 源码与预编译 Java 8 classes 以源码哈希绑定，修改源码后用 JDK 11+ 执行 `npm run build:jdbc -- --refresh` 重新生成。官方 JAR、版权声明和 Apache 2.0 许可证随包保留，其他新增开源驱动的许可文本由 `build:driver-notices` 保留。
+可通过 `EX_DB_YASHAN_JDBC_JAR` 指定同一已下载文件进行离线构建；校验仍不可跳过。JDBC 驱动与桥接代码随包提供，运行时不会下载 JDBC 驱动；用户可主动授权下载 OpenJDK 运行环境。桥接 Java 源码与预编译 Java 8 classes 以源码哈希绑定，修改源码后用 JDK 11+ 执行 `npm run build:jdbc -- --refresh` 重新生成。官方 JAR、版权声明和 Apache 2.0 许可证随包保留，其他新增开源驱动的许可文本由 `build:driver-notices` 保留。
 
 Java、JDBC 和达梦驱动路径属于本机执行配置，连接备份导出与导入会移除这些路径。接收方需在本机重新选择；导入连接不能代替本机执行代码的选择。
 
@@ -147,6 +147,12 @@ DBEX_NATIVE_KIND=dm DBEX_NATIVE_CONFIG_FILE=/absolute/path/private-test-config.j
 配置文件只用于隔离测试环境，脚本创建并清理随机命名的测试表。缺少真实实例不会变为成功或假定兼容。JVM 能启动、官方 JDBC 类能加载及握手取消通过，分别是运行环境和驱动证据，不等于 YashanDB 服务端读写验收。三种国产数据库的真实服务端验收仍需对应实例。
 
 最终完整回归、界面和三平台候选包证据记录在 [PR #29](https://github.com/xzcode/ex-db/pull/29)。完成本批开发不等于合并 master 或创建正式发行标签。
+
+## B14.9 — 按需 Java 运行环境
+
+崖山首次连接（包括连接测试）会检查已选 Java、已下载运行环境、JAVA_HOME、系统安装及 PATH。找不到 Java 8+ 时显示原生确认框，可下载 Eclipse Temurin OpenJDK 21 JRE（推荐）或完整 JDK，也可选择本机可执行文件或取消。只有用户确认后才发起下载；后台自动化不会触发下载。下载成功会继续原连接。
+
+在偏好设置 → 外部工具 → Java 运行环境管理，可查看当前版本和路径、下载更新、切换本机或已下载 Java、恢复自动检测并打开私有目录。详见 [B14.9 按需 Java](B149_JAVA_RUNTIME.md)。
 
 ## 主要依据
 

@@ -69,6 +69,7 @@ const api: DbExAPI = {
   newWorkspaceWindow:()=>ipcRenderer.invoke('workspace:new-window'),
   restoreWorkspaceWindows:restore=>ipcRenderer.invoke('workspace:restore-windows',restore),
   getNativePreferences:()=>ipcRenderer.invoke('preferences:native-get'),
+  manageJavaRuntime:()=>ipcRenderer.invoke('preferences:java-manage'),
   saveNativePreferences:value=>ipcRenderer.invoke('preferences:native-save',value),
   pickTool:name=>ipcRenderer.invoke('preferences:pick-tool',name),
   checkTool:(name,path)=>ipcRenderer.invoke('preferences:check-tool',name,path),

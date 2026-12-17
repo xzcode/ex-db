@@ -1,6 +1,7 @@
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { existsSync } from 'node:fs'
+import { findJava } from './java-runtime'
 import type { AdapterContext } from './adapters/types'
 import type { NativeSqlConnection, NativeSqlRequest, NativeSqlResult } from './extended-sql-contract'
 import { isExtendedSql, type ExtendedSqlKind } from '../../shared/extended-sql'
@@ -22,6 +23,8 @@ export async function openExtendedSql(context: AdapterContext): Promise<NativeSq
     throw new Error('TLS_UNSUPPORTED: Oracle TCPS currently requires a direct connection whose configured host matches the certificate')
   }
   if (kind === 'dm' && !config.sqlOptions?.dmDriverPath) throw new Error('DRIVER_MISSING: Select the locally installed official dmdb driver directory in connection settings')
+  const java = kind === 'yashandb' ? await findJava(config.sqlOptions?.javaPath) : undefined
+  if (kind === 'yashandb' && !java) throw new Error('JAVA_MISSING: Install Java 8 or later, or select its executable in the connection settings')
   const route = kind === 'oracle' && config.tls.enabled ? { host: config.host, port: config.port } : await transport.forward(config.host, config.port)
   const currentDirectory = typeof __dirname === 'string' ? __dirname : dirname(fileURLToPath(import.meta.url))
   const base = context.sqliteModulePath ? dirname(context.sqliteModulePath) : existsSync(join(currentDirectory, 'extended-sql-worker.cjs')) ? currentDirectory : resolve(currentDirectory, '../../../dist-electron')
@@ -34,7 +37,7 @@ export async function openExtendedSql(context: AdapterContext): Promise<NativeSq
     const version = await connection.initialize({
       kind, host: route.host, port: route.port, identity: config.tls.servername || config.host,
       username: config.username || '', password: config.password || '', database: config.database || '',
-      options: config.sqlOptions || {}, timeoutMs: config.connectTimeoutMs || 10000,
+      options: { ...config.sqlOptions, ...(java ? { javaPath: java.executable } : {}) }, timeoutMs: config.connectTimeoutMs || 10000,
       tls: { enabled: config.tls.enabled, ca: pem(context.tls.ca), cert: pem(context.tls.cert), key: pem(context.tls.key) },
       jdbcDirectory: join(base, 'jdbc')
     }, config.connectTimeoutMs || 10000)

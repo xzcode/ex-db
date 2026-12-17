@@ -52,6 +52,7 @@ import {MigrationTemplateStore} from './storage/migration-templates'
 import {MigrationHistory} from './migration/history'
 import {migrationPolicyLabel,type MigrationJob,type MigrationTemplate} from '../shared/migration'
 import { SessionManager } from './connections/manager'
+import { initJavaRuntime, prepareJavaConnection, manageJavaRuntime, abortJavaDownload } from './connections/java-runtime-ui'
 import {planScriptBatch} from './operations/query-batch'
 import { validateId } from './connections/validation'
 import { SnippetStore } from './storage/snippets'
@@ -219,7 +220,10 @@ function liveWindows(){return normalizeWorkspaceWindows(BrowserWindow.getAllWind
 async function persistWindows(){const snapshot=liveWindows();if(snapshot.length)await windowWrites.run(()=>writeJson('workspace-windows.json',snapshot))}
 function scheduleWindows(){if(quitting||!windowRestoreStarted)return;if(windowSaveTimer)clearTimeout(windowSaveTimer);windowSaveTimer=setTimeout(()=>{void persistWindows().catch(()=>{})},350)}
 async function ownedConnect(win:BrowserWindow,config:ConnectionConfig,connectionId?:string){
- const owner=win.webContents.id,info=await sessions.connect(config,connectionId)
+ const owner=win.webContents.id
+ const prepared=await prepareJavaConnection(win,config,tr)
+ if(!windows.has(owner)||quitting)throw new Error('SESSION_CLOSED: 会话已关闭，请重新连接')
+ const info=await sessions.connect(prepared,connectionId)
  if(!windows.has(owner)||quitting){await sessions.disconnect(info.id);throw new Error('SESSION_CLOSED: 会话已关闭，请重新连接')}
  sessionOwners.set(info.id,owner);return info
 }
@@ -559,6 +563,7 @@ function registerIpc(): void {
     scheduleWindows()
   }))
   ipcMain.handle('preferences:native-get', handler(()=>getNativePreferences()))
+  ipcMain.handle('preferences:java-manage', handler(win=>manageJavaRuntime(win,tr)))
   ipcMain.handle('preferences:native-save', handler(async(_win,value:unknown)=>{
     const previous=JSON.stringify(getNativePreferences().tools)
     const saved=await saveNativePreferences(value)
@@ -652,8 +657,10 @@ function registerIpc(): void {
   }))
   ipcMain.handle('connections:connect-saved', handler((win, id: string) => ownedConnect(win,store.get(id), id)))
   ipcMain.handle('connections:connect-temporary', handler((win, config: ConnectionConfig, clearSecrets?: string[]) => ownedConnect(win,store.resolve(config, clearSecrets))))
-  ipcMain.handle('connections:test', handler(async (_win, config: ConnectionConfig, clearSecrets?: string[]) => {
-    const info = await sessions.connect(store.resolve(config, clearSecrets))
+  ipcMain.handle('connections:test', handler(async (win, config: ConnectionConfig, clearSecrets?: string[]) => {
+    const prepared = await prepareJavaConnection(win,store.resolve(config, clearSecrets),tr)
+    if(win.isDestroyed()||quitting)throw new Error('SESSION_CLOSED: 会话已关闭，请重新连接')
+    const info = await sessions.connect(prepared)
     try { return `连接成功：${info.kind} · ${info.displayHost}` } finally { await sessions.disconnect(info.id) }
   }))
   ipcMain.handle('connections:disconnect', sessionHandler((_win, id: string) => disconnectOwned(id)))
@@ -996,6 +1003,7 @@ function createWindow(id=PRIMARY_WORKSPACE,bounds?:WorkspaceWindow['bounds']): v
 }
 app.whenReady().then(async () => {
   currentLocale = resolveLocale('system', getSystemLanguage())
+  initJavaRuntime(join(app.getPath('userData'),'java-runtimes'))
   if(process.platform==='win32')app.setAppUserModelId('dev.dbex.desktop')
   if(process.platform==='darwin'&&!app.isPackaged){
     // Packaged macOS apps use the compiled icon catalog. A runtime PNG
@@ -1027,7 +1035,7 @@ app.whenReady().then(async () => {
 app.on('window-all-closed', () => { void sessions.closeAll(); if (process.platform !== 'darwin') app.quit() })
 app.on('before-quit', event => {
   if (quitting) return
-  event.preventDefault(); quitting = true
+  event.preventDefault(); quitting = true; abortJavaDownload()
   if(windowSaveTimer)clearTimeout(windowSaveTimer)
   for(const cli of nativeClis.values())cli.stop()
   void automation.close().catch(()=>{}).then(()=>Promise.allSettled([persistWindows(),sessions.closeAll(),automationSessions.closeAll(),migrations.closeAll(),comparisons.closeAll(),fileTransfers.closeAll(),...nativeCliJobs.values()])).finally(() => app.quit())

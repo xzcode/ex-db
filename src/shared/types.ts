@@ -405,6 +405,7 @@ export interface DbExAPI {
   newWorkspaceWindow():Promise<boolean>
   restoreWorkspaceWindows(restore:boolean):Promise<void>
   getNativePreferences():Promise<import('./preferences').NativePreferences>
+  manageJavaRuntime():Promise<void>
   saveNativePreferences(value:import('./preferences').NativePreferences):Promise<import('./preferences').NativePreferences>
   pickTool(name:import('./preferences').ToolName):Promise<string|null>
   checkTool(name:import('./preferences').ToolName,path:string):Promise<boolean>

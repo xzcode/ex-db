@@ -55,6 +55,7 @@ const colors=computed(()=>draft.value.editor.customColors?draft.value.editor.col
 function fail(reason:unknown){error.value=displayOperationError(reason)}
 async function action(fn:()=>Promise<void>){if(busy.value)return;busy.value=true;error.value='';notice.value='';try{await fn()}catch(reason){fail(reason)}finally{busy.value=false}}
 function openLogs(){return action(()=>window.dbex.openLogs())}
+function manageJava(){return action(()=>window.dbex.manageJavaRuntime())}
 async function browse(name:ToolName){await action(async()=>{const path=await window.dbex.pickTool(name);if(path){native.value.tools[name]=path;status.value[name]=await window.dbex.checkTool(name,path)}})}
 async function version(name:ToolName){await action(async()=>{versions.value[name]=await window.dbex.toolVersion(name,native.value.tools[name]||'')})}
 async function check(name:ToolName){await action(async()=>{status.value[name]=await window.dbex.checkTool(name,native.value.tools[name]||'')})}
@@ -162,6 +163,9 @@ onMounted(()=>{void action(async()=>{native.value=normalizeNativePreferences(awa
           <p class="helper">{{ t('草稿在本机加密保存，仅恢复编辑内容，不自动运行查询。临时连接不保存草稿。') }}</p>
         </template>
         <template v-else-if="tab==='tools'">
+          <div class="pref-section-title">{{t('Java 运行环境管理')}}</div>
+          <div class="pref-row"><span>OpenJDK</span><div><button class="btn secondary" type="button" :disabled="busy" @click="manageJava">{{t('管理 Java 运行环境')}}</button></div></div>
+          <p class="helper">{{t('仅 JDBC 数据库需要 Java；可在连接时选择自动下载或复用本机 Java。')}}</p>
           <div class="pref-section-title">{{ t('可执行文件') }}</div>
           <div v-for="name in toolNames" :key="name" class="tool-path"><label :for="'tool-'+name">{{ name }}</label><input :id="'tool-'+name" :value="native.tools[name]||''" :aria-label="name" spellcheck="false" :disabled="busy" @input="native.tools[name]=($event.target as HTMLInputElement).value;delete status[name];delete versions[name]" /><button class="btn secondary small" :aria-label="t('选择可执行文件')+' '+name" :disabled="busy" @click="browse(name)">…</button><button class="btn secondary small" :disabled="busy||!native.tools[name]" @click="check(name)">{{ t('验证') }}</button><button class="btn secondary small" :disabled="busy||!native.tools[name]" @click="version(name)">--version</button><span v-if="versions[name]" class="tool-version" style="grid-column:2/-1;white-space:pre-wrap;overflow-wrap:anywhere">{{ versions[name] }}</span><span></span><span v-if="status[name]!==undefined" class="tool-status">{{ t(status[name]?'文件可用':'文件不可用') }}</span></div>
           <p class="helper">{{ t('配置工具绝对路径并检查版本。数据库菜单可执行受控导入、导出和备份恢复。') }}</p>
