@@ -40,7 +40,7 @@ export function describeMongoConnectionError(error: unknown): string | undefined
   if (/(not authorized|Unauthorized|\b13\b[\s\S]*not authorized)/i.test(signals)) {
     return 'MONGO_PERMISSION_DENIED: MongoDB 账户权限不足。请检查账号对目标数据库的访问权限。'
   }
-  if (/(ENOTFOUND|EAI_AGAIN|ENODATA|querySrv|queryTxt|DNSHostNotFound|DNS error|getaddrinfo)/i.test(signals)) {
+  if (/(ENOTFOUND|EAI_AGAIN|ENODATA|querySrv|queryTxt|DNSHostNotFound|DNS error|Invalid DNS host name|Server record does not (?:share hostname with parent URI|have at least one more domain level than parent URI)|getaddrinfo)/i.test(signals)) {
     return 'MONGO_DNS_FAILED: MongoDB 地址无法解析。请检查主机名、本机 DNS；mongodb+srv 需要本机能够查询 SRV/TXT 记录。'
   }
   if (/(ECONNREFUSED|connection refused|connection closed on connect)/i.test(signals)) {
@@ -50,7 +50,7 @@ export function describeMongoConnectionError(error: unknown): string | undefined
     return 'MONGO_TLS_FAILED: MongoDB TLS 握手或证书校验失败。请检查服务器是否要求 TLS，以及 CA、证书主机名与证书有效期。'
   }
   if (/(MongoCompatibilityError|maximum wire version|minimum wire version|this version of the Node\.js Driver requires at least|server version.*not supported)/i.test(signals)) {
-    return 'MONGO_VERSION_UNSUPPORTED: MongoDB 服务端版本可能太旧，当前 EX DB 的 MongoDB 驱动要求 MongoDB 4.2 或更新版本。请核对服务端版本（不用修改服务器即可先用 Navicat 查看）。'
+    return 'MONGO_VERSION_UNSUPPORTED: MongoDB 服务端版本可能太旧，当前 EX DB 的 MongoDB 驱动要求 MongoDB 4.4 或更新版本。请核对服务端版本（不用修改服务器即可先用 Navicat 查看）。'
   }
   if (/(MongoParseError|MongoInvalidArgumentError|ERR_INVALID_URL|URI malformed|Invalid scheme|password must be URL encoded)/i.test(signals)) {
     return 'MONGO_URI_INVALID: MongoDB URI 格式无效。请使用 mongodb:// 或 mongodb+srv://，并对用户名、密码中的特殊字符做 URL 编码。'
@@ -58,7 +58,7 @@ export function describeMongoConnectionError(error: unknown): string | undefined
   if (/(ReplicaSetNoPrimary|ReplicaSetWithPrimary|setName.*does not match|replica set name|not primary|ServerSelectionError.*replica)/i.test(signals)) {
     return 'MONGO_TOPOLOGY_FAILED: 无法选择 MongoDB 副本集节点。请核对副本集名称及成员对当前网络/SSH 出口的可达性；单节点管理可尝试“直连”模式。'
   }
-  if (/(ETIMEDOUT|ESOCKETTIMEDOUT|MongoNetworkTimeoutError|Server selection timed out|connection timed out|timed out)/i.test(signals)) {
+  if (/(ETIMEDOUT|ESOCKETTIMEDOUT|MongoNetworkTimeoutError|TimeoutError|Server selection timed out|connection timed out|timed out)/i.test(signals)) {
     return 'MONGO_TIMEOUT: MongoDB 连接超时。请检查目标端口、网络/SSH/代理、防火墙及副本集节点可达性；必要时适当提高连接超时。'
   }
   if (/MongoServerSelectionError/i.test(signals)) {

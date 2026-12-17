@@ -46,8 +46,8 @@ test('TLS files remain available when only Sentinel uses TLS', () => {
   assert.equal(validated.tls.caPath, '/test/ca.pem')
   assert.equal(validated.tls.enabled, false)
 })
-test('Mongo URI cannot disable hostname/CA validation or bypass network routing', () => {
-  for (const option of ['tlsInsecure=true', 'tlsAllowInvalidCertificates=true', 'tlsAllowInvalidHostnames=true', 'proxyHost=evil', 'tlsCAFile=/test/alternate']) {
+test('Mongo URI cannot disable hostname/CA/SRV validation or bypass network routing', () => {
+  for (const option of ['tlsInsecure=true', 'tlsAllowInvalidCertificates=true', 'tlsAllowInvalidHostnames=true', 'proxyHost=evil', 'tlsCAFile=/test/alternate', 'srvAllowedHostsSuffix=.outside.invalid', 'SRVALLOWEDHOSTSSUFFIX=.outside.invalid', 'srvHostValidator=true']) {
     const config = connection(); config.kind = 'mongodb'; config.uri = `mongodb://db.internal/test?${option}`
     assert.throws(() => validateConnection(config))
   }

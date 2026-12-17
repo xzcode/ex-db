@@ -9,13 +9,14 @@ export async function openMongoClient(config:ConnectionConfig,transport:Connecti
     const nodes=config.nodes?.length?config.nodes:[{host:config.host,port:config.port}]
     const uri=config.uri?.trim()||'mongodb://'+nodes.map(node=>hostForUri(node.host)+':'+node.port).join(',')+'/'
     const tlsActive=config.tls.enabled||mongoUriTlsEnabled(config.uri)
+    const connectTimeoutMs=config.connectTimeoutMs??12000
     const options:MongoClientOptions={
       ...(config.uri?{}:{auth:config.username?{username:config.username,password:config.password||''}:undefined,authSource:config.authSource||'admin',dbName:config.database||undefined}),
-      serverSelectionTimeoutMS:config.connectTimeoutMs,connectTimeoutMS:config.connectTimeoutMs,socketTimeoutMS:30000,maxPoolSize:5,minPoolSize:0,waitQueueTimeoutMS:10000,
+      serverSelectionTimeoutMS:connectTimeoutMs,connectTimeoutMS:connectTimeoutMs,socketTimeoutMS:30000,maxPoolSize:5,minPoolSize:0,waitQueueTimeoutMS:10000,
       retryWrites:false,retryReads:true,promoteValues:true,
       ...(config.mongoReplicaSet?{replicaSet:config.mongoReplicaSet}:{}),
       ...(mongoDirectConnection(config)===undefined?{}:{directConnection:mongoDirectConnection(config)}),
-      // mongodb v6 rejects minVersion as a MongoClient option. A Node
+      // The MongoDB driver rejects minVersion as a MongoClient option. A Node
       // secure context preserves CA, mTLS material and the minimum protocol.
       ...(tlsActive?{tls:true,rejectUnauthorized:true,secureContext:createSecureContext({ca:tls.ca,cert:tls.cert,key:tls.key,minVersion:'TLSv1.2'})}:{}),
       ...(tlsActive&&config.tls.servername?{...(isIP(config.tls.servername)?{}:{servername:config.tls.servername}),checkServerIdentity:(_host:string,certificate:Parameters<typeof checkServerIdentity>[1])=>checkServerIdentity(config.tls.servername!,certificate)}:{})
@@ -28,7 +29,9 @@ export async function openMongoClient(config:ConnectionConfig,transport:Connecti
     try{
       await client.connect()
       // Require a real authenticated operation, not just a topology handshake.
-      await client.db(config.database||'admin').command({ping:1},{timeoutMS:config.connectTimeoutMs})
+      // Driver 7.8 removed timeoutMS behavior. Bound the authenticated probe
+      // separately from the connection and socket stage timeouts above.
+      await client.db(config.database||'admin').command({ping:1,maxTimeMS:connectTimeoutMs},{signal:AbortSignal.timeout(connectTimeoutMs)})
       return client
     }catch(error){await client.close().catch(()=>{});throw error}
 }

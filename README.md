@@ -6,7 +6,7 @@ Formerly DB EX; the repository and product name changed, while existing profiles
 
 本地优先的桌面数据库工具，统一管理 **MySQL、MariaDB、MongoDB、Redis、SQLite、ClickHouse**；B14 开发候选加入 **PostgreSQL、Oracle、SQL Server、达梦 DM、GaussDB、崖山 YashanDB** 的独立适配器。基于 Electron、Vue 3、TypeScript 与 Monaco，不依赖账号、云端服务或遥测。
 
-已发布版本及最新下载以 [Releases](https://github.com/xzcode/ex-db/releases) 为准。当前代码版本为 **1.2.6**（开发候选），修复 macOS 图标重复套框，新增 MySQL/MariaDB 与 MongoDB 表格行内新增记录功能及数据格右键菜单，保留现有 EX Brand 图标及 Windows/Linux 资源。
+已发布版本及最新下载以 [Releases](https://github.com/xzcode/ex-db/releases) 为准。当前代码版本为 **1.2.6**（开发候选），包含 B1–B14 的工作区、管理、模型、自动化及原生数据库扩展。本轮继续完成 MongoDB 7 驱动迁移、依赖维护和默认模式目录修复；具体范围见 [B14 发布前维护](docs/B14_RELEASE_READINESS.md)，提交对应的检查和候选包见 [PR #29](https://github.com/xzcode/ex-db/pull/29)。
 
 v1.2.4 发行要求同提交的七组工作流、44 项必需检查，包括三平台新版构建和实际启动；仅本次品牌更名豁免旧版安装升级测试，后续版本的升级测试机制保留。范围与门槛见 [v1.2.4 发行说明](docs/RELEASE_v1.2.4.md)、[对象设计器说明](docs/OBJECT_DESIGN.md) 和 [路线图](docs/ROADMAP.md)。macOS ARM64 使用 ad-hoc 签名、未经公证；Windows x64 未商业代码签名。
 
@@ -75,7 +75,7 @@ v1.2.2 还修复 Redis 成员读取达到显示预算时的续页位置：List/S
 
 ## 开发运行
 
-要求 Node.js **22.18+**、npm，以及相应平台的 Electron 桌面运行依赖。崖山连接另需本机 Java 8+ JRE；达梦驱动须按厂商许可单独安装并选择目录。其他新增驱动随应用打包。[驱动配置与兼容边界](docs/B14_DATABASE_ENGINES.md#连接设置)。
+开发和打包要求 Node.js **22.22.2+（22.x）**、**24.15.0+（24.x）** 或 **26+**、npm，以及相应平台的 Electron 桌面运行依赖。该范围与已修复的 node-gyp 工具链一致；使用安装包不需要另外安装 Node.js。崖山连接另需本机 Java 8+ JRE；达梦驱动须按厂商许可单独安装并选择目录。其他新增驱动随应用打包。[驱动配置与兼容边界](docs/B14_DATABASE_ENGINES.md#连接设置)。
 
 ```bash
 git clone https://github.com/xzcode/ex-db.git

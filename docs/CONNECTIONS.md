@@ -48,13 +48,17 @@
 
 ## MongoDB
 
+当前使用 MongoDB Node.js 驱动 **7.10.1**，驱动最低支持 MongoDB Server **4.4**。本轮真实服务器验收覆盖 7 / 8；最低支持版本不等于本轮逐版本实测。已有 Server 4.2 或更早版本的连接需先核对兼容性，应用不会自动升级服务器。官方 7.x 的 AWS 认证方式有独立变更，本轮未新增或验证 MONGODB-AWS 专用集成。
+
 可使用字段配置或 `mongodb://` / `mongodb+srv://` URI。完整 URI 加密保存，连接列表及编辑回读均不返回其内容。URI 和字段配置不要混用不同认证信息；使用 URI 时驱动采用 URI 内认证配置。
 
 拓扑模式有 `auto`、`direct`、`discover`：**自动模式下仅填写一个主机（未配置 Replica Set 或 URI）时，默认直连该端点**，不尝试连接服务器向外宣告的其他副本集成员，适合公网端口映射或只暴露单个入口的 SSH；明确填写 Replica Set 名称或多个种子节点时保留驱动自动发现。完整 URI 仍优先采用 URI 内的拓扑选项。需要高可用故障转移时请选“副本集发现”，确保所有成员都可达。旧连接配置中的 `mongoDirect=true` 继续表示强制直连。启用 SSH/代理时，应用建立一个带随机会话认证的 loopback SOCKS5 入口，驱动发现的成员继续经过相同传输路径。发现成员的 DNS 名称与端口必须对最终出口可达；本轮没有任意 NAT 地址映射表。
 
 SRV/TXT 发现由本机 DNS 执行。仅在跳板机内部可解析的 SRV 名称，需要改用显式种子列表或配置本机可用的 DNS；代理不会自动代理 SRV 查询。
 
-URI 禁止 `tlsInsecure`、无效证书/主机名放行、代理覆盖以及绕过表单的证书文件路径。 MongoDB URI 通过 `tls=true` / `ssl=true` 启用 TLS、或 SRV URI 默认启用 TLS 时，EX DB 也会读取 TLS 页面填写的 CA、客户端证书和私钥路径，即使未额外勾选 TLS 开关；仍会强制验证证书链与主机名。TLS 表单启用时拒绝 URI 的 `tls=false` / `ssl=false` 冲突。
+URI 禁止 `tlsInsecure`、无效证书/主机名放行、代理覆盖以及绕过表单的证书文件路径。新版驱动的 `srvAllowedHostsSuffix` / `srvHostValidator` 也不能通过连接 URI 放宽默认 SRV 域名边界，此校验同样适用于导入的连接。MongoDB URI 通过 `tls=true` / `ssl=true` 启用 TLS、或 SRV URI 默认启用 TLS 时，EX DB 也会读取 TLS 页面填写的 CA、客户端证书和私钥路径，即使未额外勾选 TLS 开关；仍会强制验证证书链与主机名。TLS 表单启用时拒绝 URI 的 `tls=false` / `ssl=false` 冲突。
+
+驱动 7.8 起 `timeoutMS` 不再提供计时保证。连接使用独立的连接、选服、池等待和 socket 超时；认证 ping 使用连接预算内的 AbortSignal 和 `maxTimeMS`，可选集合统计保留每项 1.2 秒、整体 4.5 秒预算。长传输保留用户取消和阶段超时，不新增整个任务 30 秒限制。
 
 副本集选主或瞬时网络故障时，驱动可在操作时间预算内重新选择节点并安全重试明确可重试的读取；总操作仍受 30 秒上限与取消信号约束。写入自动重试保持关闭，不确定的写入结果需要用户核对后重新发起。此机制不保证所有游标阶段都能恢复，也不保证跨次读取构成一致快照。
 

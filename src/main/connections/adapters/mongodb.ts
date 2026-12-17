@@ -51,7 +51,10 @@ export const mongoAdapter:DatabaseAdapter={
             while(cursor<targets.length&&!context.signal?.aborted&&Date.now()<deadline){
               const node=targets[cursor++]!
               try{
-                const stats=await client.db(database).command({collStats:node.entity,scale:1},{signal:context.signal,timeoutMS:Math.min(1200,Math.max(1,deadline-Date.now())),raw:false,promoteValues:true,promoteLongs:false})
+                const budget=Math.min(1200,Math.max(1,deadline-Date.now()))
+                const deadlineSignal=AbortSignal.timeout(budget)
+                const signal=context.signal?AbortSignal.any([context.signal,deadlineSignal]):deadlineSignal
+                const stats=await client.db(database).command({collStats:node.entity,scale:1,maxTimeMS:budget},{signal,raw:false,promoteValues:true,promoteLongs:false})
                 node.metrics=metrics(metric('文档数',stats.count),metric('已固定',stats.capped,'boolean'),metric('数据大小',stats.size,'bytes'),metric('对象的平均大小',stats.avgObjSize,'bytes'),metric('存储大小',stats.storageSize,'bytes'))
               }catch{/* unavailable metadata is represented by an empty cell */}
             }

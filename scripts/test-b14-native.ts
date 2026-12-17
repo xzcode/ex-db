@@ -59,7 +59,33 @@ try {
   const momentType = kind === 'sqlserver' ? 'DATETIME2(7)' : 'TIMESTAMP(6)'
   await sql(`CREATE TABLE ${qualified} (${quote('id')} ${idType} PRIMARY KEY, ${quote('amount')} DECIMAL(38,9), ${quote('note')} ${noteType}, ${quote('moment')} ${momentType})`, [], true)
   created = true
-  assert((await manager.roots(sessionId)).some(node => node.database === schema))
+  const initialRoots = await manager.roots(sessionId)
+  assert.equal(initialRoots[0]?.database, schema)
+  if (kind === 'postgresql' || kind === 'sqlserver') {
+    // Provision a disposable second schema through the trusted fixture client.
+    // The application must discover it even when a default schema is configured.
+    const alternate = 'dbex_schema_' + randomBytes(5).toString('hex')
+    const fixture = await openExtendedSql({ config, transport: proxyTransport, tls: await loadConnectionTls(config) })
+    const fixtureSql = (sql: string) => fixture.query({ sql, maxRows: 1, maxBytes: 4096, timeoutMs: 30000 })
+    let schemaCreated = false, tableCreated = false
+    try {
+      await fixtureSql('CREATE SCHEMA ' + quote(alternate)); schemaCreated = true
+      await fixtureSql(`CREATE TABLE ${quote(alternate)}.${quote(table)} (${quote('id')} INTEGER PRIMARY KEY)`); tableCreated = true
+      await fixtureSql(`INSERT INTO ${quote(alternate)}.${quote(table)} (${quote('id')}) VALUES (42)`)
+      const roots = await manager.roots(sessionId)
+      assert.equal(roots[0]?.database, schema)
+      assert(roots.some(node => node.database === alternate))
+      assert((await manager.children(sessionId, alternate)).some(node => node.entity === table))
+      const other = await manager.execute(sessionId, { action: 'mysql.browse', database: alternate, entity: table, filter: newBrowseFilter(), offset: 0, limit: 1 })
+      assert.equal(String(other.rawRows?.[0]?.id), '42')
+      console.log(`${kind}: configured default preserves other visible schemas and browses their actual objects`)
+    } finally {
+      try {
+        if (tableCreated) await fixtureSql('DROP TABLE ' + quote(alternate) + '.' + quote(table))
+        if (schemaCreated) await fixtureSql('DROP SCHEMA ' + quote(alternate))
+      } finally { await fixture.close() }
+    }
+  }
   assert((await manager.children(sessionId, schema)).some(node => node.entity === table && node.kind === 'table'))
   const structure = await manager.execute(sessionId, { action: 'mysql.structure', ...target })
   assert.deepEqual(structure.primaryKeys, ['id'])

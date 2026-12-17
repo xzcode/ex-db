@@ -95,7 +95,9 @@ export function validateConnection(value: unknown, allowMissingSecrets = false):
     const query = new URLSearchParams(uri.includes('?') ? uri.slice(uri.indexOf('?') + 1) : '')
     for (const [key, val] of query) {
       const k = key.toLowerCase()
-      if ((['tlsinsecure', 'tlsallowinvalidcertificates', 'tlsallowinvalidhostnames'].includes(k) && val.toLowerCase() !== 'false') || k.startsWith('proxy')) throw new Error('INVALID_CONNECTION: URI 不允许跳过 TLS 校验或覆盖代理配置')
+      // Driver 7.8 added SRV overrides. Keep the driver's default domain
+      // boundary for saved/imported URIs as well as interactive profiles.
+      if ((['tlsinsecure', 'tlsallowinvalidcertificates', 'tlsallowinvalidhostnames'].includes(k) && val.toLowerCase() !== 'false') || k.startsWith('proxy') || ['srvallowedhostssuffix', 'srvhostvalidator'].includes(k)) throw new Error('INVALID_CONNECTION: URI 不允许跳过 TLS/SRV 校验或覆盖代理配置')
       if (['tlscafile', 'tlscertificatekeyfile', 'tlscrlfile'].includes(k)) throw new Error('INVALID_CONNECTION: 请在 TLS 页配置证书路径')
       if (v.tls && (v.tls as TlsOptions).enabled && ['ssl', 'tls'].includes(k) && val.toLowerCase() === 'false') throw new Error('INVALID_CONNECTION: URI 与 TLS 配置冲突')
     }

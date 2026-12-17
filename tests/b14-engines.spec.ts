@@ -101,6 +101,50 @@ test('B14 connection picker exposes six native engines and preserves database, o
  }
 })
 
+test('native default schema keeps business schemas visible and preserves the selected query scope across refresh',async({page})=>{
+ await installNativeBridge(page)
+ await page.addInitScript(()=>{
+  const w=window as any,roots=w.dbex.roots,children=w.dbex.children
+  // The native backend owns schema discovery and default-first ordering. This
+  // fixture exercises the renderer's consumption of that complete IPC result.
+  w.dbex.roots=async(id:string)=>{
+   if(id!=='native-postgresql')return roots(id)
+   w.__dbexCalls.push({action:'roots',sessionId:id})
+   return ['public','business'].map(schema=>({id:id+'-'+schema,label:schema,kind:'database',database:schema}))
+  }
+  w.dbex.children=async(id:string,database:string,category?:string)=>{
+   if(id==='native-postgresql')w.__dbexCalls.push({action:'children',sessionId:id,database})
+   return children(id,database,category)
+  }
+ })
+ await page.goto('/')
+ expect(await page.evaluate(async()=>(await (window as any).dbex.listConnections()).find((c:any)=>c.id==='native-postgresql').sqlOptions.schema)).toBe('public')
+ await page.locator('.connection-item').filter({hasText:'PostgreSQL Native'}).getByTitle('连接',{exact:true}).click()
+ const tree=page.locator('.resource-list[data-active-session="true"]'),schemas=tree.locator('[data-object-kind="database"]')
+ await expect(schemas.locator('span.ellipsis')).toHaveText(['public','business'])
+ await page.keyboard.press('ControlOrMeta+Shift+Q')
+ const query=page.locator('.saved-query-editor:visible')
+ await expect(query.locator('.query-context-label')).toHaveText('PostgreSQL Native / public')
+ await replaceSql(page,'SELECT $1 AS answer;')
+ await query.getByLabel('SQL 参数 JSON 数组',{exact:true}).fill('["default scope"]')
+ await query.getByRole('button',{name:'运行选中 / 全部',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=>(window as any).__dbexCalls.filter((c:any)=>c.action==='mysql.query').at(-1))).toMatchObject({sessionId:'native-postgresql',database:'public',parameters:['default scope']})
+ await tree.locator('[data-node-id="native-postgresql-business"]').click()
+ await tree.locator('[data-object-kind="table"]').filter({hasText:'users'}).click()
+ await expect.poll(()=>page.evaluate(()=>(window as any).__dbexCalls.filter((c:any)=>c.action==='mysql.browse').at(-1))).toMatchObject({sessionId:'native-postgresql',database:'business',entity:'users'})
+ await page.keyboard.press('ControlOrMeta+Shift+Q')
+ await expect(query.locator('.query-context-label')).toHaveText('PostgreSQL Native / business')
+ await replaceSql(page,'SELECT $1 AS answer;')
+ await query.getByLabel('SQL 参数 JSON 数组',{exact:true}).fill('["business scope"]')
+ await query.getByRole('button',{name:'运行选中 / 全部',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=>(window as any).__dbexCalls.filter((c:any)=>c.action==='mysql.query').at(-1))).toMatchObject({sessionId:'native-postgresql',database:'business',parameters:['business scope']})
+ await page.locator('.connection-item').filter({hasText:'PostgreSQL Native'}).click({button:'right'})
+ await page.locator('.connection-context-menu').getByRole('button',{name:'刷新数据库',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=>(window as any).__dbexCalls.filter((c:any)=>c.action==='roots'&&c.sessionId==='native-postgresql').length)).toBeGreaterThan(1)
+ await expect(schemas.locator('span.ellipsis')).toHaveText(['public','business'])
+ await expect(query.locator('.query-context-label')).toHaveText('PostgreSQL Native / business')
+})
+
 test('native file transfer exposes supported formats, append imports and protects identity fields from preset mappings',async({page})=>{
  await installNativeBridge(page)
  await page.addInitScript(()=>{

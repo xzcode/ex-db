@@ -81,10 +81,14 @@ export class ExtendedSqlOperations {
   }
   async roots(context:OperationContext):Promise<ExplorerNode[]>{
     checkAborted(context.signal)
-    if(this.config.sqlOptions?.schema){const schema=this.schema(this.config.sqlOptions.schema);return [{id:'schema:'+schema,label:schema,kind:'database',database:schema,readOnly:this.protectedSchema(schema)}]}
+    const preferred=this.config.sqlOptions?.schema?this.schema(this.config.sqlOptions.schema):undefined
     return this.read(async()=>{
       const data=await this.query(schemaCatalogSql(this.kind),[],context.signal,2000)
-      return this.complete(data,'模式目录').map(row=>this.schema(row[0])).filter((name,index,all)=>all.indexOf(name)===index).map(schema=>({id:'schema:'+schema,label:schema,kind:'database' as const,database:schema,readOnly:this.protectedSchema(schema)}))
+      const schemas=[...new Set(this.complete(data,'模式目录').map(row=>this.schema(row[0])))]
+      // A default schema sets the initial workspace location, not a catalog
+      // filter. Keep the server's visible schemas and prefer an existing default.
+      if(preferred&&schemas.includes(preferred)){schemas.splice(schemas.indexOf(preferred),1);schemas.unshift(preferred)}
+      return schemas.map(schema=>({id:'schema:'+schema,label:schema,kind:'database' as const,database:schema,readOnly:this.protectedSchema(schema)}))
     })
   }
   async catalog(schemaInput:string,context:OperationContext):Promise<ExplorerNode[]>{

@@ -13,7 +13,7 @@ const canonical = (value: unknown) => BSON.EJSON.stringify(value, { relaxed: fal
 const notPrimary = { ok: 0, code: 13435, codeName: 'NotPrimaryNoSecondaryOk', errmsg: 'not primary and secondaryOk=false' }
 
 /** A bounded local wire fixture exercises the actual driver, not mocked cursors. */
-async function mongoWire(handler: (command: Document) => Document, helloOverride: Document = {}) {
+async function mongoWire(handler: (command: Document) => Document | undefined, helloOverride: Document = {}) {
   const sockets = new Set<Socket>()
   const errors: Error[] = []
   let address = ''
@@ -54,6 +54,7 @@ async function mongoWire(handler: (command: Document) => Document, helloOverride
                 ...helloOverride,
               }
             : handler(command)
+          if (reply === undefined) continue // Simulate a stalled command, retaining a live socket.
           const bson = BSON.serialize(reply)
           const header = Buffer.alloc(opcode === 2004 ? 36 : 21)
           header.writeInt32LE(header.length + bson.length, 0)
@@ -189,6 +190,45 @@ test('a single advertised MongoDB seed is reachable in auto/direct mode even if 
       /MONGO_(?:DNS_FAILED|TOPOLOGY_FAILED|TIMEOUT|SERVER_SELECTION_FAILED)|CONNECTION_FAILED/,
       'Explicit discovery must not secretly fall back to a single endpoint',
     )
+    assert.deepEqual(fixture.errors, [])
+  } finally {
+    await manager.closeAll()
+    await fixture.close()
+  }
+})
+
+test('Mongo authenticated probe and optional statistics retain short deadlines after timeoutMS removal', { timeout: 10_000 }, async () => {
+  let stallPing = true
+  let pings = 0
+  let statistics = 0
+  const fixture = await mongoWire(command => {
+    if (command.ping) { pings++; return stallPing ? undefined : { ok: 1 } }
+    if (command.listCollections) return { ok: 1, cursor: { id: BSON.Long.ZERO, ns: 'fixture.$cmd.listCollections', firstBatch: [{ name: 'records', type: 'collection' }] } }
+    if (command.collStats) { statistics++; return undefined }
+    return { ok: 1 }
+  })
+  const endpoint = new URL(fixture.uri)
+  const manager = new SessionManager()
+  const config: ConnectionConfig = {
+    name: 'isolated MongoDB deadline fixture', kind: 'mongodb',
+    host: endpoint.hostname, port: Number(endpoint.port), database: 'fixture',
+    ssh: { enabled: false, host: '', port: 22, username: '', authMode: 'agent' },
+    tls: { enabled: false }, connectTimeoutMs: 1000,
+  }
+  try {
+    const started = Date.now()
+    await assert.rejects(manager.connect(config), /^Error: MONGO_TIMEOUT:/)
+    assert.ok(Date.now() - started < 4000, 'the probe deadline must precede the 30-second socket timeout')
+    assert.equal(pings, 1)
+    stallPing = false
+    const session = await manager.connect(config)
+    const statisticsStarted = Date.now()
+    const nodes = await manager.children(session.id, 'fixture', 'collections', true)
+    assert.ok(Date.now() - statisticsStarted < 4000, 'unavailable statistics must not hold up the catalog')
+    assert.equal(statistics, 1)
+    assert.equal(nodes.length, 1)
+    assert.equal(nodes[0].entity, 'records')
+    assert.equal(nodes[0].metrics, undefined)
     assert.deepEqual(fixture.errors, [])
   } finally {
     await manager.closeAll()

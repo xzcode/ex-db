@@ -338,7 +338,7 @@
   "MONGO_DNS_FAILED: MongoDB 地址无法解析。请检查主机名、本机 DNS；mongodb+srv 需要本机能够查询 SRV/TXT 记录。": "MONGO_DNS_FAILED: MongoDB होस्ट रिज़ॉल्व नहीं हुआ। होस्टनेम और स्थानीय DNS जाँचें; mongodb+srv को SRV/TXT लुकअप चाहिए।",
   "MONGO_CONNECTION_REFUSED: MongoDB 端口拒绝连接。请确认地址、端口、mongod 监听地址和防火墙；未开启 SSH 时 127.0.0.1 指向本机；启用 SSH 时则指向最终 SSH 出口主机。": "MONGO_CONNECTION_REFUSED: होस्ट, पोर्ट, mongod लिसन एड्रेस और फ़ायरवॉल जाँचें। SSH पर 127.0.0.1 अंतिम SSH होस्ट है, अन्यथा अपना कंप्यूटर।",
   "MONGO_TLS_FAILED: MongoDB TLS 握手或证书校验失败。请检查服务器是否要求 TLS，以及 CA、证书主机名与证书有效期。": "MONGO_TLS_FAILED: TLS हैंडशेक या सर्टिफ़िकेट सत्यापन विफल। TLS आवश्यकता, CA, होस्टनेम और वैधता जाँचें।",
-  "MONGO_VERSION_UNSUPPORTED: MongoDB 服务端版本可能太旧，当前 EX DB 的 MongoDB 驱动要求 MongoDB 4.2 或更新版本。请核对服务端版本（不用修改服务器即可先用 Navicat 查看）。": "MONGO_VERSION_UNSUPPORTED: MongoDB सर्वर पुराना हो सकता है। ड्राइवर को MongoDB 4.2 या नया चाहिए।",
+  "MONGO_VERSION_UNSUPPORTED: MongoDB 服务端版本可能太旧，当前 EX DB 的 MongoDB 驱动要求 MongoDB 4.4 或更新版本。请核对服务端版本（不用修改服务器即可先用 Navicat 查看）。": "MONGO_VERSION_UNSUPPORTED: MongoDB सर्वर पुराना हो सकता है। ड्राइवर को MongoDB 4.4 या नया चाहिए।",
   "MONGO_URI_INVALID: MongoDB URI 格式无效。请使用 mongodb:// 或 mongodb+srv://，并对用户名、密码中的特殊字符做 URL 编码。": "MONGO_URI_INVALID: अमान्य MongoDB URI। mongodb:// या mongodb+srv:// लें और क्रेडेंशियल के विशेष वर्ण URL-एन्कोड करें।",
   "MONGO_TOPOLOGY_FAILED: 无法选择 MongoDB 副本集节点。请核对副本集名称及成员对当前网络/SSH 出口的可达性；单节点管理可尝试“直连”模式。": "MONGO_TOPOLOGY_FAILED: रिप्लिका सेट सदस्य नहीं चुन सका। नाम और नेटवर्क/SSH से पहुँच जाँचें। एक नोड के लिए डायरेक्ट मोड आज़माएँ।",
   "MONGO_TIMEOUT: MongoDB 连接超时。请检查目标端口、网络/SSH/代理、防火墙及副本集节点可达性；必要时适当提高连接超时。": "MONGO_TIMEOUT: कनेक्शन टाइमआउट। पोर्ट, नेटवर्क, SSH, प्रॉक्सी, फ़ायरवॉल और रिप्लिका पहुँच जाँचें। जरूरत पर टाइमआउट बढ़ाएँ।",

@@ -1,0 +1,62 @@
+name: Dependency readiness and MongoDB compatibility
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - 'package.json'
+      - 'package-lock.json'
+      - 'src/main/connections/**'
+      - 'src/main/operations/mongo*'
+      - 'src/main/migration/mongo*'
+      - 'tests/mongo*'
+      - 'tests/connection-security.test.ts'
+      - 'scripts/test-m11-*'
+      - 'scripts/test-m12-*'
+      - '.github/workflows/dependency-readiness.yml'
+  push:
+    branches: [master]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: dependency-readiness-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  audit:
+    name: Production audit and high-severity dependency gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      - run: npm audit --omit=dev --audit-level=moderate
+      - run: npm audit --audit-level=high
+  mongo:
+    name: MongoDB driver 7 (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['mongo:7', 'mongo:8.0']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      - run: npx tsc --noEmit -p tsconfig.m11.json
+      - name: Real MongoDB routes, TLS, native operations, migration and files
+        env:
+          IMAGE: ${{ matrix.image }}
+          DBEX_M12_MIGRATION: '1'
+        run: bash scripts/test-m11-engine-docker.sh mongodb "$IMAGE"

@@ -37,6 +37,24 @@ class RecordingConnection implements NativeSqlConnection {
 const read={writable:false,confirmed:false},write={writable:true,confirmed:true}
 const browse=(limit=100):MysqlOperation=>({action:'mysql.browse',database:'public',entity:'items',offset:0,limit,filter:{join:'and',groups:[],sort:[]}})
 const original={id:'1',name:'Original',balance:'12345678901234567890.123'}
+test('B14 default schema prioritizes the workspace without hiding other visible schemas',async()=>{
+  for(const kind of ['postgresql','oracle','sqlserver','dm','gaussdb','yashandb'] as const){
+    const native=new RecordingConnection();native.kind=kind
+    native.query=async request=>{native.requests.push(request);return data(['schema'],[['business'],['preferred'],['business']])}
+    const ops=new ExtendedSqlOperations(native,{...cfg(kind),sqlOptions:{schema:'preferred'}})
+    assert.deepEqual((await ops.roots(read)).map(node=>node.database),['preferred','business'])
+    assert.equal(native.requests.length,1);assert.equal(native.requests[0]!.maxRows,2000)
+    assert.deepEqual(native.events,['BEGIN READ ONLY','ROLLBACK'])
+  }
+})
+test('B14 unavailable defaults do not create phantom roots or bypass incomplete metadata',async()=>{
+  const native=new RecordingConnection()
+  native.query=async request=>{native.requests.push(request);return data(['schema'],[['business']])}
+  const ops=new ExtendedSqlOperations(native,{...cfg(),sqlOptions:{schema:'missing'}})
+  assert.deepEqual((await ops.roots(read)).map(node=>node.database),['business'])
+  native.query=async()=>({...data(['schema'],[['missing']]),truncated:true})
+  await assert.rejects(()=>ops.roots(read),/METADATA_INCOMPLETE/)
+})
 test('B14 schema/catalog/structure reads use native metadata and rollback read-only transactions',async()=>{
   const native=new RecordingConnection(),ops=new ExtendedSqlOperations(native,cfg())
   assert.equal((await ops.roots(read))[0]!.database,'public')
