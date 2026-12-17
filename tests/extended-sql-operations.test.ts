@@ -108,3 +108,45 @@ test('B14 query policy and parameter precision precede execution and protected s
   assert.equal(native.requests.length,before)
   await assert.rejects(()=>ops.execute({action:'mysql.query',database:'pg_catalog',sql:'DELETE FROM dangerous'},write),/READ_ONLY/)
 })
+test('B14 GaussDB probes its real generated-column catalog before enabling writes',async()=>{
+  class GaussCatalog extends RecordingConnection {
+    override kind='gaussdb' as const
+    supported=true
+    override async query(request:NativeSqlRequest){
+      if(request.sql.startsWith('SELECT c.relname, a.attname')){this.requests.push(request);return data(['relation','attribute'],this.supported?[['pg_attribute','attidentity'],['pg_attrdef','adgencol'],['pg_attrdef','adsrc_on_update']]:[])}
+      if(request.sql.startsWith('SELECT a.attname, a.attidentity')){this.requests.push(request);return data(['name','identity','generated','on_update'],[['id','n','\0',null],['name','\0','s',null],['balance','\0','\0',null]])}
+      return super.query(request)
+    }
+  }
+  const native=new GaussCatalog(),ops=new ExtendedSqlOperations(native,cfg('gaussdb'))
+  const result=await ops.execute({action:'mysql.structure',database:'public',entity:'items'},read)
+  assert.equal(result.rows[0]!.extra,'IDENTITY');assert.equal(result.rows[1]!.extra,'GENERATED');assert.equal(result.objectCapabilities?.insert,true)
+  native.supported=false;native.requests=[]
+  const older=await ops.execute({action:'mysql.structure',database:'public',entity:'items'},read)
+  assert.equal(older.objectCapabilities?.insert,false)
+  assert.equal(native.requests.some(r=>r.sql.startsWith('SELECT a.attname, a.attidentity')),false)
+})
+test('B14 Oracle-family generated metadata is mandatory, including ordinary DM SYSDBA tables',async()=>{
+  for(const kind of ['oracle','dm','yashandb'] as const){
+    class OwnerCatalog extends RecordingConnection {
+      override kind:ExtendedSqlKind=kind
+      complete=true
+      override async query(request:NativeSqlRequest){
+        this.requests.push(request)
+        if(request.sql.startsWith("SELECT table_name, 'BASE TABLE'"))return data(['name','type'],[['ITEMS','BASE TABLE']])
+        if(request.sql.startsWith('SELECT column_name, data_type'))return data(['name','type','nullable','default','length','precision','scale','owner'],[['ID','NUMBER','N',null,22,19,0,null],['NOTE','VARCHAR2','Y',null,200,null,null,null]])
+        if(request.sql.startsWith('SELECT column_name, identity_column'))return data(['name','identity','virtual'],this.complete?[['ID',kind==='yashandb'?'Y':'YES','NO'],['NOTE',kind==='yashandb'?'N':'NO','YES']]:[])
+        if(request.sql.startsWith('SELECT c.NAME, (c.INFO2'))return data(['name','identity','virtual','on_update'],this.complete?[['ID',1,0,0],['NOTE',0,0,64]]:[])
+        if(request.sql.startsWith('SELECT c.column_name FROM all_constraints'))return data(['name'],[['ID']])
+        if(request.sql.startsWith('SELECT i.index_name'))return data([],[])
+        throw Error('Unexpected owner-catalog fixture query')
+      }
+    }
+    const native=new OwnerCatalog(),ops=new ExtendedSqlOperations(native,cfg(kind)),database=kind==='dm'?'SYSDBA':'APP'
+    const result=await ops.execute({action:'mysql.structure',database,entity:'ITEMS'},read)
+    assert.equal(result.rows[0]!.extra,'IDENTITY',kind);assert.equal(result.rows[1]!.extra,'GENERATED',kind);assert.equal(result.objectCapabilities?.insert,true,kind)
+    native.complete=false
+    const incomplete=await ops.execute({action:'mysql.structure',database,entity:'ITEMS'},read)
+    assert.equal(incomplete.objectCapabilities?.insert,false,kind);assert.equal(incomplete.objectCapabilities?.update,false,kind)
+  }
+})

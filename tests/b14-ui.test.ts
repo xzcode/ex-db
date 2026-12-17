@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {newDatabasePalette,databaseTypeColor} from '../src/shared/database-palette'
 import {gridCellSpec,fieldCellSpec,prepareGridEdits} from '../src/shared/grid-edit'
 import {newSqlInsertFields,prepareSqlInsert} from '../src/shared/sql-insert-draft'
+import {duplicateInsertDraft,prepareInsertBatch} from '../src/shared/grid-insert-batch'
 import type {OperationResult} from '../src/shared/types'
 import {normalizeRecoveryDraft,recoveryKey} from '../src/shared/preferences'
 import {extendedSqlKinds} from '../src/shared/extended-sql'
@@ -10,11 +11,12 @@ import {newConnectionConfig,prepareConnection,initialAuth,defaultPorts} from '..
 import {databaseCapabilities} from '../src/shared/database-capabilities'
 import {canCreateObject,canDesignObject,protectedDatabase} from '../src/shared/database-admin'
 import {catalogInspection} from '../src/shared/catalog-inspection'
-import {objectMenu} from '../src/shared/object-menu'
+import {objectMenu,batchObjectMenu} from '../src/shared/object-menu'
 import {normalizeQueryScope,normalizeQueryDraft,portableQuery,readPortableQuery,type SavedQuery} from '../src/shared/saved-query'
 import {quoteSqlUi,sqlParameterHint,initialSql} from '../src/renderer/sql-engine-ui'
 import {inferMetadataTable,inferMetadataReferences,inferCteMetadata} from '../src/renderer/metadata-completion'
 import {translate} from '../src/shared/i18n'
+import {nativeMigration,migrationStructureAvailable,migrationUiMode,migrationUiPolicies,migrationObjectEligible,nativeMigrationRequestAllowed} from '../src/renderer/migration-ui'
 
 test('B14 profile forms use engine identifiers and strip inactive Mongo connection state',()=>{
  const ports={postgresql:5432,oracle:1521,sqlserver:1433,dm:5236,gaussdb:8000,yashandb:1688}
@@ -55,8 +57,10 @@ test('B14 visible native commands keep raw SQL and scalar data operations separa
   assert.equal(canCreateObject(kind,node),false);assert.equal(canDesignObject(kind,node),false)
   assert.deepEqual(catalogInspection(kind,node),{action:'mysql.inspect',database:'app',entity:'users'})
   const commands=objectMenu(kind,node,true).map(command=>command.action)
-  for(const action of ['query','structure','inspect','import','export'])assert.ok(commands.includes(action as never),kind+': '+action)
-  for(const action of ['create-table','design-table','rename-table','batch-drop','schema-model','data-search','mysql-backup'])assert.ok(!commands.includes(action as never),kind+': '+action)
+  for(const action of ['query','structure','inspect','import','export','transfer-data'])assert.ok(commands.includes(action as never),kind+': '+action)
+  for(const action of ['create-table','design-table','rename-table','batch-drop','schema-model','data-search','mysql-backup','sync-structure'])assert.ok(!commands.includes(action as never),kind+': '+action)
+  const batch=batchObjectMenu(kind,[node,{...node,id:'other',entity:'other'}],true,false).map(command=>command.action)
+  assert.ok(batch.includes('transfer-data'));assert.ok(!batch.includes('sync-structure'))
  }
  for(const kind of ['postgresql','gaussdb'] as const)for(const schema of ['pg_catalog','information_schema','pg_toast','pg_temp_2'])assert.ok(protectedDatabase(kind,schema))
  assert.ok(protectedDatabase('sqlserver','SYS'));assert.ok(protectedDatabase('oracle','SYSTEM'));assert.ok(protectedDatabase('yashandb','SYS'))
@@ -119,4 +123,50 @@ test('SQL Server timestamp coloring follows its binary type, not its datetime sp
  assert.equal(databaseTypeColor('sqlserver',palette,'TIMESTAMP'),databaseTypeColor('sqlserver',palette,'BINARY'))
  assert.equal(databaseTypeColor('sqlserver',palette,'DATETIME2(7)'),databaseTypeColor('postgresql',palette,'TIMESTAMP(9)'))
  assert.notEqual(databaseTypeColor('sqlserver',palette,'TIMESTAMP'),databaseTypeColor('sqlserver',palette,'DATETIME2(7)'))
+})
+
+test('native record duplication protects unsupported values before opening a draft and preserves SQL Server BIT scalars',()=>{
+ const row={id:'42',flag:true,amount:'9007199254740993.0000001',calculated:'99'}
+ const result:OperationResult={columns:Object.keys(row),rows:[{id:'42',flag:'true',amount:row.amount,calculated:'99'}],rawRows:[row]}
+ const structure:OperationResult={columns:['name','type','extra'],rows:[{name:'id',type:'BIGINT',extra:'IDENTITY',nullable:'false'},{name:'flag',type:'BIT',extra:'',nullable:'false'},{name:'amount',type:'DECIMAL(38,7)',extra:'',nullable:'false'},{name:'calculated',type:'INTEGER',extra:'COMPUTED',nullable:'false'}]}
+ const copied=duplicateInsertDraft(result,structure,'sqlserver',['id'],0)
+ assert.equal(copied.find(f=>f.name==='id')?.mode,'default')
+ assert.equal(copied.find(f=>f.name==='calculated')?.mode,'default')
+ const batch=prepareInsertBatch([copied],'sqlserver')
+ assert.equal(batch.kind,'sql')
+ if(batch.kind==='sql')assert.deepEqual({...batch.rows[0]!.values},{flag:true,amount:row.amount})
+ for(const [kind,type,value,binary] of [['oracle','BLOB',undefined,'AA=='],['postgresql','JSONB','{"n":1}',undefined],['sqlserver','ROWVERSION',undefined,'AA==']] as const){
+  const snapshot:OperationResult={columns:['id','value'],rows:[{id:'42',value:'preview'}],rawRows:[{id:'42',...(value===undefined?{}:{value})}],...(binary?{binaryCells:[{value:binary}]}:{})}
+  const metadata:OperationResult={columns:['name','type','extra'],rows:[{name:'id',type:'BIGINT',extra:'IDENTITY'},{name:'value',type,extra:'',nullable:'true'}]}
+  assert.throws(()=>duplicateInsertDraft(snapshot,metadata,kind,['id'],0),/GRID_INSERT/)
+ }
+})
+
+test('native transfer UI exposes existing tables and append data while legacy engine defaults remain available',()=>{
+ const request={source:{connectionId:'source',database:'app'},target:{connectionId:'target',database:'other'},mode:'data' as const,objects:['users']}
+ for(const kind of extendedSqlKinds){
+  assert.equal(nativeMigration(kind,'mysql'),true)
+  assert.equal(migrationStructureAvailable(kind),false)
+  assert.equal(migrationUiMode('structure-data',kind),'data')
+  assert.equal(migrationUiMode('structure-data','mysql',kind),'data')
+  assert.deepEqual(migrationUiPolicies(kind,'mysql'),['append'])
+  assert.deepEqual(migrationUiPolicies('mysql',kind),['append'])
+  assert.ok(migrationObjectEligible(kind,{name:'users',type:'BASE TABLE',engine:kind}))
+  assert.equal(migrationObjectEligible(kind,{name:'users',type:'VIEW',engine:kind}),false)
+  assert.equal(migrationObjectEligible(kind,{name:'users',type:'BASE TABLE',engine:kind},'schema'),false)
+  assert.ok(nativeMigrationRequestAllowed(request,kind,'mysql'))
+  assert.equal(nativeMigrationRequestAllowed({...request,mode:'schema'},kind,'mysql'),false)
+  assert.equal(nativeMigrationRequestAllowed({...request,policy:'replace'},'mysql',kind),false)
+  assert.equal(nativeMigrationRequestAllowed({...request,includeDependencies:true},kind,'mysql'),false)
+ }
+ assert.equal(migrationUiMode('structure-data','mysql','mariadb'),'structure-data')
+ assert.equal(migrationUiMode('schema','sqlite','sqlite'),'schema')
+ assert.equal(migrationUiMode('structure-data','redis','redis'),'data')
+ assert.deepEqual(migrationUiPolicies('postgresql','mongodb'),['append'])
+ assert.deepEqual(migrationUiPolicies('mysql','mariadb'),['append','upsert','replace'])
+ assert.deepEqual(migrationUiPolicies('mongodb','mongodb'),['append','upsert'])
+ assert.ok(migrationObjectEligible('mysql',{name:'users',type:'BASE TABLE',engine:'InnoDB'}))
+ assert.equal(migrationObjectEligible('mysql',{name:'users',type:'BASE TABLE',engine:'MyISAM'}),false)
+ assert.ok(migrationObjectEligible('sqlite',{name:'users',type:'BASE TABLE'}))
+ assert.ok(nativeMigrationRequestAllowed({...request,mode:'schema'},'mysql','mysql'))
 })

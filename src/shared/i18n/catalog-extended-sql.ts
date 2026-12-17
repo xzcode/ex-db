@@ -1,4 +1,8 @@
 export const extendedSqlEnglish:Record<string,string>={
+ '模式 / 所有者':'Schema / owner','选择模式 / 所有者':'Select schema / owner','源模式 / 所有者':'Source schema / owner','目标模式 / 所有者':'Target schema / owner',
+ 'MIGRATION_UNSUPPORTED: 原生数据库仅支持向已有表追加传输数据':'MIGRATION_UNSUPPORTED: Native databases support appending data to existing tables only.',
+ '原生数据库仅向已有兼容表追加数据；复杂字段和结构修改需要人工处理。':'Native databases append data to compatible existing tables. Complex fields and schema changes require manual handling.',
+ '原生数据库当前仅提供只读差异比较，不支持差异回写。':'Native databases currently support read-only comparison. Writing differences back is unavailable.',
  '达梦官方驱动目录':'Official Dameng driver directory',
  '达梦官方驱动需单独安装；请选择包含 package.json 的 dmdb 目录。':'Install the official Dameng driver separately, then select the dmdb directory containing package.json.',
  'INVALID_CONNECTION: 请选择包含 package.json 的 dmdb 驱动目录':'INVALID_CONNECTION: Select the dmdb driver directory containing package.json.',
@@ -20,6 +24,10 @@ export const extendedSqlEnglish:Record<string,string>={
  '新增引擎的原生管理功能尚未提供；已保留查询和数据编辑入口。':'Native administration is not available for this engine yet. Query and data editing are available.'
 }
 export const extendedSqlTraditional:Record<string,string>={
+ '模式 / 所有者':'結構描述 / 擁有者','选择模式 / 所有者':'選擇結構描述 / 擁有者','源模式 / 所有者':'來源結構描述 / 擁有者','目标模式 / 所有者':'目標結構描述 / 擁有者',
+ 'MIGRATION_UNSUPPORTED: 原生数据库仅支持向已有表追加传输数据':'MIGRATION_UNSUPPORTED: 原生資料庫僅支援向既有資料表附加傳輸資料',
+ '原生数据库仅向已有兼容表追加数据；复杂字段和结构修改需要人工处理。':'原生資料庫僅向既有相容資料表附加資料；複雜欄位與結構修改需要人工處理。',
+ '原生数据库当前仅提供只读差异比较，不支持差异回写。':'原生資料庫目前僅提供唯讀差異比較，不支援差異回寫。',
  '达梦官方驱动目录':'達夢官方驅動程式目錄',
  '达梦官方驱动需单独安装；请选择包含 package.json 的 dmdb 目录。':'達夢官方驅動程式需另外安裝；請選擇包含 package.json 的 dmdb 目錄。',
  'INVALID_CONNECTION: 请选择包含 package.json 的 dmdb 驱动目录':'INVALID_CONNECTION: 請選擇包含 package.json 的 dmdb 驅動程式目錄',

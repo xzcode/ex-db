@@ -76,6 +76,9 @@ try {
   assert.equal(snapshot.rawRows[0].moment, moment)
   if (kind === 'oracle') {
     const temporal = await openExtendedSql({ config, transport: proxyTransport, tls: await loadConnectionTls(config) })
+    const functionName = 'DBEX_B14_FN_' + randomBytes(5).toString('hex').toUpperCase()
+    const functionTarget = quote(schema) + '.' + quote(functionName)
+    let functionCreated = false
     try {
       // Exercise the actual native TTC values, including offsets and LTZ;
       // preformatting with TO_CHAR would hide lossy driver conversion.
@@ -89,7 +92,34 @@ try {
       assert.deepEqual(values.rows[0], ['2026-12-17 12:34:56', '2026-12-17 12:34:56.123456789',
         '2026-12-17 12:34:56.123456789 +08:00', '2026-12-17 00:01:02.987654321 -03:30', '2026-12-17 04:34:56.123456789'])
       console.log('oracle: native DATE, nanosecond TIMESTAMP, positive/negative timezone offsets and LOCAL TIME ZONE preserved')
-    } finally { await temporal.close() }
+
+      // This function belongs only to the disposable fixture. Oracle can call
+      // it without parentheses, including inside a READ ONLY transaction.
+      await temporal.query({ sql: `CREATE FUNCTION ${functionTarget} RETURN NUMBER IS
+        PRAGMA AUTONOMOUS_TRANSACTION;
+        BEGIN INSERT INTO ${qualified} (${quote('id')}, ${quote('note')}) VALUES (901, 'autonomous fixture'); COMMIT; RETURN 7; END;` })
+      functionCreated = true
+      for (const statement of [`SELECT ${quote(functionName)} FROM DUAL`,
+        `SELECT DISTINCT ${quote(functionName)} FROM DUAL`,
+        `SELECT ${functionTarget} FROM DUAL`,
+        `SELECT 1 AS ${quote(functionName)} FROM DUAL ORDER BY ABS(${quote(functionName)})`]) {
+        await assert.rejects(sql(statement), /SQL_POLICY/)
+      }
+      const rows = async () => Number((await temporal.query({ sql: `SELECT COUNT(*) FROM ${qualified} WHERE ${quote('id')}=901` })).rows[0]?.[0])
+      assert.equal(await rows(), 0)
+      // Verify that the fixture really has side effects and is not merely an
+      // unknown identifier that Oracle itself would reject.
+      await temporal.begin(true)
+      assert.equal((await temporal.query({ sql: `SELECT ${functionTarget} FROM DUAL` })).rows[0]?.[0], '7')
+      await temporal.rollback()
+      assert.equal(await rows(), 1)
+      await temporal.query({ sql: `DELETE FROM ${qualified} WHERE ${quote('id')}=901` })
+      console.log('oracle: actual autonomous no-parentheses function is blocked before dispatch; native READ ONLY alone was proven insufficient')
+    } finally {
+      await temporal.rollback().catch(() => {})
+      if (functionCreated) await temporal.query({ sql: `DROP FUNCTION ${functionTarget}` })
+      await temporal.close()
+    }
   }
   const read = await sql(`SELECT ${quote('note')} FROM ${qualified} WHERE ${quote('id')} = ?`, [exactId])
   assert.equal(read.rows[0]?.note, note)

@@ -4,6 +4,7 @@ import type { OperationContext } from './common'
 import type { NativeSqlConnection, NativeSqlResult } from '../connections/extended-sql-contract'
 import { checkAborted, databaseError, displayCell, emptyResult, MAX_BYTES, MAX_ROWS, MAX_VALUE_BYTES, page, requireWrite, resourceName, sqlRow } from './common'
 import { bindExtendedSql, inspectExtendedSql, nativePlaceholder, quoteExtendedIdentifier } from './extended-sql-policy'
+import {verifyOracleReadReferences} from './extended-sql-read-references'
 import { columnCatalogSql, compileExtendedFilter, indexCatalogSql, oracleFamily, paginateSql, postgresFamily, primaryKeySql, qualified, scalarEditableType, schemaCatalogSql, tableCatalogSql, type NativeMetadata, type NativeMetadataColumn, type NativeMetadataIndex, type SqlPlan } from './extended-sql-dialect'
 
 export const extendedSqlActions=['mysql.query','mysql.browse','mysql.structure','mysql.inspect','mysql.insert','mysql.insertBatch','mysql.update','mysql.updateBatch','mysql.delete','mysql.deleteBatch','mysql.import','mysql.begin','mysql.commit','mysql.rollback'] as const
@@ -255,6 +256,9 @@ export class ExtendedSqlOperations {
     }
     await this.scope(schema,signal)
     if(policy.mode==='read')return this.read(async()=>{
+      await verifyOracleReadReferences(this.kind,bound.sql,schema||this.config.username?.toUpperCase(),async(owner,table)=>{
+        try{return await this.structure(owner,table,signal)}catch(error){checkAborted(signal);if(this.disconnected)throw error;throw Error('SQL_POLICY: 只读 SQL 的表与字段无法通过原生目录核验，请使用真实模式和表名')}
+      })
       if(paging.offset+paging.limit+1>10000)throw Error('LIMIT_EXCEEDED: 原生查询最多浏览前 10000 行，请使用筛选或原生 SQL 分页')
       const result=await this.query(bound.sql,bound.parameters,signal,paging.offset+paging.limit+1)
       return {...this.result(result,paging.limit,paging.offset),queryReadOnly:true,...(this.kind==='sqlserver'&&schema?{message:'SQL Server 查询使用登录用户的默认模式；请使用 [模式].[对象] 完整名称。'}:{})}
@@ -356,7 +360,7 @@ export class ExtendedSqlOperations {
       const meta=await this.structure(schema,entity,signal);let definition:string|undefined,definitionNote='结构摘要由原生字段和主键元数据生成；未包含全部约束、权限、存储选项或触发器，不能作为无损重建脚本。'
       if(this.kind==='oracle'||this.kind==='dm'){
         try{
-          const type=meta.tableType==='view'?'VIEW':'TABLE',sql="SELECT DBMS_METADATA.GET_DDL('"+type+"', "+nativePlaceholder(this.kind,1)+', '+nativePlaceholder(this.kind,2)+') FROM DUAL'
+          const type=meta.tableType==='view'?'VIEW':'TABLE',sql='SELECT '+(this.kind==='oracle'?'SYS.':'')+"DBMS_METADATA.GET_DDL('"+type+"', "+nativePlaceholder(this.kind,1)+', '+nativePlaceholder(this.kind,2)+') FROM DUAL'
           const result=await this.query(sql,[entity,schema],signal,1)
           if(!result.truncated&&typeof result.rows[0]?.[0]==='string'){definition=result.rows[0][0];definitionNote='原生 DBMS_METADATA 定义；执行前需要审阅当前数据库版本与依赖。'}
         }catch(error){checkAborted(signal);if(this.disconnected)throw error}

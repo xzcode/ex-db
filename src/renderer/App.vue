@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {displayOperationError} from "../shared/confirmation-cancel"
+import {migrationUiMode} from './migration-ui'
 import { databaseCapabilities } from '../shared/database-capabilities'
 import { t, localize } from './i18n'
 import brandLogo from '../../build/icon-brand.png'
@@ -182,8 +183,9 @@ function openDataCompare(session=activeSession.value,database?:string,entity?:st
 }
 const migrationDialog=ref<{mode:MigrationMode;sourceId?:string;database?:string;objects?:string[]}>()
 function openMigration(mode:MigrationMode,session=activeSession.value,database?:string,objects?:string[]){
+ if(session&&isExtendedSql(session.kind)&&mode==='schema')return
  if(!session||!migrationSupported(session.kind)||!session.connectionId){migrationDialog.value={mode};return}
- migrationDialog.value={mode,sourceId:session.connectionId,database:database||explorers[session.id]?.selected?.database||explorers[session.id]?.catalog?.database,objects}
+ migrationDialog.value={mode:migrationUiMode(mode,session.kind),sourceId:session.connectionId,database:database||explorers[session.id]?.selected?.database||explorers[session.id]?.catalog?.database,objects}
 }
 const nativeDialog=ref<{sessionId:string;database:string;task?:NativeToolTask;entity?:string;returnToBackup?:boolean}>()
 const nativeSession=computed(()=>sessions.value.find(item=>item.id===nativeDialog.value?.sessionId))
@@ -342,7 +344,8 @@ function commandAvailable(action:ShortcutAction){
   case 'schemaModel':return !schemaModelDialog.value&&(!s||!sessionBusy(state))
   case 'maintenance':return ready&&!!activeDatabase()&&['mysql','mariadb','sqlite','mongodb'].includes(s!.kind)&&!s!.transaction&&!protectedDatabase(s!.kind,activeDatabase()!)
   case 'automation':return !automationOpen.value
-  case 'structureSync':case 'dataTransfer':case 'dataCompare':return true
+  case 'structureSync':return !isExtendedSql(s?.kind)
+  case 'dataTransfer':case 'dataCompare':return true
   case 'catalog':return ready&&s!.kind!=='redis'
   default:return false
  }
@@ -398,7 +401,7 @@ function toggleSidebar(){savePreferences({...preferences.value,layout:{...prefer
 const activeScope=computed(()=>{const s=activeSession.value,state=s?explorers[s.id]:undefined,n=state?.selected;return [n?.database,n?.entity].filter(Boolean).join('.')})
 const workspaceBusyCount=computed(()=>sessions.value.filter(s=>sessionBusy(explorers[s.id])).length)
 const toolbarEntries=computed(()=>[
- {id:'structureSync' as const,label:'结构同步',shortLabel:'同步',icon:'schema-sync',group:'data'},
+ ...(!isExtendedSql(activeSession.value?.kind)?[{id:'structureSync' as const,label:'结构同步',shortLabel:'同步',icon:'schema-sync',group:'data'}]:[]),
  {id:'dataTransfer' as const,label:'数据传输',shortLabel:'传输',icon:'transfer',group:'data'},
  {id:'dataCompare' as const,label:'数据比较',shortLabel:'比较',icon:'compare',group:'data'},
  {id:'schemaModel' as const,label:'数据库模型',shortLabel:'模型',icon:'model',group:'data'},
@@ -1308,7 +1311,7 @@ onBeforeUnmount(() => { stopResize?.(); window.removeEventListener('pointerdown'
       <button v-if="dbMenuSession&&['mysql','mariadb','sqlite'].includes(dbMenuSession.kind)" class="context-action" :disabled="dbMenuSession.transaction" @click="dbMenuAction('schema-model')">{{t('数据库模型')}}…</button>
       <button v-if="dbMenu.node&&dbMenuSession&&programKinds(dbMenuSession.kind).length" class="context-action" :disabled="dbMenuSession.transaction" @click="dbMenuAction('programs')">{{t('视图与程序对象')}}…</button>
       <button v-if="dbMenu.node && dbMenuSession && databaseCapabilities(dbMenuSession.kind).databaseAdministration" class="context-action danger" :disabled="protectedDatabase(dbMenuSession?.kind || 'mongodb',dbMenu.node.database || '') || dbMenuSession?.transaction" @click="dbMenuAction('drop')">{{ t('删除数据库') }}…</button>
-      <template v-if="dbMenu.node"><div class="context-menu-divider"></div><button class="context-action" @click="dbMenuAction('query')">{{ t('新建查询') }}</button><button class="context-action" @click="dbMenuAction('search')">{{ t('查找数据库对象') }}…</button><div class="context-menu-divider"></div><button v-if="dbMenuSession && databaseCapabilities(dbMenuSession.kind).backup==='file'" class="context-action" :disabled="dbMenuSession.transaction" @click="dbMenuAction('sqlite-backup')">{{ t('备份数据库') }}…</button><button v-if="dbMenuSession&&['mysql','mariadb','sqlite'].includes(dbMenuSession.kind)" class="context-action" @click="dbMenuAction('cli')">{{t('原生数据库 CLI')}}…</button><button v-if="dbMenuSession && databaseCapabilities(dbMenuSession.kind).backup==='native-tools'" class="context-action" @click="dbMenuAction('native')">{{ t('外部工具') }}…</button><button v-if="dbMenuSession?.connectionId&&dbMenuSession.kind!=='redis'&&migrationSupported(dbMenuSession.kind)" class="context-action" @click="dbMenuAction('sync-structure')">{{t('结构同步')}}…</button><button v-if="dbMenuSession?.connectionId&&migrationSupported(dbMenuSession.kind)" class="context-action" @click="dbMenuAction('transfer-data')">{{t('数据传输')}}…</button><button v-if="dbMenuSession?.kind!=='clickhouse'" class="context-action" @click="dbMenuAction('schema')">{{ t('导出结构脚本') }}…</button><button v-if="dbMenuSession?.kind!=='clickhouse'" class="context-action" @click="dbMenuAction('import')">{{ t('导入数据') }}…</button><button v-if="dbMenuSession?.kind!=='clickhouse'" class="context-action" @click="dbMenuAction('export')">{{ t('导出数据') }}…</button></template>
+      <template v-if="dbMenu.node"><div class="context-menu-divider"></div><button class="context-action" @click="dbMenuAction('query')">{{ t('新建查询') }}</button><button class="context-action" @click="dbMenuAction('search')">{{ t('查找数据库对象') }}…</button><div class="context-menu-divider"></div><button v-if="dbMenuSession && databaseCapabilities(dbMenuSession.kind).backup==='file'" class="context-action" :disabled="dbMenuSession.transaction" @click="dbMenuAction('sqlite-backup')">{{ t('备份数据库') }}…</button><button v-if="dbMenuSession&&['mysql','mariadb','sqlite'].includes(dbMenuSession.kind)" class="context-action" @click="dbMenuAction('cli')">{{t('原生数据库 CLI')}}…</button><button v-if="dbMenuSession && databaseCapabilities(dbMenuSession.kind).backup==='native-tools'" class="context-action" @click="dbMenuAction('native')">{{ t('外部工具') }}…</button><button v-if="dbMenuSession?.connectionId&&dbMenuSession.kind!=='redis'&&!isExtendedSql(dbMenuSession.kind)&&migrationSupported(dbMenuSession.kind)" class="context-action" @click="dbMenuAction('sync-structure')">{{t('结构同步')}}…</button><button v-if="dbMenuSession?.connectionId&&migrationSupported(dbMenuSession.kind)" class="context-action" @click="dbMenuAction('transfer-data')">{{t('数据传输')}}…</button><button v-if="dbMenuSession?.kind!=='clickhouse'" class="context-action" @click="dbMenuAction('schema')">{{ t('导出结构脚本') }}…</button><button v-if="dbMenuSession?.kind!=='clickhouse'" class="context-action" @click="dbMenuAction('import')">{{ t('导入数据') }}…</button><button v-if="dbMenuSession?.kind!=='clickhouse'" class="context-action" @click="dbMenuAction('export')">{{ t('导出数据') }}…</button></template>
       <div class="context-menu-divider"></div><button class="context-action" @click="dbMenuAction('refresh')">{{ t('刷新') }}</button>
       </template>
     </div></Teleport>

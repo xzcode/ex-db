@@ -13,7 +13,7 @@ const engines=[
 async function installNativeBridge(page:Page){
  await installBridge(page)
  await page.addInitScript(engines=>{
-  const w=window as any,bridge=w.dbex,original={listConnections:bridge.listConnections,roots:bridge.roots,children:bridge.children,execute:bridge.execute,pickConnectionFile:bridge.pickConnectionFile}
+  const w=window as any,bridge=w.dbex,original={listConnections:bridge.listConnections,roots:bridge.roots,children:bridge.children,execute:bridge.execute,pickConnectionFile:bridge.pickConnectionFile,migrationCatalog:bridge.migrationCatalog}
   localStorage.setItem('dbex.language','zh-CN')
   const connections=original.listConnections().then((all:any[])=>{
    for(const engine of engines)all.push({id:'native-'+engine.kind,name:engine.name+' Native',kind:engine.kind,host:'127.0.0.1',port:engine.port,database:engine.database,sqlOptions:{schema:engine.schema},sshEnabled:false,tlsEnabled:false})
@@ -23,6 +23,7 @@ async function installNativeBridge(page:Page){
   bridge.pickConnectionFile=async(kind:string)=>{if(kind!=='dm-driver-directory')return original.pickConnectionFile(kind);w.__dbexCalls.push({action:'pickConnectionFile',kind});return '/opt/dameng/node_modules/dmdb'}
   bridge.roots=async(id:string)=>id.startsWith('native-')?[{id:id+'-app',label:'app',kind:'database',database:'app'}]:original.roots(id)
   bridge.children=async(id:string,database:string,category?:string)=>id.startsWith('native-')?[{id:database+'-users',label:'users',database,entity:'users',kind:'table'}]:original.children(id,database,category)
+  bridge.migrationCatalog=async(id:string,database?:string)=>id.startsWith('native-')?{kind:id.slice(7),databases:['app','other'],...(database?{objects:[{name:'users',type:'BASE TABLE',engine:id.slice(7)},{name:'user_view',type:'VIEW',engine:id.slice(7)}]}:{})}:original.migrationCatalog(id,database)
   const values=[{id:'9007199254740993',name:'Ada',stamp:'2026-12-17 12:34:56.123456789',payload:'base64:AP8='}]
   bridge.execute=async(id:string,op:any)=>{
    if(!id.startsWith('native-'))return original.execute(id,op)
@@ -139,6 +140,63 @@ test('native file transfer exposes supported formats, append imports and protect
  await expect(exporter.getByRole('checkbox',{name:'name',exact:true})).toBeChecked()
 })
 
+test('native data transfer lists native tables, defaults to append data and keeps comparison read only',async({page})=>{
+ await installNativeBridge(page);await page.goto('/');await openUsers(page,'PostgreSQL')
+ const toolbar=page.getByRole('toolbar',{name:'工作区工具栏',exact:true})
+ await expect(toolbar.getByRole('button',{name:'结构同步',exact:true})).toHaveCount(0)
+ await toolbar.getByRole('button',{name:'数据传输',exact:true}).click()
+ const transfer=page.getByRole('dialog',{name:'数据库同步与迁移',exact:true})
+ await expect(transfer.getByRole('button',{name:'结构同步',exact:true})).toHaveCount(0)
+ await expect(transfer.getByRole('button',{name:'导出结构脚本',exact:true})).toHaveCount(0)
+ await expect(transfer.getByLabel('传输模式',{exact:true})).toHaveValue('data')
+ await expect(transfer.getByLabel('传输模式',{exact:true}).locator('option')).toHaveCount(1)
+ const target=transfer.locator('.migration-endpoint').nth(1)
+ await target.getByLabel('连接名称',{exact:true}).selectOption('native-postgresql')
+ await target.getByLabel('模式 / 所有者',{exact:true}).selectOption('other')
+ await expect(transfer.getByLabel('写入模式',{exact:true}).locator('option')).toHaveCount(1)
+ await transfer.locator('.migration-object-picker').getByRole('checkbox',{name:/^users/}).check()
+ await expect(transfer.locator('.migration-object-picker').getByRole('checkbox',{name:/user_view/})).toHaveCount(0)
+ await transfer.getByRole('button',{name:'比较 / 生成计划',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=>(window as any).__dbexCalls.filter((c:any)=>c.action==='previewMigration').at(-1)?.request)).toMatchObject({mode:'data',source:{connectionId:'native-postgresql',database:'app'},target:{connectionId:'native-postgresql',database:'other'},objects:['users']})
+ await transfer.getByRole('button',{name:'关闭',exact:true}).last().click()
+ await toolbar.getByRole('button',{name:'数据比较',exact:true}).click()
+ const compare=page.getByRole('dialog',{name:'数据差异比较',exact:true})
+ await compare.getByLabel('目标连接',{exact:true}).selectOption('native-postgresql')
+ await compare.getByLabel('目标模式 / 所有者',{exact:true}).selectOption('other')
+ await compare.getByLabel('目标对象',{exact:true}).selectOption('users')
+ await compare.getByRole('button',{name:'开始比较',exact:true}).click()
+ await expect(compare).toContainText('比较完成')
+ await expect(compare).toContainText('原生数据库当前仅提供只读差异比较，不支持差异回写。')
+ await expect(compare.getByRole('button',{name:'生成同步计划',exact:true})).toHaveCount(0)
+})
+
+test('native scheduled transfers expose append data and are absent from structure and synchronization connection choices',async({page})=>{
+ await installNativeBridge(page)
+ await page.addInitScript(()=>{(window as any).dbex.automation={async list(){return []},async preview(){return []},async history(){return {items:[],total:0,offset:0,limit:50}}}})
+ await page.goto('/');await page.getByRole('button',{name:'自动化中心',exact:true}).click()
+ const center=page.getByRole('dialog',{name:'自动化中心',exact:true})
+ await center.getByRole('button',{name:'新建任务',exact:true}).first().click()
+ async function add(label:string){await center.getByRole('button',{name:'添加步骤',exact:true}).click();await page.getByRole('menuitem',{name:label,exact:true}).click()}
+ await add('数据传输')
+ await center.getByLabel('目标连接',{exact:true}).selectOption('sql2')
+ await center.getByLabel('目标写入方式',{exact:true}).selectOption('upsert')
+ await center.getByLabel('源连接',{exact:true}).selectOption('native-postgresql')
+ await expect(center.getByLabel('迁移方式',{exact:true})).toHaveValue('data')
+ await expect(center.getByLabel('迁移方式',{exact:true}).locator('option')).toHaveCount(1)
+ await expect(center.getByLabel('目标写入方式',{exact:true})).toHaveValue('append')
+ await expect(center.getByLabel('目标写入方式',{exact:true}).locator('option')).toHaveCount(1)
+ await add('结构同步')
+ await expect(center.getByLabel('源连接',{exact:true}).locator('option[value^="native-"]')).toHaveCount(0)
+ await expect(center.getByLabel('目标连接',{exact:true}).locator('option[value^="native-"]')).toHaveCount(0)
+ await add('数据同步')
+ await expect(center.getByLabel('源连接',{exact:true}).locator('option[value^="native-"]')).toHaveCount(0)
+ await expect(center.getByLabel('目标连接',{exact:true}).locator('option[value^="native-"]')).toHaveCount(0)
+ await add('SQL 任务')
+ await center.getByLabel('连接',{exact:true}).selectOption('native-postgresql')
+ await expect(center.getByLabel('模式 / 所有者',{exact:true})).toBeVisible()
+ await expect(center).toContainText('绑定参数按数组顺序对应 $1, $2, …')
+})
+
 for(const engine of engines)test(`B14 ${engine.name} browses, binds native parameters and guards unsupported administration`,async({page})=>{
  await installNativeBridge(page);await page.goto('/');await openUsers(page,engine.name)
  const workbench=page.locator('.workbench:visible')
@@ -159,6 +217,10 @@ for(const engine of engines)test(`B14 ${engine.name} browses, binds native param
  await expect(workbench.getByText('事务进行中',{exact:true})).toBeVisible()
  await workbench.getByRole('button',{name:'回滚',exact:true}).click()
  await workbench.getByRole('button',{name:'数据',exact:true}).click()
+ await workbench.locator('tr[data-row-index="0"] [data-grid-field="name"]').click()
+ await workbench.getByRole('button',{name:'记录操作',exact:true}).click()
+ await expect(page.getByRole('menuitem',{name:'复制记录',exact:true})).toBeDisabled()
+ await page.keyboard.press('Escape')
  await workbench.getByRole('button',{name:'查询条件',exact:true}).click()
  await expect(workbench.getByRole('button',{name:'创建工具',exact:true})).toBeVisible()
  await expect(workbench.getByRole('button',{name:'SQL 条件',exact:true})).toHaveCount(0)

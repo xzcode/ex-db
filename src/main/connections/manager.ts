@@ -171,6 +171,7 @@ export class SessionManager {
       let transport:ConnectionTransport|undefined,driver:AdapterSession|undefined
       let closing:Promise<unknown>|undefined
       const close=()=>{if(!closing)closing=(async()=>{
+        if(!isExtendedSql(config.kind)){await Promise.allSettled([driver?.close(),transport?.close()]);return}
         // Native cancellation may require the authenticated route to remain open.
         await driver?.close().catch(()=>{})
         await transport?.close().catch(()=>{})
@@ -240,6 +241,7 @@ export class SessionManager {
       const stop={requested:false};session.scriptStop=stop
       let transport:ConnectionTransport|undefined,driver:AdapterSession|undefined,closing:Promise<unknown>|undefined
       const close=()=>{if(!closing)closing=(async()=>{
+        if(!isExtendedSql(config.kind)){await Promise.allSettled([driver?.close(),transport?.close()]);return}
         await driver?.close().catch(()=>{})
         await transport?.close().catch(()=>{})
       })();return closing}

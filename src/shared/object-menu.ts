@@ -16,7 +16,7 @@ export const batchOpenSupported=(n:ExplorerNode)=>['table','collection','view','
 export function batchObjectMenu(kind:DatabaseKind,nodes:ExplorerNode[],saved:boolean,transaction:boolean):ObjectMenuItem[]{
  if(!nodes.length||nodes.length>100||nodes.some(n=>!n.database||n.database!==nodes[0]?.database||!n.entity&&n.kind!=='saved-query'))return []
  const result:ObjectMenuItem[]=[...(nodes.every(batchOpenSupported)?[{action:'open' as const,label:'打开选中对象'}]:[]),{action:'copy-name',label:'复制名称',divider:true},{action:'copy-qualified',label:'复制完整名称'}]
- if(nodes.every(n=>n.kind==='table'||n.kind==='collection')&&saved&&migrationSupported(kind)&&nodes.every(n=>!n.readOnly&&!protectedDatabase(kind,n.database!))){result.push({action:'sync-structure',label:'结构同步…',divider:true},{action:'transfer-data',label:'数据传输…'})}
+ if(nodes.every(n=>n.kind==='table'||n.kind==='collection')&&saved&&migrationSupported(kind)&&nodes.every(n=>!n.readOnly&&!protectedDatabase(kind,n.database!))){if(!isExtendedSql(kind))result.push({action:'sync-structure',label:'结构同步…',divider:true});result.push({action:'transfer-data',label:'数据传输…',divider:isExtendedSql(kind)})}
  if(['mysql','mariadb','sqlite'].includes(kind)&&nodes.every(n=>n.kind==='table'))result.push({action:'schema-model',label:'数据库模型…',disabled:transaction})
  for(const [action,mode] of Object.entries(batchMenuModes))if(nodes.every(n=>canBatchObject(kind,n,mode)))result.push({action:action as ObjectMenuAction,label:batchMenuLabels[mode],disabled:transaction,danger:mode==='drop'||mode==='clear'||mode==='truncate'})
  return result
@@ -99,7 +99,7 @@ export function objectMenu(kind:DatabaseKind,node:ExplorerNode,saved:boolean,tra
   add('rename-collection','重命名集合',{disabled:!managed||transaction});add('clear-collection','清空集合',{disabled:!managed||transaction,danger:true});add('drop-collection','删除集合',{disabled:!managed||transaction,danger:true})
  }
  if(['table','collection','view'].includes(node.kind)){
-  if(saved&&!system&&migrationSupported(kind)&&['table','collection'].includes(node.kind)&&!node.readOnly){add('sync-structure','结构同步…',{divider:true});add('transfer-data','数据传输…')}
+  if(saved&&!system&&migrationSupported(kind)&&['table','collection'].includes(node.kind)&&!node.readOnly){if(!isExtendedSql(kind))add('sync-structure','结构同步…',{divider:true});add('transfer-data','数据传输…',{divider:isExtendedSql(kind)})}
   if(!isExtendedSql(kind))add('data-search','搜索数据…',{disabled:transaction,divider:true})
   add('query','新建查询',{divider:true})
   if(!node.readOnly&&kind!=='clickhouse')add('import','导入数据',{disabled:system||transaction})

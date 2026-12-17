@@ -65,6 +65,11 @@ KILL DBCC CHECKPOINT SHUTDOWN DENY BACKUP RESTORE RECONFIGURE WAITFOR RAISERROR 
 const builtinCastTypes=new Set('TEXT VARCHAR VARCHAR2 NVARCHAR NVARCHAR2 CHAR NCHAR CHARACTER BOOLEAN BOOL SMALLINT INTEGER INT INT2 INT4 INT8 BIGINT TINYINT NUMBER NUMERIC DECIMAL REAL FLOAT DOUBLE BINARY_FLOAT BINARY_DOUBLE DATE TIME TIMESTAMP DATETIME DATETIME2 DATETIMEOFFSET SMALLDATETIME UUID UNIQUEIDENTIFIER JSON JSONB'.split(' '))
 const declarationTypes=new Set([...builtinCastTypes,...'BINARY VARBINARY BIT VARBIT VARYING'.split(' ')])
 const oracleFunctions=new Set(`ABS ACOS ASIN ATAN ATAN2 CEIL COS EXP FLOOR LN LOG MOD POWER ROUND SIGN SIN SQRT TAN TRUNC LOWER UPPER LENGTH CONCAT SUBSTR TRIM LTRIM RTRIM REPLACE INSTR LPAD RPAD ASCII CHR COUNT SUM AVG MIN MAX STDDEV STDDEV_POP STDDEV_SAMP VAR_POP VAR_SAMP VARIANCE ROW_NUMBER RANK DENSE_RANK LAG LEAD FIRST_VALUE LAST_VALUE COALESCE NULLIF GREATEST LEAST NVL NVL2 CAST TO_CHAR TO_DATE TO_TIMESTAMP TO_NUMBER EXTRACT CURRENT_DATE CURRENT_TIMESTAMP LOCALTIMESTAMP SYS_CONTEXT JSON_VALUE JSON_QUERY JSON_EXISTS`.split(/\s+/))
+export function isExtendedBuiltinFunction(kind:ExtendedSqlKind,name:string){return (['oracle','dm','yashandb'].includes(kind)?oracleFunctions:safeFunctions).has(name)}
+const oracleCastTypes=new Set('CHAR NCHAR VARCHAR VARCHAR2 NVARCHAR2 NUMBER NUMERIC DECIMAL INTEGER INT SMALLINT FLOAT REAL DOUBLE BINARY_FLOAT BINARY_DOUBLE DATE TIMESTAMP'.split(' '))
+const postgresCastTypes=new Set('TEXT VARCHAR CHAR CHARACTER BOOLEAN BOOL SMALLINT INTEGER INT INT2 INT4 INT8 BIGINT NUMERIC DECIMAL REAL FLOAT DOUBLE DATE TIME TIMESTAMP UUID JSON JSONB'.split(' '))
+const mssqlCastTypes=new Set('TEXT VARCHAR NVARCHAR CHAR NCHAR BIT SMALLINT INT BIGINT TINYINT DECIMAL NUMERIC REAL FLOAT DATE TIME DATETIME DATETIME2 DATETIMEOFFSET SMALLDATETIME UNIQUEIDENTIFIER'.split(' '))
+export function isExtendedBuiltinType(kind:ExtendedSqlKind,name:string){return (['oracle','dm','yashandb'].includes(kind)?oracleCastTypes:kind==='sqlserver'?mssqlCastTypes:postgresCastTypes).has(name)}
 
 export function inspectExtendedSql(kind: ExtendedSqlKind, input: unknown): ExtendedSqlPolicy {
   let sql=boundedText(input,'SQL',128*1024).trim(),tokens=extendedSqlTokens(kind,sql)
@@ -102,7 +107,7 @@ export function inspectExtendedSql(kind: ExtendedSqlKind, input: unknown): Exten
       if(typeIndex<=0||close<0||typeIndex>=close)fail('CAST 类型声明无效')
     }
     const type=tokens[typeIndex]
-    if(!type||type.kind!=='word'||!builtinCastTypes.has(type.value)||tokens[typeIndex+1]?.value==='.')fail('不支持自定义类型转换')
+    if(!type||type.kind!=='word'||!isExtendedBuiltinType(kind,type.value)||tokens[typeIndex+1]?.value==='.')fail('不支持自定义类型转换')
   }
   if(!select&&tokens.some((t,i)=>['word','identifier'].includes(t.kind)&&tokens[i+1]?.value==='.'&&(!(kind==='dm'&&t.value.toUpperCase()==='SYSDBA')&&(/^(?:PG_|SYS(?:$|TEM$|DBA$|AUDITOR$|SSO$|CAT$))/.test(t.value.toUpperCase())||['INFORMATION_SCHEMA','MDSYS','CTXSYS','XDB','AUDSYS','DBSNMP','OUTLN'].includes(t.value.toUpperCase())))))fail('系统模式不支持数据写入')
   if(!select){
@@ -125,7 +130,7 @@ export function inspectExtendedSql(kind: ExtendedSqlKind, input: unknown): Exten
       const t=tokens[i]!,next=tokens[i+1]
       if(t.kind==='symbol'&&t.value===':'&&next?.value===':'){
         const type=tokens[i+2]
-        if(!type||type.kind!=='word'||!builtinCastTypes.has(type.value)||tokens[i+3]?.value==='.')fail('读取模式不支持自定义类型转换')
+        if(!type||type.kind!=='word'||!isExtendedBuiltinType(kind,type.value)||tokens[i+3]?.value==='.')fail('读取模式不支持自定义类型转换')
       }
       if(next?.value!=='('||!['word','identifier'].includes(t.kind))continue
       if(t.kind!=='word')fail('读取模式不执行引用名称的函数')

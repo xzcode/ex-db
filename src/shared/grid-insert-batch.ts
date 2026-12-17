@@ -1,5 +1,6 @@
 import type {DatabaseKind,OperationResult,SqlRow,SqlInsertBatchRow} from './types'
 import {isExtendedSql} from './extended-sql'
+import {nativeSqlScalarType} from './extended-sql-values'
 import {newSqlInsertFields,prepareSqlInsert,type InsertField} from './sql-insert-draft'
 import {newMongoInsertFields,prepareMongoInsert,restoreMongoInsert} from './mongo-grid-draft'
 import {prepareSqlBinaryInsert,sqlBinarySpec,sqlBinaryDraftText,validateSqlBinary} from './sql-binary'
@@ -20,6 +21,7 @@ export function duplicateInsertDraft(result:OperationResult,structure:OperationR
  if(!scalar)throw bad()
  for(const f of fields){
   if(f.generated||f.automatic||keys.includes(f.name))continue
+  if(isExtendedSql(kind)&&(!nativeSqlScalarType(kind,f.type)||Object.hasOwn(binary,f.name)))throw bad()
   if(Object.hasOwn(binary,f.name)){
    if(!sqlBinarySpec(f.type)||Object.hasOwn(scalar,f.name))throw bad()
    f.mode='value';f.text=sqlBinaryDraftText(validateSqlBinary(f.type,binary[f.name]!))

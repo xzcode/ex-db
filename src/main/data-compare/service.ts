@@ -174,7 +174,7 @@ export class DataCompareService{
    job.phase='matching'
    await active.ledger.finish(signal)
    job.counts={...active.ledger.counts}
-   active.meta={sourceIdentity:s.identity,targetIdentity:t.identity,sourceConfig:hashConfig(sourceConfig),targetConfig:hashConfig(targetConfig),source:a,target:b,columns,keys:job.keys,writable,reason:writable?undefined:s.kind==='clickhouse'?'ClickHouse 缺少原子行级冲突校验，仅导出审核计划':'自动同步需要匹配的实际主键及普通目标结构'}
+   active.meta={sourceIdentity:s.identity,targetIdentity:t.identity,sourceConfig:hashConfig(sourceConfig),targetConfig:hashConfig(targetConfig),source:a,target:b,columns,keys:job.keys,writable,reason:writable?undefined:isExtendedSql(s.kind)?'原生数据库当前仅开放只读数据比较；同步计划可导出供审核':s.kind==='clickhouse'?'ClickHouse 缺少原子行级冲突校验，仅导出审核计划':'自动同步需要匹配的实际主键及普通目标结构'}
    requireActive(signal)
   }catch(e){state=signal.aborted?'cancelled':'failed';error=safeMessage(e)}
   finally{
