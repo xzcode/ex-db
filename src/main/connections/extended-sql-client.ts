@@ -8,7 +8,8 @@ import { forkSqliteProcess, type SqliteProcess } from '../operations/sqlite-clie
 
 /** Official native drivers run outside the privileged Electron main process.
  * A cancelled or timed-out connection is discarded, never automatically replayed.
- * This also gives DM a genuine hard cancellation path despite its missing break API. */
+ * Hard termination bounds local driver work, including DM's missing break API;
+ * it does not promise that every database server stops work immediately. */
 export async function openExtendedSql(context: AdapterContext): Promise<NativeSqlConnection> {
   const { config, transport } = context
   if (!isExtendedSql(config.kind)) throw new Error('INVALID_CONNECTION: Unsupported SQL engine')
@@ -47,15 +48,19 @@ export class ExtendedSqlClient implements NativeSqlConnection {
   private next = 0
   private closed = false
   private stopping = false
+  private killed = false
+  private cancellationId?: number
+  private cancellationTimer?: ReturnType<typeof setTimeout>
   private busy = false
   private pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>()
   private exit: Promise<void>
   constructor(readonly kind: ExtendedSqlKind, private readonly worker: SqliteProcess) {
     this.exit = new Promise(resolveExit => {
-      worker.onExit(() => { this.fail(new Error(`SESSION_CLOSED: ${kind}`)); resolveExit() })
-      worker.onError(() => { this.fail(new Error(`DRIVER_START_FAILED: ${kind}`)); resolveExit() })
+      worker.onExit(() => { clearTimeout(this.cancellationTimer); this.fail(new Error(`SESSION_CLOSED: ${kind}`)); resolveExit() })
+      worker.onError(() => { clearTimeout(this.cancellationTimer); this.fail(new Error(`DRIVER_START_FAILED: ${kind}`)); resolveExit() })
     })
     worker.onMessage((message: any) => {
+      if (this.cancellationId !== undefined && message?.id === this.cancellationId) { this.kill(); return }
       const pending = this.pending.get(message?.id)
       if (!pending) return
       this.pending.delete(message.id)
@@ -68,6 +73,27 @@ export class ExtendedSqlClient implements NativeSqlConnection {
     for (const request of this.pending.values()) request.reject(error)
     this.pending.clear()
   }
+  private kill(): void {
+    clearTimeout(this.cancellationTimer)
+    if (this.killed) return
+    this.killed = true
+    this.worker.kill()
+  }
+  private discard(error: Error): void {
+    if (this.stopping) return
+    const alreadyClosed = this.closed
+    this.stopping = true
+    this.fail(error)
+    // Closing a TCP socket does not interrupt a PostgreSQL backend waiting on
+    // a lock. Give its authenticated cancellation channel a bounded chance to
+    // interrupt the server before discarding this worker. No query is replayed.
+    if (!alreadyClosed && this.kind === 'postgresql') {
+      this.cancellationId = ++this.next
+      this.cancellationTimer = setTimeout(() => this.kill(), 1000)
+      try { this.worker.send({ id: this.cancellationId, kind: 'cancel' }) }
+      catch { this.kill() }
+    } else this.kill()
+  }
   private async call<T>(kind: string, data: Record<string, unknown> = {}, timeoutMs = 30000, signal?: AbortSignal): Promise<T> {
     if (this.closed || this.stopping) throw new Error(`SESSION_CLOSED: ${this.kind}`)
     if (signal?.aborted) throw new Error('CANCELLED: SQL operation cancelled')
@@ -75,15 +101,15 @@ export class ExtendedSqlClient implements NativeSqlConnection {
     this.busy = true
     const id = ++this.next
     let timer: ReturnType<typeof setTimeout> | undefined
-    const abort = () => { this.fail(new Error('CANCELLED: SQL connection discarded; committed changes are not undone')); this.worker.kill() }
+    const abort = () => { this.discard(new Error('CANCELLED: SQL connection discarded; committed changes are not undone')) }
     try {
       return await new Promise<T>((resolveRequest, reject) => {
         this.pending.set(id, { resolve: resolveRequest, reject })
-        timer = setTimeout(() => { this.fail(new Error('TIMEOUT: SQL connection discarded; verify any write outcome before retrying')); this.worker.kill() }, timeoutMs)
+        timer = setTimeout(() => { this.discard(new Error('TIMEOUT: SQL connection discarded; verify any write outcome before retrying')) }, timeoutMs)
         signal?.addEventListener('abort', abort, { once: true })
         if (signal?.aborted) { abort(); return }
         try { this.worker.send({ id, kind, ...data }) }
-        catch { this.fail(new Error(`SESSION_CLOSED: ${this.kind}`)); this.worker.kill() }
+        catch { this.fail(new Error(`SESSION_CLOSED: ${this.kind}`)); this.kill() }
       })
     } finally { if (timer) clearTimeout(timer); signal?.removeEventListener('abort', abort); this.busy = false }
   }
@@ -99,7 +125,7 @@ export class ExtendedSqlClient implements NativeSqlConnection {
   commit(): Promise<void> { return this.call('commit') }
   rollback(): Promise<void> { return this.call('rollback') }
   disconnected(): boolean { return this.closed || this.stopping }
-  async cancel(): Promise<void> { this.fail(new Error('CANCELLED: SQL connection discarded; committed changes are not undone')); this.worker.kill(); await this.waitExit() }
+  async cancel(): Promise<void> { this.discard(new Error('CANCELLED: SQL connection discarded; committed changes are not undone')); await this.waitExit() }
   private async waitExit(): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined
     try { await Promise.race([this.exit, new Promise<void>(resolveWait => { timer = setTimeout(resolveWait, 1500) })]) }
@@ -107,12 +133,13 @@ export class ExtendedSqlClient implements NativeSqlConnection {
   }
   async close(): Promise<void> {
     if (this.stopping) return this.waitExit()
+    if (this.busy) { this.discard(new Error(`SESSION_CLOSED: ${this.kind}`)); return this.waitExit() }
     if (!this.closed && !this.busy) {
       try { await this.call('close', {}, 1500) } catch { /* hard termination below */ }
     }
     this.stopping = true
     this.fail(new Error(`SESSION_CLOSED: ${this.kind}`))
-    this.worker.kill()
+    this.kill()
     await this.waitExit()
   }
 }

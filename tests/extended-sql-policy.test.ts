@@ -18,6 +18,12 @@ test('B14 native SQL lexing keeps string content inert and qualifies PostgreSQL 
   assert.throws(()=>inspectExtendedSql('postgresql','SELECT $$hidden; select$$'),/SQL_POLICY/)
 })
 test('B14 write statements stay native, scoped and single-statement',()=>{
+  assert.equal(inspectExtendedSql('sqlserver','CREATE TABLE [dbo].[dbex_b14_x] ([id] BIGINT PRIMARY KEY, [amount] DECIMAL(38,9), [note] NVARCHAR(100), [moment] DATETIME2(7))').mode,'write')
+  assert.equal(inspectExtendedSql('sqlserver','UPDATE [dbo].[dbex_b14_x] SET [note]=? OUTPUT INSERTED.[id] WHERE [id] IN (1,2,3)').mode,'write')
+  assert.equal(inspectExtendedSql('oracle','CREATE TABLE APP.T (ID NUMBER(19), NOTE VARCHAR2(100), MOMENT TIMESTAMP(6))').mode,'write')
+  assert.throws(()=>inspectExtendedSql('sqlserver','UPDATE dbo.t SET value=DATETIME2(7)'),/SQL_POLICY/)
+  assert.throws(()=>inspectExtendedSql('sqlserver','UPDATE dbo.t SET value=dbo.DATETIME2(7)'),/SQL_POLICY/)
+  assert.equal(inspectExtendedSql('sqlserver','SELECT CAST(1 AS DECIMAL(38,9)), CONVERT(DATETIME2(7),?)').mode,'read')
   for(const kind of extendedSqlKinds){
     assert.equal(inspectExtendedSql(kind,'CREATE TABLE app.records (id INTEGER PRIMARY KEY, value VARCHAR(100))').ddl,true)
     assert.equal(inspectExtendedSql(kind,'INSERT INTO app.records (id,value) VALUES (?,?)').mode,'write')

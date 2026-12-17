@@ -7,6 +7,7 @@ import type { ExtendedSqlKind, ExtendedSqlOptions } from '../../shared/extended-
 import type { NativeSqlRequest, NativeSqlResult } from './extended-sql-contract'
 import { SqlResultBudget, safeDriverError, SQL_VALUE_BYTES, SqlDriverError, oracleIntervalString } from './extended-sql-values'
 import { installExactTdsValues, tdsColumnType } from './extended-sql-tds-values'
+import { installExactOracleValues, oracleTemporalString, type OracleTemporalKind } from './extended-sql-oracle-values'
 import { JdbcProcessClient } from './extended-sql-jdbc'
 
 // The executable worker is unpacked, while pure JS dependencies remain in the
@@ -37,14 +38,15 @@ async function postgres(config: DriverConfig): Promise<Driver> {
   const moduleName = config.kind === 'gaussdb' ? 'gaussdb-nodejs' : 'pg'
   const db = load(moduleName), Cursor = load(config.kind === 'gaussdb' ? 'gaussdb-nodejs-cursor' : 'pg-cursor')
   const types = { getTypeParser: (oid: number) => oid === 17 ? db.types.getTypeParser(17, 'text') : oid === 16 ? (value: string) => value === 't' : (value: string) => value }
-  const client = new db.Client({
+  const clientOptions = {
     host: config.host, port: config.port, user: config.username, password: config.password,
     database: config.database || 'postgres', connectionTimeoutMillis: config.timeoutMs,
     application_name: 'EX DB', types, ...(config.kind === 'gaussdb' ? { sha256Iterations: 'server' } : {}),
     ssl: config.tls.enabled ? { ca: config.tls.ca, cert: config.tls.cert, key: config.tls.key, rejectUnauthorized: true, minVersion: 'TLSv1.2',
       servername: isIP(config.identity) ? undefined : config.identity,
       checkServerIdentity: (_name: string, certificate: any) => checkServerIdentity(config.identity, certificate) } : false
-  })
+  }
+  const client = new db.Client(clientOptions)
   client.on('error', () => { process.exitCode = 1; process.exit(1) })
   await client.connect()
   try {
@@ -70,6 +72,19 @@ async function postgres(config: DriverConfig): Promise<Driver> {
       version, query,
       begin: async readOnly => { await client.query(readOnly ? 'BEGIN READ ONLY' : 'BEGIN') },
       commit: async () => { await client.query('COMMIT') }, rollback: async () => { await client.query('ROLLBACK') },
+      cancel: async () => {
+        // GaussDB wire backend keys are not proven to be SQL thread IDs,
+        // particularly with server thread pooling. Never guess that mapping.
+        if (config.kind !== 'postgresql') return
+        if (!Number.isInteger(client.processID) || client.processID < 1) return
+        // pg's wire CancelRequest uses a separate unauthenticated plain socket.
+        // An ordinary official Client instead retains the original verified
+        // TLS identity, route and authentication; it cancels only our own PID.
+        const cancellation = new db.Client({ ...clientOptions, application_name: 'EX DB cancellation', connectionTimeoutMillis: 1000, query_timeout: 1000 })
+        cancellation.on('error', () => {})
+        try { await cancellation.connect(); await cancellation.query('SELECT pg_catalog.pg_cancel_backend($1)', [client.processID]) }
+        finally { await cancellation.end().catch(() => {}) }
+      },
       close: async () => { await client.end() }
     }
   } catch (error) { await client.end().catch(() => {}); throw error }
@@ -97,21 +112,25 @@ function oracleToken(value: string, field: string): string {
 }
 async function oracle(config: DriverConfig): Promise<Driver> {
   const db = load('oracledb')
+  installExactOracleValues(requireDriver)
   const service = oracleToken(config.options.serviceName || config.database, 'service name')
   const host = oracleToken(config.host, 'host')
   const connectString = `(DESCRIPTION=(CONNECT_TIMEOUT=${Math.max(1, Math.ceil(config.timeoutMs / 1000))})(RETRY_COUNT=0)(ADDRESS=(PROTOCOL=${config.tls.enabled ? 'TCPS' : 'TCP'})(HOST=${host})(PORT=${config.port}))(CONNECT_DATA=(${config.options.oracleSid ? 'SID' : 'SERVICE_NAME'}=${service})))`
   const connection = await db.getConnection({ user: config.username, password: config.password, connectString, sslServerDNMatch: true, sslAllowWeakDNMatch: false,
     ...(config.tls.enabled && (config.tls.ca || config.tls.cert || config.tls.key) ? { walletContent: [config.tls.ca, config.tls.cert, config.tls.key].filter(Boolean).join('\n') } : {}) })
   let transaction = false
-  const stringTypes = new Set([db.DB_TYPE_NUMBER, db.DB_TYPE_BINARY_FLOAT, db.DB_TYPE_BINARY_DOUBLE, db.DB_TYPE_DATE, db.DB_TYPE_TIMESTAMP, db.DB_TYPE_TIMESTAMP_TZ, db.DB_TYPE_TIMESTAMP_LTZ, db.DB_TYPE_JSON])
+  const stringTypes = new Set([db.DB_TYPE_NUMBER, db.DB_TYPE_BINARY_FLOAT, db.DB_TYPE_BINARY_DOUBLE, db.DB_TYPE_JSON])
+  const temporalTypes = new Map<any, OracleTemporalKind>([[db.DB_TYPE_DATE, 'DATE'], [db.DB_TYPE_TIMESTAMP, 'TIMESTAMP'], [db.DB_TYPE_TIMESTAMP_TZ, 'TIMESTAMP_TZ'], [db.DB_TYPE_TIMESTAMP_LTZ, 'TIMESTAMP_LTZ']])
   try {
     for (const [key, value] of [['NLS_DATE_FORMAT', 'YYYY-MM-DD HH24:MI:SS'], ['NLS_TIMESTAMP_FORMAT', 'YYYY-MM-DD HH24:MI:SS.FF9'], ['NLS_TIMESTAMP_TZ_FORMAT', 'YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM'], ['NLS_NUMERIC_CHARACTERS', '.,']]) await connection.execute(`ALTER SESSION SET ${key}='${value}'`)
+    await connection.execute("ALTER SESSION SET TIME_ZONE='+00:00'")
     if (config.options.schema) await connection.execute('ALTER SESSION SET CURRENT_SCHEMA = "' + config.options.schema.replaceAll('"', '""') + '"')
     const query = async (request: NativeSqlRequest): Promise<NativeSqlResult> => {
       const budget = new SqlResultBudget(request)
       connection.callTimeout = request.timeoutMs || 30000
       const result = await connection.execute(request.sql, request.parameters || [], { resultSet: true, outFormat: db.OUT_FORMAT_ARRAY, autoCommit: !transaction, fetchArraySize: 1, prefetchRows: 0,
-        fetchTypeHandler: (metadata: any) => stringTypes.has(metadata.dbType) ? { type: db.DB_TYPE_VARCHAR }
+        fetchTypeHandler: (metadata: any) => temporalTypes.has(metadata.dbType) ? { type: metadata.dbType, converter: (value: unknown) => oracleTemporalString(value, temporalTypes.get(metadata.dbType)!) }
+          : stringTypes.has(metadata.dbType) ? { type: db.DB_TYPE_VARCHAR }
           : metadata.dbType === db.DB_TYPE_INTERVAL_DS ? { converter: (value: unknown) => oracleIntervalString(value, 'DS') }
           : metadata.dbType === db.DB_TYPE_INTERVAL_YM ? { converter: (value: unknown) => oracleIntervalString(value, 'YM') }
           : metadata.dbType === db.DB_TYPE_VECTOR ? { type: db.DB_TYPE_CLOB } : undefined })
@@ -271,7 +290,7 @@ const send = (message: unknown) => utilityPort ? utilityPort.postMessage(message
 let driver: Driver | undefined, busy = false, engine = 'SQL'
 async function receive(message: Request): Promise<void> {
   if (!Number.isSafeInteger(message?.id)) return
-  if (message.kind === 'cancel') { await driver?.cancel?.().catch(() => {}); return }
+  if (message.kind === 'cancel') { await driver?.cancel?.().catch(() => {}); send({ id: message.id, ok: true }); return }
   if (busy) { send({ id: message.id, ok: false, error: 'SESSION_BUSY: SQL' }); return }
   busy = true
   try {

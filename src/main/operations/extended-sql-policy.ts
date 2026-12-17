@@ -56,13 +56,15 @@ COUNT SUM AVG MIN MAX STDDEV STDDEV_POP STDDEV_SAMP VAR_POP VAR_SAMP VARIANCE RO
 COALESCE NULLIF GREATEST LEAST NVL NVL2 ISNULL NULLIF CAST CONVERT TO_CHAR TO_DATE TO_TIMESTAMP TO_NUMBER DATE_TRUNC DATE_PART EXTRACT
 CURRENT_DATE CURRENT_TIME CURRENT_TIMESTAMP LOCALTIMESTAMP NOW GETDATE GETUTCDATE SYSDATETIME SYSUTCDATETIME YEAR MONTH DAY DATEADD DATEDIFF DATEPART DATENAME CURRENT_DATABASE CURRENT_SCHEMA VERSION DB_NAME SCHEMA_NAME OBJECT_NAME USER_NAME SYS_CONTEXT
 JSON_VALUE JSON_QUERY JSON_EXISTS JSON_TYPEOF JSONB_TYPEOF JSON_ARRAY_LENGTH JSONB_ARRAY_LENGTH`.split(/\s+/))
-const parenKeywords=new Set('AS IN NOT EXISTS AND OR OVER PARTITION BY SELECT FROM WHERE ON HAVING CASE WHEN THEN ELSE DISTINCT ALL ANY SOME UNION INTERSECT EXCEPT VALUES TABLE KEY CHECK UNIQUE PRIMARY VARCHAR VARCHAR2 NVARCHAR NVARCHAR2 CHAR NCHAR NUMBER NUMERIC DECIMAL TIMESTAMP TIME CAST CONVERT'.split(' '))
+const parenKeywords=new Set('AS IN NOT EXISTS AND OR OVER PARTITION BY SELECT FROM WHERE ON HAVING CASE WHEN THEN ELSE DISTINCT ALL ANY SOME UNION INTERSECT EXCEPT VALUES TABLE KEY CHECK UNIQUE PRIMARY CAST CONVERT'.split(' '))
 const syntaxFunctions=new Set('CAST EXTRACT POSITION SUBSTRING TRIM COALESCE NULLIF GREATEST LEAST CURRENT_DATE CURRENT_TIME CURRENT_TIMESTAMP LOCALTIMESTAMP'.split(' '))
 const forbiddenRead=new Set(`INSERT UPDATE DELETE MERGE CREATE ALTER DROP TRUNCATE INTO OUTFILE DUMPFILE RETURNING OUTPUT LOCK FOR CALL EXEC EXECUTE DO DECLARE BEGIN COMMIT ROLLBACK SAVEPOINT RELEASE SET RESET USE COPY LOAD IMPORT EXPORT GRANT REVOKE
 NEXTVAL CURRVAL NEXT_VALUE FOR_UPDATE OPERATOR COLLATE OPENROWSET OPENQUERY OPENDATASOURCE DBLINK PG_READ_FILE PG_READ_BINARY_FILE PG_LS_DIR PG_WRITE_FILE LO_IMPORT LO_EXPORT XP_CMDSHELL EXTERNAL`.split(/\s+/))
 const forbiddenAny=new Set(`GRANT REVOKE EXEC EXECUTE CALL DO DECLARE COPY LOAD OUTFILE DUMPFILE OPENROWSET OPENQUERY OPENDATASOURCE DBLINK XP_CMDSHELL EXTERNAL PROGRAM EXTENSION SERVER DATABASE USER ROLE DIRECTORY LIBRARY TABLESPACE TRIGGER PROCEDURE FUNCTION PACKAGE AUTHORIZATION LOGIN CREDENTIAL BULK ATTACH DETACH SECURITY FOREIGN WRAPPER
 KILL DBCC CHECKPOINT SHUTDOWN DENY BACKUP RESTORE RECONFIGURE WAITFOR RAISERROR THROW PRINT GOTO BREAK CONTINUE WHILE IF BEGIN COMMIT ROLLBACK SAVEPOINT RELEASE RESET USE SETUSER REVERT RETURN DEALLOCATE FETCH CLOSE OPEN RECEIVE SEND READTEXT UPDATETEXT WRITETEXT DISABLE ENABLE CONVERSATION`.split(/\s+/))
 const builtinCastTypes=new Set('TEXT VARCHAR VARCHAR2 NVARCHAR NVARCHAR2 CHAR NCHAR CHARACTER BOOLEAN BOOL SMALLINT INTEGER INT INT2 INT4 INT8 BIGINT TINYINT NUMBER NUMERIC DECIMAL REAL FLOAT DOUBLE BINARY_FLOAT BINARY_DOUBLE DATE TIME TIMESTAMP DATETIME DATETIME2 DATETIMEOFFSET SMALLDATETIME UUID UNIQUEIDENTIFIER JSON JSONB'.split(' '))
+const declarationTypes=new Set([...builtinCastTypes,...'BINARY VARBINARY BIT VARBIT VARYING'.split(' ')])
+const oracleFunctions=new Set(`ABS ACOS ASIN ATAN ATAN2 CEIL COS EXP FLOOR LN LOG MOD POWER ROUND SIGN SIN SQRT TAN TRUNC LOWER UPPER LENGTH CONCAT SUBSTR TRIM LTRIM RTRIM REPLACE INSTR LPAD RPAD ASCII CHR COUNT SUM AVG MIN MAX STDDEV STDDEV_POP STDDEV_SAMP VAR_POP VAR_SAMP VARIANCE ROW_NUMBER RANK DENSE_RANK LAG LEAD FIRST_VALUE LAST_VALUE COALESCE NULLIF GREATEST LEAST NVL NVL2 CAST TO_CHAR TO_DATE TO_TIMESTAMP TO_NUMBER EXTRACT CURRENT_DATE CURRENT_TIMESTAMP LOCALTIMESTAMP SYS_CONTEXT JSON_VALUE JSON_QUERY JSON_EXISTS`.split(/\s+/))
 
 export function inspectExtendedSql(kind: ExtendedSqlKind, input: unknown): ExtendedSqlPolicy {
   let sql=boundedText(input,'SQL',128*1024).trim(),tokens=extendedSqlTokens(kind,sql)
@@ -74,6 +76,15 @@ export function inspectExtendedSql(kind: ExtendedSqlKind, input: unknown): Exten
   if(!first||first.kind!=='word')fail()
   const select=first.value==='SELECT'||first.value==='WITH'
   const ddl=['CREATE','ALTER','DROP','TRUNCATE'].includes(first.value)
+  const functions=['oracle','dm','yashandb'].includes(kind)?oracleFunctions:safeFunctions
+  const typePosition=(i:number)=>{
+    const before=tokens[i-1],previous=tokens[i-2]
+    if(tokens[i+1]?.value!=='('||!declarationTypes.has(tokens[i]!.value))return false
+    if(before?.value==='AS'||before?.value===':'&&previous?.value===':'||before?.value==='('&&['CONVERT','TRY_CONVERT'].includes(previous?.value||''))return true
+    if(!ddl)return false
+    if(first.value==='ALTER'&&before?.value==='TYPE')return true
+    return !!before&&['word','identifier'].includes(before.kind)&&['(',',','ADD','COLUMN','ALTER'].includes(previous?.value||'')
+  }
   if(!select&&!['INSERT','UPDATE','DELETE'].includes(first.value)&&!ddl)fail('请使用事务按钮；仅支持 SELECT/WITH 和授权的 DML/表结构 SQL')
   if(tokens.some((t,i)=>{
     if(t.kind!=='word'||!forbiddenAny.has(t.value))return false
@@ -118,8 +129,9 @@ export function inspectExtendedSql(kind: ExtendedSqlKind, input: unknown): Exten
       }
       if(next?.value!=='('||!['word','identifier'].includes(t.kind))continue
       if(t.kind!=='word')fail('读取模式不执行引用名称的函数')
+      if(typePosition(i))continue
       if(parenKeywords.has(t.value)&&tokens[i-1]?.value!=='.')continue
-      if(!safeFunctions.has(t.value))fail('读取模式仅支持内建纯查询函数')
+      if(!functions.has(t.value))fail('读取模式仅支持当前引擎允许的内建纯查询函数')
       const qualified=tokens[i-1]?.value==='.'
       if(qualified&&(tokens[i-2]?.kind!=='word'||tokens[i-2]?.value!=='PG_CATALOG'||!['postgresql','gaussdb'].includes(kind)))fail('读取模式不执行自定义或存储函数')
       if(['postgresql','gaussdb'].includes(kind)&&!qualified&&!syntaxFunctions.has(t.value))replacements.push({start:t.start,end:t.end,text:'pg_catalog.'+t.value.toLowerCase()})
@@ -133,10 +145,11 @@ export function inspectExtendedSql(kind: ExtendedSqlKind, input: unknown): Exten
       let before=i-1
       while(before>=1&&tokens[before]?.value==='.'&&['word','identifier'].includes(tokens[before-1]!.kind))before-=2
       if(tokens[before]?.kind==='word'&&['INTO','TABLE','INDEX','ON'].includes(tokens[before]!.value))continue
+      if(t.kind==='word'&&typePosition(i))continue
       const qualified=tokens[i-1]?.value==='.'
       if(qualified&&(tokens[i-2]?.kind!=='word'||tokens[i-2]?.value!=='PG_CATALOG'||!['postgresql','gaussdb'].includes(kind)))fail('写入表达式不执行自定义或存储函数')
-      if(t.kind==='word'&&(safeFunctions.has(t.value)||!qualified&&parenKeywords.has(t.value))){
-        if(['postgresql','gaussdb'].includes(kind)&&!qualified&&safeFunctions.has(t.value)&&!syntaxFunctions.has(t.value))replacements.push({start:t.start,end:t.end,text:'pg_catalog.'+t.value.toLowerCase()})
+      if(t.kind==='word'&&(functions.has(t.value)||!qualified&&parenKeywords.has(t.value))){
+        if(['postgresql','gaussdb'].includes(kind)&&!qualified&&functions.has(t.value)&&!syntaxFunctions.has(t.value))replacements.push({start:t.start,end:t.end,text:'pg_catalog.'+t.value.toLowerCase()})
         continue
       }
       fail('写入表达式不执行自定义、系统存储函数或外部数据源')

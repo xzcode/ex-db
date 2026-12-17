@@ -95,14 +95,14 @@ export class ExtendedSqlMigrationEndpoint implements MigrationEndpoint {
     this.kind=client.kind;this.operations=new ExtendedSqlOperations(client,config)
     signal.addEventListener('abort',this.stop,{once:true})
   }
-  private stop=()=>{void this.client.cancel().catch(()=>{});void this.transport.close().catch(()=>{})}
+  private stop=()=>{void this.client.cancel().catch(()=>{}).then(()=>this.transport.close().catch(()=>{}))}
   static async open(input:ConnectionConfig,signal:AbortSignal,sqliteProcessFactory?:SqliteProcessFactory,sqliteModulePath?:string){
     const config=validateConnection(input)
     if(!isExtendedSql(config.kind))throw Error('MIGRATION_UNSUPPORTED: 当前数据库类型尚不支持此操作')
     requireActive(signal)
     const transport=await createTransport({ssh:config.ssh,proxy:config.proxy,timeoutMs:config.connectTimeoutMs})
     let client:NativeSqlConnection|undefined
-    const stop=()=>{void client?.cancel().catch(()=>{});void transport.close().catch(()=>{})}
+    const stop=()=>{void (client?client.cancel().catch(()=>{}):Promise.resolve()).then(()=>transport.close().catch(()=>{}))}
     signal.addEventListener('abort',stop,{once:true})
     try{
       client=await openExtendedSql({config,transport,tls:await loadConnectionTls(config),sqliteProcessFactory,sqliteModulePath})
@@ -184,7 +184,7 @@ export class ExtendedSqlMigrationEndpoint implements MigrationEndpoint {
     const flush=async()=>{if(!batch.length)return;await this.operations.execute({action:'mysql.import',database,entity:name,rows:batch,confirmed:true},this.context(true));total+=batch.length;batch=[];bytes=0}
     try{
       const target=qualified(this.kind,database,name)
-      await this.query(this.kind==='sqlserver'?'SELECT TOP (0) * FROM '+target+' WITH (TABLOCKX, HOLDLOCK)':'LOCK TABLE '+target+' IN ROW EXCLUSIVE MODE',[],1)
+      await this.query(this.kind==='sqlserver'?'SELECT TOP (1) 1 AS dbex_lock FROM '+target+' WITH (TABLOCKX, HOLDLOCK)':'LOCK TABLE '+target+' IN ROW EXCLUSIVE MODE',[],1)
       const locked=(await this.object(database,name)).shape
       if(!locked.writable||signature(locked.metadata)!==signature(meta))throw Error('MIGRATION_STALE: 目标结构已变化，请重新预览')
       for await(const record of records){

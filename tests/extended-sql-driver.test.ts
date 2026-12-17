@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import { ExtendedSqlClient, openExtendedSql } from '../src/main/connections/extended-sql-client'
 import { SqlResultBudget, sqlValue, safeDriverError, SqlDriverError, SQL_VALUE_BYTES, oracleIntervalString } from '../src/main/connections/extended-sql-values'
 import { readTdsExactValue, installExactTdsValues, TdsIncomplete } from '../src/main/connections/extended-sql-tds-values'
+import { readOracleTemporal, oracleTemporalString, installExactOracleValues } from '../src/main/connections/extended-sql-oracle-values'
 import type { SqliteProcess } from '../src/main/operations/sqlite-client'
 
 class ProcessFixture implements SqliteProcess {
@@ -36,14 +37,40 @@ test('SQL worker hard cancellation discards the session and ignores late rows', 
 test('SQL worker timeout never replays a write; graceful close waits for reply', async () => {
   const child = new ProcessFixture(), client = new ExtendedSqlClient('postgresql', child)
   await assert.rejects(client.query({ sql: 'UPDATE t SET n=n+1', timeoutMs: 10 }), /TIMEOUT.*verify any write outcome/)
+  assert.equal(child.kills, 0)
+  assert.equal(child.sent[1].kind, 'cancel')
+  child.respond(undefined)
   assert.equal(child.kills, 1)
-  assert.equal(child.sent.length, 1)
+  assert.equal(child.sent.filter(message => message.kind === 'query').length, 1)
   const healthy = new ProcessFixture(), next = new ExtendedSqlClient('oracle', healthy)
   const close = next.close()
   assert.equal(healthy.sent[0].kind, 'close')
   assert.equal(healthy.kills, 0)
   healthy.respond(undefined); await close
   assert.equal(healthy.kills, 1)
+})
+
+test('PostgreSQL busy close awaits cancellation before termination and still has a hard deadline', async () => {
+  const child = new ProcessFixture(), client = new ExtendedSqlClient('postgresql', child)
+  const query = client.query({ sql: 'SELECT blocked_table', timeoutMs: 10000 })
+  const rejected = assert.rejects(query, /SESSION_CLOSED/)
+  const close = client.close()
+  await rejected
+  assert.equal(child.sent[1].kind, 'cancel')
+  assert.equal(child.kills, 0)
+  child.message({ id: child.sent[0].id, ok: true, value: { columns: [], rows: [] } })
+  assert.equal(child.kills, 0)
+  child.respond(undefined)
+  await close
+  assert.equal(child.kills, 1)
+  assert.equal(client.disconnected(), true)
+
+  const blocked = new ProcessFixture(), stuck = new ExtendedSqlClient('postgresql', blocked)
+  const started = Date.now()
+  await stuck.cancel()
+  assert.equal(blocked.kills, 1)
+  assert(Date.now() - started < 1500)
+  assert.equal(blocked.sent[0].kind, 'cancel')
 })
 
 test('SQL worker serialization preserves typed binary cells and rejects concurrent commands', async () => {
@@ -99,6 +126,43 @@ test('Oracle interval conversion preserves nanoseconds beyond safe JS integer to
   assert.equal(oracleIntervalString({ years: 999999999, months: 11 }, 'YM'), '+999999999-11')
   assert.equal(oracleIntervalString({ days: -999999999, hours: -23, minutes: -59, seconds: -59, fseconds: -999999999 }, 'DS'), '-999999999 23:59:59.999999999')
   assert.equal(oracleIntervalString(null, 'DS'), null)
+})
+
+test('installed Oracle TTC reader preserves date boundaries, compressed timestamps, nanos and offsets', () => {
+  const requireDriver = createRequire(import.meta.url), db = requireDriver('oracledb')
+  installExactOracleValues(requireDriver)
+  const { BaseBuffer } = requireDriver('oracledb/lib/impl/datahandlers/buffer')
+  const ResultSet = requireDriver('oracledb/lib/impl/resultset')
+  const vector = (calendar: number[], nanos?: number, zone?: number[]) => {
+    const bytes = Buffer.alloc(zone ? 13 : nanos === undefined ? 7 : 11)
+    Buffer.from(calendar).copy(bytes)
+    if (nanos !== undefined) bytes.writeUInt32BE(nanos, 7)
+    if (zone) Buffer.from(zone).copy(bytes, 11)
+    return bytes
+  }
+  const read = (bytes: Buffer, type: any, name: 'DATE' | 'TIMESTAMP' | 'TIMESTAMP_TZ' | 'TIMESTAMP_LTZ', caps?: any) => {
+    const buffer = new BaseBuffer(Buffer.concat([Buffer.from([bytes.length]), bytes]), caps)
+    const value = buffer.readOracleDate(name === 'DATE' || name === 'TIMESTAMP', name === 'TIMESTAMP_LTZ')
+    // Exercise the installed resultset conversion path, rather than only our
+    // formatter. A VARCHAR handler would reintroduce Date.toString here.
+    const metadata: any = { dbType: type, name: 'value' }
+    new ResultSet()._determineFetchType(metadata, { fetchTypeHandler: () => ({ type, converter: (v: unknown) => oracleTemporalString(v, name) }) }, [metadata])
+    return metadata.converter(value)
+  }
+  const parts = [120, 126, 12, 17, 13, 35, 57]
+  assert.equal(read(vector(parts), db.DB_TYPE_DATE, 'DATE'), '2026-12-17 12:34:56')
+  assert.equal(read(vector(parts), db.DB_TYPE_TIMESTAMP, 'TIMESTAMP'), '2026-12-17 12:34:56.000000000')
+  assert.equal(read(vector(parts, 123456789), db.DB_TYPE_TIMESTAMP, 'TIMESTAMP'), '2026-12-17 12:34:56.123456789')
+  assert.equal(read(vector([100, 101, 1, 1, 1, 1, 1]), db.DB_TYPE_DATE, 'DATE'), '0001-01-01 00:00:00')
+  assert.equal(read(vector([199, 199, 12, 31, 24, 60, 60], 999999999), db.DB_TYPE_TIMESTAMP, 'TIMESTAMP'), '9999-12-31 23:59:59.999999999')
+  assert.equal(read(vector([120, 126, 12, 17, 24, 60, 60], 999999999, [28, 60]), db.DB_TYPE_TIMESTAMP_TZ, 'TIMESTAMP_TZ'), '2026-12-18 07:59:59.999999999 +08:00')
+  assert.equal(read(vector([120, 126, 12, 17, 1, 1, 1], 1, [17, 30]), db.DB_TYPE_TIMESTAMP_TZ, 'TIMESTAMP_TZ'), '2026-12-16 20:30:00.000000001 -03:30')
+  assert.equal(read(vector(parts, 123456789), db.DB_TYPE_TIMESTAMP_LTZ, 'TIMESTAMP_LTZ', { dbTzOffset: 330 }), '2026-12-17 07:04:56.123456789')
+  assert.equal(new BaseBuffer(Buffer.from([0])).readOracleDate(true), null)
+  assert.throws(() => read(vector(parts, 1, [0x80, 0]), db.DB_TYPE_TIMESTAMP_TZ, 'TIMESTAMP_TZ'), /timezone region encoding/)
+  assert.throws(() => read(vector(parts, 1), db.DB_TYPE_TIMESTAMP_LTZ, 'TIMESTAMP_LTZ', { dbTzRegion: 'America/New_York' }), /fixed database timezone/)
+  assert.throws(() => readOracleTemporal(vector(parts, 1000000000)), /UNSUPPORTED_TYPE/)
+  assert.throws(() => oracleTemporalString(new Date(), 'TIMESTAMP'), /decoder contract changed/)
 })
 
 function unsigned(value: bigint, size: number): Buffer {

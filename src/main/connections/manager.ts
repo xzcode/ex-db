@@ -170,7 +170,11 @@ export class SessionManager {
       const signal=AbortSignal.any([parent,AbortSignal.timeout(input.action==='schemaModel.read'?120000:30000)])
       let transport:ConnectionTransport|undefined,driver:AdapterSession|undefined
       let closing:Promise<unknown>|undefined
-      const close=()=>{if(!closing)closing=Promise.allSettled([driver?.close(),transport?.close()]);return closing}
+      const close=()=>{if(!closing)closing=(async()=>{
+        // Native cancellation may require the authenticated route to remain open.
+        await driver?.close().catch(()=>{})
+        await transport?.close().catch(()=>{})
+      })();return closing}
       const stop=()=>{if(driver)void close();else void transport?.close().catch(()=>{})}
       signal.addEventListener('abort',stop,{once:true})
       try{
@@ -235,7 +239,10 @@ export class SessionManager {
     return this.external(id,true,async(config,parent)=>{
       const stop={requested:false};session.scriptStop=stop
       let transport:ConnectionTransport|undefined,driver:AdapterSession|undefined,closing:Promise<unknown>|undefined
-      const close=()=>{if(!closing)closing=Promise.allSettled([driver?.close(),transport?.close()]);return closing}
+      const close=()=>{if(!closing)closing=(async()=>{
+        await driver?.close().catch(()=>{})
+        await transport?.close().catch(()=>{})
+      })();return closing}
       const abort=()=>{if(driver)void close();else void transport?.close().catch(()=>{})}
       parent.addEventListener('abort',abort,{once:true})
       let bytes=0

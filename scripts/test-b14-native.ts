@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs'
 import { SessionManager } from '../src/main/connections/manager'
 import { validateConnection } from '../src/main/connections/validation'
 import { createTransport } from '../src/main/connections/transport'
+import { loadConnectionTls } from '../src/main/connections/tls-material'
+import { openExtendedSql } from '../src/main/connections/extended-sql-client'
 import { newConnectionConfig } from '../src/shared/connection-form'
 import { newBrowseFilter } from '../src/shared/browse-filter'
 import { isExtendedSql } from '../src/shared/extended-sql'
@@ -72,6 +74,23 @@ try {
   assert.equal(snapshot.rawRows[0].amount, amount)
   assert.equal(snapshot.rawRows[0].note, note)
   assert.equal(snapshot.rawRows[0].moment, moment)
+  if (kind === 'oracle') {
+    const temporal = await openExtendedSql({ config, transport: proxyTransport, tls: await loadConnectionTls(config) })
+    try {
+      // Exercise the actual native TTC values, including offsets and LTZ;
+      // preformatting with TO_CHAR would hide lossy driver conversion.
+      const values = await temporal.query({ sql: `SELECT
+        TO_DATE('2026-12-17 12:34:56','YYYY-MM-DD HH24:MI:SS') AS d,
+        TO_TIMESTAMP('2026-12-17 12:34:56.123456789','YYYY-MM-DD HH24:MI:SS.FF9') AS ts,
+        TO_TIMESTAMP_TZ('2026-12-17 12:34:56.123456789 +08:00','YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM') AS tz,
+        TO_TIMESTAMP_TZ('2026-12-17 00:01:02.987654321 -03:30','YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM') AS negative_tz,
+        CAST(TO_TIMESTAMP_TZ('2026-12-17 12:34:56.123456789 +08:00','YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM') AS TIMESTAMP(9) WITH LOCAL TIME ZONE) AS ltz
+        FROM DUAL`, maxRows: 1 })
+      assert.deepEqual(values.rows[0], ['2026-12-17 12:34:56', '2026-12-17 12:34:56.123456789',
+        '2026-12-17 12:34:56.123456789 +08:00', '2026-12-17 00:01:02.987654321 -03:30', '2026-12-17 04:34:56.123456789'])
+      console.log('oracle: native DATE, nanosecond TIMESTAMP, positive/negative timezone offsets and LOCAL TIME ZONE preserved')
+    } finally { await temporal.close() }
+  }
   const read = await sql(`SELECT ${quote('note')} FROM ${qualified} WHERE ${quote('id')} = ?`, [exactId])
   assert.equal(read.rows[0]?.note, note)
   await assert.rejects(sql(`SELECT ${quote('note')} FROM ${qualified} WHERE ${quote('id')} = ?`, []), /SQL_POLICY/)
