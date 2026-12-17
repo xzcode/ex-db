@@ -13,7 +13,9 @@ export interface DatabaseCapabilities {
   backup: 'native-tools' | 'file' | 'none'
   rowEditing: 'primary-key' | 'original-document' | 'key-specific' | 'none'
 }
+const nativeSql={connection:'network',browser:'relational',editor:'query',transactions:true,databaseAdministration:false,graphicalIndexes:false,backup:'none',rowEditing:'primary-key'} as const
 const capabilities = {
+  postgresql:nativeSql,oracle:nativeSql,sqlserver:nativeSql,dm:nativeSql,gaussdb:nativeSql,yashandb:nativeSql,
   clickhouse:{connection:'network',browser:'analytical',editor:'query',transactions:false,databaseAdministration:false,graphicalIndexes:false,backup:'none',rowEditing:'none'},
   mariadb: {connection:'network',browser:'relational',editor:'query',transactions:true,databaseAdministration:true,graphicalIndexes:false,backup:'native-tools',rowEditing:'primary-key'},
   mysql: {connection:'network',browser:'relational',editor:'query',transactions:true,databaseAdministration:true,graphicalIndexes:false,backup:'native-tools',rowEditing:'primary-key'},

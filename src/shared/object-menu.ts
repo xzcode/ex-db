@@ -1,3 +1,4 @@
+import {isExtendedSql} from './extended-sql'
 import type {DatabaseKind,ExplorerNode} from './types'
 import {isQueryFolder,folderQueryMode} from './saved-query'
 import {protectedDatabase,validateManagedCollection,canCreateObject,canDesignObject} from './database-admin'
@@ -85,7 +86,7 @@ export function objectMenu(kind:DatabaseKind,node:ExplorerNode,saved:boolean,tra
   add('batch-truncate','截断表',{disabled:transaction,danger:true})
   add('batch-drop','删除表',{disabled:transaction,danger:true})
  }
- if(!mongo&&['table','view'].includes(node.kind))add('create-table','新建表',{divider:true,disabled:!canCreateObject(kind,node)||transaction})
+ if(!mongo&&!isExtendedSql(kind)&&['table','view'].includes(node.kind))add('create-table','新建表',{divider:true,disabled:!canCreateObject(kind,node)||transaction})
  if(mongo&&node.kind==='view'){
   const managed=!system&&ordinaryMongoCollection(node.entity||'')
   add('design-view','设计视图',{disabled:!managed||transaction})
@@ -99,7 +100,7 @@ export function objectMenu(kind:DatabaseKind,node:ExplorerNode,saved:boolean,tra
  }
  if(['table','collection','view'].includes(node.kind)){
   if(saved&&!system&&migrationSupported(kind)&&['table','collection'].includes(node.kind)&&!node.readOnly){add('sync-structure','结构同步…',{divider:true});add('transfer-data','数据传输…')}
-  add('data-search','搜索数据…',{disabled:transaction,divider:true})
+  if(!isExtendedSql(kind))add('data-search','搜索数据…',{disabled:transaction,divider:true})
   add('query','新建查询',{divider:true})
   if(!node.readOnly&&kind!=='clickhouse')add('import','导入数据',{disabled:system||transaction})
   if(kind!=='clickhouse'){add('export','导出数据');add('schema','导出结构脚本')}

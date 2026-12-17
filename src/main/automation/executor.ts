@@ -4,7 +4,7 @@ import {isAbsolute,join} from 'node:path'
 import type {AutomationApproval,AutomationBackupStep,AutomationExecutor as ExecutorContract,AutomationMigrationStep,AutomationReview,AutomationSqlStep,AutomationStep,AutomationStepResult,AutomationSyncStep,AutomationTask} from '../../shared/automation'
 import {automationConnectionIds} from '../../shared/automation'
 import {connectionDisplayEndpoint,databaseNames,mongoUriAddress} from '../../shared/connection-form'
-import {backupFormats} from '../../shared/backup-history'
+import {backupFormat} from '../../shared/backup-history'
 import {normalizeCompareBatch,comparePairSupported,compareKinds} from '../../shared/data-compare'
 import {normalizeFileTransfer,type FileTransferJob} from '../../shared/file-transfer'
 import {normalizeMigrationRequest,migrationPolicyLabel,type MigrationJob} from '../../shared/migration'
@@ -247,7 +247,7 @@ export class AutomationExecutor implements ExecutorContract {
    if(digest(await directoryBinding(step.directory))!==context.approval.bindings['directory:'+step.id])throw stale()
    const extension=native?nativeTasks[native.task].extension+(native.options.gzip?'.gz':''):config.kind==='sqlite'?'sqlite':'jsonl'
    file=join(directory,'backup.'+extension)
-   const draft={kind:config.kind,connectionId:step.connectionId,sessionId:info.id,connectionName:info.name,host:info.displayHost,database:step.database,entity:step.entity,direction:'backup' as const,format:backupFormats[config.kind],file,options:native?.options,pattern:step.redisPattern}
+   const draft={kind:config.kind,connectionId:step.connectionId,sessionId:info.id,connectionName:info.name,host:info.displayHost,database:step.database,entity:step.entity,direction:'backup' as const,format:backupFormat(config.kind),file,options:native?.options,pattern:step.redisPattern}
    const counts=await recordedBackup<Record<string,number>>(this.dependencies.backupHistory,draft,async():Promise<{value:Record<string,number>;patch:Parameters<BackupHistory['update']>[1]}>=>{
     checkAborted(context.signal)
     await this.validate(context.task,context.approval)

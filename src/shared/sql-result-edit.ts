@@ -1,4 +1,5 @@
 import type {DatabaseKind,OperationResult} from './types'
+import {isExtendedSql} from './extended-sql'
 import {protectedDatabase} from './database-admin'
 import {fieldCellSpec,gridCellSpec,cellDraftKey,prepareGridEdits,type CellDraft} from './grid-edit'
 export interface SqlResultTarget {database:string;entity:string}
@@ -7,6 +8,7 @@ export interface SqlResultTarget {database:string;entity:string}
  * The main-process SQL parser and CRUD concurrency checks remain authoritative.
  */
 export function sqlResultTarget(sql:string,database:string,kind:DatabaseKind):SqlResultTarget|undefined{
+ if(isExtendedSql(kind))return nativeResultTarget(sql,database,kind)
  if(!['mysql','mariadb','sqlite'].includes(kind)||sql.length>128*1024||/[\\#\0]|\/\*|--/.test(sql))return
  const id='(?:[A-Za-z_][A-Za-z_0-9$]*|`(?:``|[^`])+`'+(kind==='sqlite'?'|"(?:""|[^"])+"':'')+')'
  const match=new RegExp('^\\s*SELECT\\s+\\*\\s+FROM\\s+('+id+')(?:\\s*\\.\\s*('+id+'))?([\\s\\S]*)$','i').exec(sql)
@@ -25,6 +27,24 @@ export function sqlResultTarget(sql:string,database:string,kind:DatabaseKind):Sq
   // that could add a second source or transform the result into other rows.
   const lexical=tail.replace(/'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`/g,' ')
   if(/[;#\\]/.test(lexical)||/\/\*|--/.test(lexical)||/\b(?:SELECT|WITH|UNION|INTERSECT|EXCEPT|JOIN|INTO|GROUP|HAVING|WINDOW|PROCEDURE|FOR|LOCK|RETURNING|QUALIFY)\b/i.test(lexical))return
+ }
+ return {database:db,entity}
+}
+function nativeResultTarget(sql:string,database:string,kind:import('./extended-sql').ExtendedSqlKind):SqlResultTarget|undefined{
+ if(sql.length>128*1024||/[\\#\0]|\/\*|--|\$\$/.test(sql))return
+ const id='(?:[A-Za-z_][A-Za-z_0-9$]*|"(?:""|[^"])+"'+(kind==='sqlserver'?'|\\[(?:\\]\\]|[^\\]])+\\]':'')+')'
+ const match=new RegExp('^\\s*SELECT\\s+\\*\\s+FROM\\s+('+id+')(?:\\s*\\.\\s*('+id+'))?([\\s\\S]*)$','i').exec(sql)
+ if(!match)return
+ const unquote=(s:string)=>s.startsWith('"')?s.slice(1,-1).replaceAll('""','"'):s.startsWith('[')?s.slice(1,-1).replaceAll(']]',']'):kind==='postgresql'||kind==='gaussdb'?s.toLowerCase():kind==='sqlserver'?s:s.toUpperCase()
+ const db=match[2]?unquote(match[1]!):database,entity=unquote(match[2]||match[1]!)
+ if(!db||!entity||/[\u0000-\u001f\u007f]/.test(db+entity)||protectedDatabase(kind,db))return
+ const raw=match[3]||''
+ if(raw&&!/^\s|^;/.test(raw))return
+ const tail=raw.trim().replace(/;\s*$/,'').trim()
+ if(tail){
+   if(!/^(?:WHERE\b|ORDER\s+BY\b|LIMIT\b|OFFSET\b|FETCH\b)/i.test(tail))return
+   const lexical=tail.replace(/'(?:''|[^'])*'|"(?:""|[^"])*"|\[(?:\]\]|[^\]])*\]/g,' ')
+   if(/[;#\\]|\/\*|--/.test(lexical)||/\b(?:SELECT|WITH|UNION|INTERSECT|EXCEPT|JOIN|INTO|GROUP|HAVING|WINDOW|PROCEDURE|FOR|LOCK|RETURNING|OUTPUT|OPTION|EXEC|QUALIFY)\b/i.test(lexical))return
  }
  return {database:db,entity}
 }

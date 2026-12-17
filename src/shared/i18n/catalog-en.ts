@@ -1,3 +1,4 @@
+import {extendedSqlEnglish} from './catalog-extended-sql'
 import {automationEnglish} from './catalog-automation'
 import {mysqlAdvancedEnglish} from './catalog-mysql-advanced'
 import {activityEnglish} from './catalog-server-activity'
@@ -2173,4 +2174,5 @@ const coreEnglish: Readonly<Record<string, string>> = {
 export const en:Readonly<Record<string,string>>={
   ...coreEnglish,
   ...Object.fromEntries(Object.entries(automationEnglish).filter(([key])=>!Object.hasOwn(coreEnglish,key))),
+  ...extendedSqlEnglish,
 }

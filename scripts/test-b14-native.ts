@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { SessionManager } from '../src/main/connections/manager'
+import { createTransport } from '../src/main/connections/transport'
+import { newConnectionConfig } from '../src/shared/connection-form'
+import { newBrowseFilter } from '../src/shared/browse-filter'
+import { isExtendedSql } from '../src/shared/extended-sql'
+import { quoteExtendedIdentifier } from '../src/main/operations/extended-sql-policy'
+import { prepareGridEdits } from '../src/shared/grid-edit'
+import { redactConnection, mergeConnectionSecrets } from '../src/main/connections/credentials'
+import { createConnectionBackup, readConnectionBackup } from '../src/main/connections/backup'
+import type { ConnectionConfig, SqlValue } from '../src/shared/types'
+
+// This executable requires an explicitly provisioned, disposable native server.
+// It fails when no fixture is supplied; it never reports a mock as a native pass.
+const kind = process.env.DBEX_NATIVE_KIND
+if (!isExtendedSql(kind)) throw Error('Set DBEX_NATIVE_KIND to the actual fixture engine')
+const supplied = process.env.DBEX_NATIVE_CONFIG_FILE
+  ? readFileSync(process.env.DBEX_NATIVE_CONFIG_FILE, 'utf8') : process.env.DBEX_NATIVE_CONFIG
+if (!supplied) throw Error('Set DBEX_NATIVE_CONFIG_FILE or DBEX_NATIVE_CONFIG for an isolated database')
+const config: ConnectionConfig = { ...newConnectionConfig(kind), ...JSON.parse(supplied), kind, name: 'B14 isolated native fixture' }
+const schema = config.sqlOptions?.schema || (kind === 'postgresql' || kind === 'gaussdb' ? 'public' : kind === 'sqlserver' ? 'dbo' : config.username?.toUpperCase())
+if (!schema) throw Error('The native test schema must be specified')
+const table = 'dbex_b14_' + randomBytes(5).toString('hex')
+const quote = (name: string) => quoteExtendedIdentifier(kind, name)
+const target = { database: schema, entity: table }
+const qualified = quote(schema) + '.' + quote(table)
+const family = kind === 'oracle' || kind === 'dm' || kind === 'yashandb'
+const manager = new SessionManager()
+const proxyTransport = await createTransport({ ssh: config.ssh })
+let sessionId: string | undefined, created = false
+const sql = (text: string, parameters: SqlValue[] = [], confirmed = false) => manager.executeQuery(sessionId!, { action: 'mysql.query', database: schema, sql: text, parameters, confirmed })
+const browse = (offset = 0, limit = 100) => manager.execute(sessionId!, { action: 'mysql.browse', ...target, filter: newBrowseFilter(), offset, limit })
+const insert = (values: Record<string, SqlValue>) => manager.execute(sessionId!, { action: 'mysql.insert', ...target, values, confirmed: true })
+try {
+  const redacted = redactConnection(config)
+  if (config.password) assert(!JSON.stringify(redacted.config).includes(config.password))
+  assert.equal(mergeConnectionSecrets(redacted.config, config).password, config.password)
+  const restored = readConnectionBackup(createConnectionBackup([config]))
+  assert.equal(restored[0]?.kind, kind)
+  assert.deepEqual(restored[0]?.sqlOptions, config.sqlOptions)
+  const endpoint = await proxyTransport.socks()
+  const session = await manager.connect({ ...config, proxy: { enabled: true, type: 'socks5', ...endpoint } })
+  sessionId = session.id
+  assert.equal(session.kind, kind); assert.equal(session.writable, false)
+  console.log(`${kind}: native connection and authenticated SOCKS route passed; ${session.serverVersion}`)
+  if (config.password) await assert.rejects(manager.connect({ ...config, password: randomBytes(18).toString('hex') }))
+  await assert.rejects(sql('DELETE FROM ' + qualified, [], true), /READ_ONLY|WRITE_CONFIRMATION_REQUIRED/)
+  await manager.setWriteAccess(sessionId, true)
+  await assert.rejects(sql('DELETE FROM ' + qualified), /CONFIRMATION_REQUIRED/)
+  const idType = family ? 'NUMBER(19)' : 'BIGINT'
+  const noteType = family ? 'VARCHAR2(100)' : kind === 'sqlserver' ? 'NVARCHAR(100)' : 'VARCHAR(100)'
+  const momentType = kind === 'sqlserver' ? 'DATETIME2(7)' : 'TIMESTAMP(6)'
+  await sql(`CREATE TABLE ${qualified} (${quote('id')} ${idType} PRIMARY KEY, ${quote('amount')} DECIMAL(38,9), ${quote('note')} ${noteType}, ${quote('moment')} ${momentType})`, [], true)
+  created = true
+  assert((await manager.roots(sessionId)).some(node => node.database === schema))
+  assert((await manager.children(sessionId, schema)).some(node => node.entity === table && node.kind === 'table'))
+  const structure = await manager.execute(sessionId, { action: 'mysql.structure', ...target })
+  assert.deepEqual(structure.primaryKeys, ['id'])
+  assert.equal(structure.objectCapabilities?.update, true)
+  const definition = await manager.execute(sessionId, { action: 'mysql.inspect', ...target })
+  assert.match(definition.inspection?.definition || '', /CREATE TABLE/i)
+  const exactId = '9223372036854775807', amount = '12345678901234567890.123456789'
+  const note = "原生 ' ; % _", moment = kind === 'sqlserver' ? '2026-12-17 12:34:56.1234567' : family ? '2026-12-17 12:34:56.123456000' : '2026-12-17 12:34:56.123456'
+  assert.equal((await insert({ id: exactId, amount, note, moment })).affectedRows, 1)
+  let snapshot = await browse()
+  assert(snapshot.rawRows?.[0]); assert.equal(String(snapshot.rawRows[0].id), exactId)
+  assert.equal(snapshot.rawRows[0].amount, amount)
+  assert.equal(snapshot.rawRows[0].note, note)
+  assert.equal(snapshot.rawRows[0].moment, moment)
+  const read = await sql(`SELECT ${quote('note')} FROM ${qualified} WHERE ${quote('id')} = ?`, [exactId])
+  assert.equal(read.rows[0]?.note, note)
+  await assert.rejects(sql(`SELECT ${quote('note')} FROM ${qualified} WHERE ${quote('id')} = ?`, []), /SQL_POLICY/)
+  console.log(`${kind}: schema/catalog/DDL inspection, exact int64/decimal/time and bound queries passed`)
+  await manager.execute(sessionId, { action: 'mysql.insertBatch', ...target, rows: [1, 2, 3].map(id => ({ values: { id: String(id), amount: '1.000000001', note: 'row-' + id, moment: null }, binaryValues: {} })), confirmed: true })
+  const first = await browse(0, 2), second = await browse(first.nextOffset!, 2)
+  assert.deepEqual(first.rawRows?.map(row => String(row.id)), ['1', '2'])
+  assert.deepEqual(second.rawRows?.map(row => String(row.id)), ['3', exactId])
+  assert(first.truncated); assert.equal(first.nextOffset, 2)
+  const filtered = await manager.execute(sessionId, { action: 'mysql.browse', ...target, filter: { join: 'and', sort: [], groups: [{ join: 'and', rules: [{ field: 'note', type: 'String', operator: 'contains', value: '% _' }] }] } })
+  assert.equal(filtered.rows.length, 1); assert.equal(filtered.rows[0]?.note, note)
+  const count = await manager.execute(sessionId, { action: 'mysql.browse', ...target, filter: newBrowseFilter(), countOnly: true })
+  assert.equal(count.totalRows, '4')
+  snapshot = await browse()
+  const edits = prepareGridEdits(snapshot, structure, kind, ['id'], [{ row: 0, field: 'note', text: 'edited' }, { row: 1, field: 'note', text: 'edited' }]).sqlEdits
+  assert.equal((await manager.execute(sessionId, { action: 'mysql.updateBatch', ...target, edits, confirmed: true })).affectedRows, 2)
+  await assert.rejects(manager.execute(sessionId, { action: 'mysql.updateBatch', ...target, edits, confirmed: true }), /EDIT_CONFLICT/)
+  snapshot = await browse()
+  const stale = prepareGridEdits(snapshot, structure, kind, ['id'], [{ row: 0, field: 'note', text: 'must rollback' }, { row: 1, field: 'note', text: 'must rollback' }]).sqlEdits
+  await sql(`UPDATE ${qualified} SET ${quote('note')} = ? WHERE ${quote('id')} = ?`, ['external', '2'], true)
+  await assert.rejects(manager.execute(sessionId, { action: 'mysql.updateBatch', ...target, edits: stale, confirmed: true }), /EDIT_CONFLICT/)
+  assert.deepEqual((await browse()).rows.slice(0, 2).map(row => row.note), ['edited', 'external'])
+  await manager.execute(sessionId, { action: 'mysql.begin', confirmed: true })
+  await insert({ id: '5', note: 'rollback' })
+  assert.equal(manager.info(sessionId).transaction, true)
+  await manager.setWriteAccess(sessionId, false)
+  assert.equal(manager.info(sessionId).transaction, false)
+  assert.equal((await browse()).rows.length, 4)
+  await manager.setWriteAccess(sessionId, true)
+  await manager.execute(sessionId, { action: 'mysql.begin', confirmed: true })
+  await insert({ id: '6', note: 'commit' })
+  await manager.execute(sessionId, { action: 'mysql.commit', confirmed: true })
+  const batch = await manager.executeReadBatch(sessionId, { database: schema, text: `SELECT ${quote('note')} FROM ${qualified} WHERE ${quote('id')}=?; SELECT ${quote('note')} FROM ${qualified} WHERE ${quote('id')}=?`, parameters: ['1', '2'], limit: 100 })
+  assert.equal(batch.error, undefined); assert.equal(batch.items.length, 2)
+  assert.deepEqual(batch.items.map(item => item.result.rows[0]?.note), ['edited', 'external'])
+  snapshot = await browse()
+  const remove = snapshot.rawRows!.filter(row => ['3', '6'].includes(String(row.id))).map(original => ({ key: { id: original.id! }, original }))
+  assert.equal((await manager.execute(sessionId, { action: 'mysql.deleteBatch', ...target, edits: remove, confirmed: true })).affectedRows, 2)
+  assert.equal((await browse()).rows.length, 3)
+  console.log(`${kind}: native paging/filter/count, batch CRUD, exact CAS conflicts, atomic rollback, commit and multi-query execution passed`)
+} finally {
+  if (created && sessionId) {
+    await manager.execute(sessionId, { action: 'mysql.rollback' }).catch(() => {})
+    await manager.setWriteAccess(sessionId, true)
+    await sql('DROP TABLE ' + qualified, [], true)
+  }
+  await manager.closeAll()
+  await proxyTransport.close()
+}
+console.log(`B14 native acceptance passed: ${kind}`)

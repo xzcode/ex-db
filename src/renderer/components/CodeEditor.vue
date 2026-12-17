@@ -33,7 +33,7 @@ const props = withDefaults(defineProps<{
   qualifiedSuggestions?:Record<string,string[]>
   serverVersion?:string
   completionKind?: 'mongodb'|'redis'
-  sqlDialect?: 'mysql'|'mariadb'|'sqlite'|'clickhouse'
+  sqlDialect?: Exclude<import('../../shared/types').DatabaseKind,'mongodb'|'redis'>
   queryShortcuts?:boolean
 }>(), { language: 'sql', readonly: false, suggestions: () => [] })
 const emit = defineEmits<{ 'update:modelValue': [value: string]; execute: [];executeCurrent:[];stop:[] }>()

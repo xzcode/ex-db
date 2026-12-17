@@ -2,7 +2,7 @@ import { defineConfig } from '@playwright/test'
 
 export default defineConfig({
   testDir: './tests',
-  testMatch: ['ui.spec.ts','b11-*.spec.ts','b12-*.spec.ts','b13-*.spec.ts','toolbar-polish.spec.ts'],
+  testMatch: ['ui.spec.ts','b11-*.spec.ts','b12-*.spec.ts','b13-*.spec.ts','b14-*.spec.ts','toolbar-polish.spec.ts'],
   fullyParallel: true,
   retries: 0,
   reporter: 'list',

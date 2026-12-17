@@ -11,6 +11,8 @@ import type {GridMenuAction,GridMenuCan,GridMenuRequest} from '../../shared/cell
 import {sqlBinarySpec} from '../../shared/sql-binary'
 import {checkedBinary,binaryImageUrl} from '../../shared/cell-binary'
 import {sqlChoiceSpec} from '../../shared/sql-choice'
+import {isExtendedSql} from '../../shared/extended-sql'
+import {nativeSqlScalarType} from '../../shared/extended-sql-values'
 import {sqlTemporalKind} from '../../shared/sql-temporal'
 import {mongoGridTypes,type MongoGridType} from '../../shared/mongo-grid-draft'
 import type {InsertField,InsertMode} from '../../shared/sql-insert-draft'
@@ -39,7 +41,7 @@ const props = withDefaults(defineProps<{
   offset?: number
   bsonTypes?: BsonTypeBranch[]
   columnTypes?: string[]
-  relationalKind?: 'mysql'|'mariadb'|'clickhouse'
+  relationalKind?: Exclude<import('../../shared/types').DatabaseKind,'mongodb'|'redis'|'sqlite'>
   sqliteTypes?: string[][]
   nullCells?: number[][]
   redisRowTypes?: string[]
@@ -282,7 +284,8 @@ const layout=ref<GridLayout>(readLayout()),settingsOpen=ref(false)
 const widths=computed(()=>layout.value.widths)
 const insertFieldMap=computed(()=>new Map(props.insertFields?.map(f=>[f.name,f])))
 function insertField(name:string){return insertFieldMap.value.get(name)}
-function hasInsertEditor(name:string){const f=insertField(name);return !!f&&!f.generated&&(!!sqlBinarySpec(f.type)||props.foreignFields?.includes(name)||!!sqlChoiceSpec(f.type)||!!sqlTemporalKind(f.type)||/^JSON\b/i.test(f.type)||['Array','Document','Binary','EJSON'].includes(f.bsonType||''))}
+function supportsInsertValue(name:string){const f=insertField(name);return !!f&&(!isExtendedSql(f.databaseKind)||nativeSqlScalarType(f.databaseKind,f.type))}
+function hasInsertEditor(name:string){const f=insertField(name);if(f&&isExtendedSql(f.databaseKind))return !f.generated&&nativeSqlScalarType(f.databaseKind,f.type);return !!f&&!f.generated&&(!!sqlBinarySpec(f.type)||props.foreignFields?.includes(name)||!!sqlChoiceSpec(f.type)||!!sqlTemporalKind(f.type)||/^JSON\b/i.test(f.type)||['Array','Document','Binary','EJSON'].includes(f.bsonType||''))}
 function insertKey(event:KeyboardEvent,field:string){
  if(event.key==='Escape'){event.preventDefault();event.stopPropagation();emit('insertCancel');return}
  if(event.key==='Enter'){event.preventDefault();event.stopPropagation();emit('insertSave');return}
@@ -685,8 +688,8 @@ function display(value: unknown): string {
           <td v-if="selectable" class="number-cell"></td><td class="number-cell" :title="t('待保存修改')">*</td>
           <td v-for="column in displayedColumns" :key="column" :data-grid-field="column" :style="pinStyle(column)">
             <div v-if="insertField(column)" class="sql-insert-cell">
-              <input class="sql-insert-input" :data-insert-field="column" :data-required="insertField(column)!.required" :data-auto="insertField(column)!.automatic" :aria-label="t('新增')+' '+column" :title="column+' · '+insertField(column)!.type" :disabled="insertBusy||insertField(column)!.generated" :readonly="!!sqlBinarySpec(insertField(column)!.type)" :value="insertField(column)!.mode==='value'?(sqlBinarySpec(insertField(column)!.type)?t('二进制数据'):insertField(column)!.text):''" :placeholder="insertField(column)!.generated?'GENERATED':insertField(column)!.mode==='null'?'NULL':insertField(column)!.automatic?'AUTO':insertField(column)!.required?'':insertField(column)!.defaultValue??(mongoInsert?'MISSING':'DEFAULT')" :class="{'insert-required':insertField(column)!.required&&insertField(column)!.mode==='default'}" spellcheck="false" @input="emit('insertValue',column,($event.target as HTMLInputElement).value)" @keydown="insertKey($event,column)"/>
-              <button v-if="hasInsertEditor(column)" class="insert-special-button" type="button" :aria-label="t('编辑')+' '+column" :title="t('字段编辑器')" :disabled="insertBusy" @click="emit('insertEditor',column)">…</button><select v-if="mongoInsert" class="mongo-insert-type" :aria-label="column+' · '+t('值类型')" :title="t('值类型')" :disabled="insertBusy" :value="insertField(column)!.bsonType" @change="emit('insertType',column,($event.target as HTMLSelectElement).value as MongoGridType)"><option v-for="type in mongoGridTypes" :key="type" :value="type">{{type}}</option></select><select v-if="!insertField(column)!.generated" class="sql-insert-mode" :aria-label="column+' · '+t('默认值')" :title="t('默认值')+' / NULL / '+t('字段值')" :disabled="insertBusy" :value="insertField(column)!.mode" @change="emit('insertMode',column,($event.target as HTMLSelectElement).value as InsertMode)" @keydown.esc.stop.prevent="emit('insertCancel')"><option value="default">{{mongoInsert?'MISSING':'DEFAULT'}}</option><option value="value">{{t('字段值')}}</option><option value="null" :disabled="!insertField(column)!.nullable">NULL</option></select>
+              <input class="sql-insert-input" :data-insert-field="column" :data-required="insertField(column)!.required" :data-auto="insertField(column)!.automatic" :aria-label="t('新增')+' '+column" :title="supportsInsertValue(column)?column+' · '+insertField(column)!.type:t('此字段类型请使用 SQL 编辑器')" :disabled="insertBusy||insertField(column)!.generated||!supportsInsertValue(column)" :readonly="!isExtendedSql(insertField(column)!.databaseKind)&&!!sqlBinarySpec(insertField(column)!.type)" :value="insertField(column)!.mode==='value'?(!isExtendedSql(insertField(column)!.databaseKind)&&sqlBinarySpec(insertField(column)!.type)?t('二进制数据'):insertField(column)!.text):''" :placeholder="insertField(column)!.generated?'GENERATED':insertField(column)!.mode==='null'?'NULL':insertField(column)!.automatic?'AUTO':insertField(column)!.required?'':insertField(column)!.defaultValue??(mongoInsert?'MISSING':'DEFAULT')" :class="{'insert-required':insertField(column)!.required&&insertField(column)!.mode==='default'}" spellcheck="false" @input="emit('insertValue',column,($event.target as HTMLInputElement).value)" @keydown="insertKey($event,column)"/>
+              <button v-if="hasInsertEditor(column)" class="insert-special-button" type="button" :aria-label="t('编辑')+' '+column" :title="t('字段编辑器')" :disabled="insertBusy" @click="emit('insertEditor',column)">…</button><select v-if="mongoInsert" class="mongo-insert-type" :aria-label="column+' · '+t('值类型')" :title="t('值类型')" :disabled="insertBusy" :value="insertField(column)!.bsonType" @change="emit('insertType',column,($event.target as HTMLSelectElement).value as MongoGridType)"><option v-for="type in mongoGridTypes" :key="type" :value="type">{{type}}</option></select><select v-if="!insertField(column)!.generated" class="sql-insert-mode" :aria-label="column+' · '+t('默认值')" :title="t('默认值')+' / NULL / '+t('字段值')" :disabled="insertBusy" :value="insertField(column)!.mode" @change="emit('insertMode',column,($event.target as HTMLSelectElement).value as InsertMode)" @keydown.esc.stop.prevent="emit('insertCancel')"><option value="default">{{mongoInsert?'MISSING':'DEFAULT'}}</option><option value="value" :disabled="!supportsInsertValue(column)">{{t('字段值')}}</option><option value="null" :disabled="!insertField(column)!.nullable">NULL</option></select>
             </div>
           </td>
         </tr>

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import type {DatabaseKind} from '../../shared/types'
+import {isExtendedSql} from '../../shared/extended-sql'
+import {nativeSqlCellValue} from '../../shared/extended-sql-values'
 import {displayOperationError} from '../../shared/confirmation-cancel'
 import {computed,ref,watch} from 'vue'
 import {t,localize} from '../i18n'
@@ -14,10 +17,11 @@ import {checkedBinary,binaryFromHex,binaryFromBytes,binaryHex,binaryImageUrl,typ
 import {parseSqlBinaryDraft} from '../../shared/sql-binary'
 import {leafType,parseTreeValue} from '../../shared/bson-tree-edit'
 type Mode='text'|'json'|'hex'|'base64'|'temporal'|'tree'|'array'|'image'|'web'|'choice'
-const props=defineProps<{field:string;type:string;value:string;editable:boolean;exact:boolean;mongo:boolean;bsonType?:string;preferredMode?:Mode;sqlBinary?:boolean;nullable?:boolean;initialNull?:boolean}>()
+const props=defineProps<{field:string;type:string;value:string;editable:boolean;exact:boolean;mongo:boolean;databaseKind?:DatabaseKind;bsonType?:string;preferredMode?:Mode;sqlBinary?:boolean;nullable?:boolean;initialNull?:boolean}>()
 const emit=defineEmits<{stage:[value:string,format:'ejson'|'extended'|'null'];close:[]}>()
-const temporal=!props.mongo&&!!sqlTemporalKind(props.type)
-const choice=props.mongo?undefined:sqlChoiceSpec(props.type)
+const nativeSql=isExtendedSql(props.databaseKind)
+const temporal=!props.mongo&&!nativeSql&&!!sqlTemporalKind(props.type)
+const choice=props.mongo||nativeSql?undefined:sqlChoiceSpec(props.type)
 const value=ref(props.value),error=ref(''),fileInput=ref<HTMLInputElement>(),textFileInput=ref<HTMLInputElement>(),loadingFile=ref(false)
 const isEjson=computed(()=>props.mongo&&props.type==='EJSON')
 const parsed=computed(()=>{try{return JSON.parse(value.value)}catch{return undefined}})
@@ -75,7 +79,7 @@ async function importText(event:Event){
   const raw=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await file.arrayBuffer())
   if(isEjson.value&&typeof parsed.value!=='string'){value.value=JSON.stringify(parseTreeValue(raw),null,2);mode.value='json'}
   else if(/^JSON\b/i.test(props.type)){JSON.parse(raw);value.value=raw;mode.value='json'}
-  else {validateSqlEditValue(props.type,raw);textContent.value=raw;mode.value='text'}
+  else {validateScalar(raw);textContent.value=raw;mode.value='text'}
  }catch(e){error.value=displayOperationError(e)}finally{loadingFile.value=false}
 }
 async function exportText(){
@@ -102,6 +106,10 @@ async function importBinary(event:Event){
 async function exportBinary(){try{flushHex();if(props.exact&&binary.value&&!binaryNull.value)await window.dbex.exportBinaryFile('field-value.bin',binary.value.base64)}catch(e){error.value=displayOperationError(e)}}
 function clearBinary(){try{if(props.editable&&(props.mongo||props.sqlBinary)&&binary.value)updateBinary(checkedBinary('',binary.value.subType))}catch(e){error.value=displayOperationError(e)}}
 function setBinaryNull(){if(props.sqlBinary&&props.nullable&&props.editable){value.value='null';hexDraft.value='';hexInitial.value='';base64Draft.value=base64Initial.value='';error.value=''}}
+function validateScalar(text:string){
+ if(isExtendedSql(props.databaseKind))nativeSqlCellValue(props.databaseKind,props.type,text)
+ else validateSqlEditValue(props.type,text)
+}
 function stage(){
  try{
   if(!props.editable||loadingFile.value)return
@@ -110,7 +118,7 @@ function stage(){
   if(props.sqlBinary){const checked=parseSqlBinaryDraft(text,props.type);if(checked===null&&!props.nullable)throw Error('INVALID_INPUT: 无法安全修改二进制字段')}
   if(choice)text=validateSqlChoice(props.type,text)
   if(temporal)validateSqlTemporal(props.type,text)
-  if(!props.mongo&&!props.sqlBinary)validateSqlEditValue(props.type,text)
+  if(!props.mongo&&!props.sqlBinary)validateScalar(text)
   if(isEjson.value)text=JSON.stringify(parseTreeValue(text))
   else if(/^JSON\b/i.test(props.type))JSON.parse(text)
   emit('stage',text,isEjson.value?'ejson':'extended')

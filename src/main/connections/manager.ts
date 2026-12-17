@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import {isExtendedSql} from '../../shared/extended-sql'
 import type { MongoCategory } from '../../shared/mongo-catalog'
 import { connectionDisplayEndpoint } from '../../shared/connection-form'
 import type { ConnectionOptions as TlsConnectionOptions } from 'node:tls'
@@ -45,7 +46,7 @@ export class SessionManager {
     const values = [...this.sessions.values()].flatMap(session => secretValues(session.config))
     if (extra) values.push(...secretValues(extra))
     for (const value of values.sort((a, b) => b.length - a.length)) if (value) message = message.split(value).join('[redacted]')
-    return message.replace(/(?:mongodb(?:\+srv)?|redis|rediss|mysql):\/\/[^\s]+/gi, '[redacted URI]')
+    return message.replace(/(?:mongodb(?:\+srv)?|redis|rediss|mysql|postgres(?:ql)?|oracle|sqlserver|dm|gaussdb|yasdb):\/\/[^\s]+/gi, '[redacted URI]')
       .replace(/((?:password|passphrase|pwd|proxyPassword)\s*[:=]\s*)[^\s&;,]+/gi, '$1[redacted]').slice(0, 1500)
   }
   async connect(value: ConnectionConfig, connectionId?: string): Promise<SessionInfo> {
@@ -162,7 +163,7 @@ export class SessionManager {
     const schemaModel=input.action==='schemaModel.catalog'||input.action==='schemaModel.read'
     if(schemaModel&&session.info.transaction)throw new Error('SESSION_BUSY: 请先提交或回滚当前事务')
     const eligible=schemaModel||['mysql.query','clickhouse.query','mongo.find','mongo.aggregate','mongo.previewView','mongo.explain','mongo.count','mongo.estimateCount','mongo.indexes'].includes(input.action)
-    const sessionSensitive=input.action==='mysql.query'&&sessionSensitiveSql(input.sql)
+    const sessionSensitive=!isExtendedSql(session.info.kind)&&input.action==='mysql.query'&&sessionSensitiveSql(input.sql)
     if(!eligible||sessionSensitive||session.info.transaction||adapter.writes(input,session.info.writable))return this.execute(id,input)
     return this.external(id,false,async(config,parent)=>{
       session.isolatedRead=true

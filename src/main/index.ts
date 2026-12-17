@@ -72,7 +72,8 @@ import {identity} from './file-transfer/records'
 import type {FileTransferJob} from '../shared/file-transfer'
 import {normalizeRedisBackupRequest} from '../shared/backup-history'
 import {BackupHistory,recordedBackup} from './storage/backup-history'
-import {backupFormats,restorableBackup,sameBackupServer,type BackupRecord,type BackupDraft,type MongoHistoryTarget} from '../shared/backup-history'
+import {backupFormat,restorableBackup,sameBackupServer,type BackupRecord,type BackupDraft,type MongoHistoryTarget} from '../shared/backup-history'
+import {isExtendedSql} from '../shared/extended-sql'
 import {nativeBackupTask} from '../shared/native-backup'
 import { nativeTasks,nativeToolCommand,runNativeTool,toolVersion,reviewNativeInput } from './operations/native-tools'
 import { nativeToolTasks,toolNames, type ToolName,type NativeToolTask } from '../shared/preferences'
@@ -289,7 +290,7 @@ async function saveText(win: BrowserWindow, name: string, content: string, forma
 }
 function backupDraft(id:string,database:string,direction:BackupRecord['direction'],extra:Partial<BackupDraft>={}):BackupDraft{
  const info=sessions.info(id)
- return {...extra,kind:info.kind,sessionId:id,connectionId:info.connectionId,connectionName:info.name,host:info.displayHost,database,direction,format:backupFormats[info.kind]}
+ return {...extra,kind:info.kind,sessionId:id,connectionId:info.connectionId,connectionName:info.name,host:info.displayHost,database,direction,format:backupFormat(info.kind)}
 }
 async function verifyHistoryFile(r:BackupRecord){
  if(!restorableBackup(r))throw Error('BACKUP_HISTORY: 此记录没有可校验的备份文件')
@@ -441,7 +442,7 @@ function registerIpc(): void {
   }))
   ipcMain.handle('automation:queries',handler(async(_win,connectionId:string,database:string)=>{
     const config=store.get(connectionId)
-    if(!['mysql','mariadb','sqlite','clickhouse'].includes(config.kind))throw Error('AUTOMATION_INPUT: 此连接不支持 SQL 任务')
+    if(!['mysql','mariadb','sqlite','clickhouse'].includes(config.kind)&&!isExtendedSql(config.kind))throw Error('AUTOMATION_INPUT: 此连接不支持 SQL 任务')
     const scope=normalizeQueryScope({connectionId,kind:config.kind,database})
     const items=await savedQueries.list(scope,'sql')
     return Promise.all(items.map(item=>savedQueries.get(scope,item.id)))

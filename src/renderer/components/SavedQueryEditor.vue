@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import {isExtendedSql} from '../../shared/extended-sql'
+import {sqlParameterHint} from '../sql-engine-ui'
 import {matchesShortcut,bindingLabel,visibleModal} from '../shortcuts'
 import {displayOperationError,isConfirmationCancelled} from "../../shared/confirmation-cancel"
 import {computed,nextTick,onMounted,onBeforeUnmount,ref,watch,shallowRef} from 'vue'
@@ -695,7 +697,7 @@ async function exportQuery(format:'json'|'sql'){if(!currentId.value)return;await
    <template #editor>
     <template v-if="mode==='sql'">
      <div class="query-editor"><CodeEditor ref="editor" v-model="sql" language="sql" :sql-dialect="executionSession.kind==='mongodb'||executionSession.kind==='redis'?undefined:executionSession.kind" :readonly="running||saving||!loaded||!!nameDialog||closeDialog" :suggestions="sqlFields" :qualified-suggestions="completionQualified" :server-version="executionSession.serverVersion" :table-suggestions="completionTables" query-shortcuts @execute="execute(undefined,true)" @execute-current="execute(undefined,false,true)" @stop="running&&cancel()" /></div>
-     <label class="parameter-line">{{ t('参数') }}<input v-model="parameters" :aria-label="clickhouse?t('ClickHouse 参数 JSON 对象'):t('SQL 参数 JSON 数组')" spellcheck="false" :disabled="busy||!loaded" /><button class="btn secondary small" :disabled="busy||!loaded" @click="parameterDialog=true">{{t('参数编辑器')}}</button></label>
+     <p v-if="executionSession.kind==='sqlserver'" class="compact-help">{{t('当前数据库采用模式 / 所有者层级。查询中请使用完整的模式和对象名称。')}}</p><label class="parameter-line">{{ t('参数') }}<input v-model="parameters" :aria-label="clickhouse?t('ClickHouse 参数 JSON 对象'):t('SQL 参数 JSON 数组')" spellcheck="false" :disabled="busy||!loaded" /><button class="btn secondary small" :disabled="busy||!loaded" @click="parameterDialog=true">{{t('参数编辑器')}}</button><span v-if="isExtendedSql(executionSession.kind)">{{t('绑定参数按数组顺序对应 {0}',[sqlParameterHint(executionSession.kind)])}}</span></label>
     </template>
     <div v-else class="query-editor native-mongo-editor"><CodeEditor ref="editor" v-model="script" language="dbex-mongo-script" completion-kind="mongodb" :readonly="busy||!loaded||!!nameDialog||closeDialog" :table-suggestions="targets.map(item=>item.entity||item.label)" :suggestions="fieldSuggestions" @execute="execute(undefined,true)" /></div>
    </template>

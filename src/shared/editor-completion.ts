@@ -27,6 +27,9 @@ function versionAtLeast(version:string|undefined,minimum:[number,number,number],
 }
 export function dialectFunctions(dialect?:string,version?:string):string[]{
  const common=[...sqlFunctions]
+ if(dialect==='postgresql'||dialect==='gaussdb')return [...new Set([...common,'STRING_AGG','ARRAY_AGG','JSON_AGG','JSONB_AGG','JSON_BUILD_OBJECT','DATE_TRUNC','TO_CHAR','TO_DATE','EXTRACT','NOW','CURRENT_TIMESTAMP','CURRENT_DATE','GENERATE_SERIES','ROW_NUMBER','RANK','DENSE_RANK','LAG','LEAD','GREATEST','LEAST','CONCAT','CONCAT_WS','SPLIT_PART','POSITION','CHAR_LENGTH','OCTET_LENGTH'])]
+ if(dialect==='sqlserver')return [...new Set([...common.filter(s=>s!=='LENGTH'&&s!=='SUBSTR'&&s!=='DATE'&&s!=='TIME'),'LEN','DATALENGTH','SUBSTRING','ISNULL','CONVERT','TRY_CONVERT','CAST','TRY_CAST','GETDATE','SYSDATETIME','SYSDATETIMEOFFSET','DATEADD','DATEDIFF','DATEPART','DATENAME','EOMONTH','STRING_AGG','STRING_SPLIT','CONCAT','CONCAT_WS','JSON_VALUE','JSON_QUERY','ROW_NUMBER','RANK','DENSE_RANK','LAG','LEAD'])]
+ if(dialect==='oracle'||dialect==='dm'||dialect==='yashandb')return [...new Set([...common.filter(s=>s!=='DATE'&&s!=='TIME'),'NVL','NVL2','DECODE','TO_CHAR','TO_DATE','TO_TIMESTAMP','TO_NUMBER','TRUNC','ADD_MONTHS','MONTHS_BETWEEN','LAST_DAY','EXTRACT','SYSDATE','SYSTIMESTAMP','LISTAGG','INSTR','LPAD','RPAD','LENGTHB','REGEXP_LIKE','REGEXP_REPLACE','REGEXP_SUBSTR','ROW_NUMBER','RANK','DENSE_RANK','LAG','LEAD'])]
  const supports=(minimum:[number,number,number])=>versionAtLeast(version,minimum,dialect)
  if(dialect==='sqlite')return [...new Set([...common,...sqliteFunctions,...sqliteExtra])].filter(n=>{
   if(windowFunctions.has(n.toUpperCase()))return supports([3,25,0])

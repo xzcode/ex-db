@@ -2,7 +2,7 @@ import type { BsonTypeBranch } from './bson-types'
 import type { BrowseFilter } from './browse-filter'
 import type { ObjectInspection } from './object-inspection'
 
-export type DatabaseKind = 'mysql' | 'mongodb' | 'redis' | 'sqlite' | 'mariadb' | 'clickhouse'
+export type DatabaseKind = 'mysql' | 'mongodb' | 'redis' | 'sqlite' | 'mariadb' | 'clickhouse' | import('./extended-sql').ExtendedSqlKind
 export type SqlValue = string | number | boolean | null
 export type SqlRow = Record<string, SqlValue>
 
@@ -66,6 +66,7 @@ export interface ConnectionConfig extends ConnectionAppearance {
   /** auto: direct for one field-based endpoint, discovery for replica/URI */
   mongoTopology?: 'auto' | 'direct' | 'discover'
   connectTimeoutMs?: number
+  sqlOptions?: import('./extended-sql').ExtendedSqlOptions
 }
 export interface SavedConnection extends ConnectionAppearance {
   id: string

@@ -1,13 +1,15 @@
 import {validateSqlEditValue} from './sql-edit-validation'
 import type {MongoGridType} from './mongo-grid-draft'
-import type {OperationResult,SqlRow,SqlValue} from './types'
+import type {DatabaseKind,OperationResult,SqlRow,SqlValue} from './types'
+import {isExtendedSql} from './extended-sql'
+import {nativeSqlCellValue} from './extended-sql-values'
 import {sqlEditorType,validateSqlChoice} from './sql-choice'
 import {sqlCellValue} from './grid-edit'
 import {validateSqlTemporal,sqlTemporalKind} from './sql-temporal'
 
 export type InsertMode='default'|'value'|'null'
-export interface InsertField {name:string;type:string;nullable:boolean;generated:boolean;automatic:boolean;required:boolean;defaultValue?:string;mode:InsertMode;text:string;bsonType?:MongoGridType}
-export function newSqlInsertFields(structure:OperationResult,columns:string[]):InsertField[]{
+export interface InsertField {name:string;type:string;nullable:boolean;generated:boolean;automatic:boolean;required:boolean;defaultValue?:string;mode:InsertMode;text:string;bsonType?:MongoGridType;databaseKind?:DatabaseKind}
+export function newSqlInsertFields(structure:OperationResult,columns:string[],kind:DatabaseKind='mysql'):InsertField[]{
  if(structure.truncated)throw Error('LIMIT_EXCEEDED: 表字段过多，不能安全编辑')
  if(!structure.rows.length)throw Error('INVALID_INPUT: 无法读取目标字段')
  const rows=structure.rows
@@ -18,12 +20,12 @@ export function newSqlInsertFields(structure:OperationResult,columns:string[]):I
   if(!type)throw Error('INVALID_INPUT: 无法读取目标字段')
   const extra=String(row.extra??row.Extra??'')
   const nullable=!['false','no','0'].includes(String(row.nullable??row.Null??'').toLowerCase())
-  const automatic=/\bAUTO_INCREMENT\b/i.test(extra)
-  const generated=/\b(?:VIRTUAL|STORED|PERSISTENT) GENERATED\b|GENERATED\/HIDDEN|\bHIDDEN\b/i.test(extra)
+  const automatic=/\bAUTO_INCREMENT\b|\bIDENTITY\b|\bSERIAL\b/i.test(extra)
+  const generated=/\b(?:VIRTUAL|STORED|PERSISTENT) GENERATED\b|GENERATED\/HIDDEN|\bHIDDEN\b/i.test(extra)||isExtendedSql(kind)&&/\b(?:GENERATED|IDENTITY|COMPUTED)\b/i.test(extra)
   const hasDefault=String(row.hasDefault)==='true'
   const defaultValue=hasDefault?String(row.default??''):undefined
   const required=!nullable&&!automatic&&!generated&&!hasDefault
-  return {name,type,nullable,generated,automatic,required,defaultValue,mode:'default' as const,text:''}
+  return {name,type,nullable,generated,automatic,required,defaultValue,mode:'default' as const,text:'',...(isExtendedSql(kind)?{databaseKind:kind}:{})}
  })
  if(!fields.length||fields.length>500||new Set(fields.map(f=>f.name)).size!==fields.length)throw Error('INVALID_INPUT: 无法读取目标字段')
  return fields
@@ -38,6 +40,7 @@ export function prepareSqlInsert(fields:InsertField[]):SqlRow{
   if(generated){if(mode!=='default')throw Error('INVALID_INPUT: 不可手动修改生成列');continue}
   if(mode==='default'){if(required)throw Error('请填写必填字段：'+name);continue}
   if(mode==='null'){if(!nullable)throw Error('字段不允许 NULL：'+name);out[name]=null;continue}
+  if(isExtendedSql(field.databaseKind)){out[name]=nativeSqlCellValue(field.databaseKind,type,text);continue}
   validateSqlEditValue(type,text)
   let value:SqlValue
   if(/^\s*(?:enum|set)\s*\(/i.test(type))value=validateSqlChoice(type,text)

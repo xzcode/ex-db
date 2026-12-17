@@ -1,4 +1,6 @@
 import {validateSqlEditValue} from './sql-edit-validation'
+import {isExtendedSql} from './extended-sql'
+import {nativeSqlCellValue,nativeSqlScalarType} from './extended-sql-values'
 import {sqlMixedOriginal,sqlBinaryOriginal,parseSqlBinaryDraft,type SqlMixedEdit} from './sql-binary'
 import {sqlChoiceSpec,validateSqlChoice,sqlEditorType} from './sql-choice'
 import {sqlTemporalKind,validateSqlTemporal} from './sql-temporal'
@@ -14,6 +16,10 @@ const numericWrappers:Record<string,string>={Int32:'$numberInt',Int64:'$numberLo
 export const cellDraftKey=(row:number,field:string)=>JSON.stringify([row,field])
 const safeField=(field:string)=>!!field&&field.length<=200&&!['__proto__','constructor','prototype'].includes(field)&&!field.includes('\0')
 const inlineText=(text:string)=>text.length<=4096&&!/[\r\n\t\0]/.test(text)
+function protectedSqlColumn(kind:DatabaseKind,column:Record<string,string>){
+ const extra=column.extra||column.Extra||''
+ return /\b(?:VIRTUAL|STORED|PERSISTENT) GENERATED\b|HIDDEN/i.test(extra)||isExtendedSql(kind)&&/\b(?:GENERATED|IDENTITY|COMPUTED)\b/i.test(extra)
+}
 function scalarOriginal(result:OperationResult,structure:OperationResult|null,kind:DatabaseKind,keys:string[],row:number){return result.rawRows?.[row]??(['mysql','mariadb'].includes(kind)&&result.binaryRowOriginals?sqlMixedOriginal(result,structure,keys,row)?.scalar:undefined)}
 export function gridCellSpec(result:OperationResult,structure:OperationResult|null,kind:DatabaseKind,keys:string[],row:number,field:string):CellSpec|undefined{
  if(!safeField(field)||!result.columns.includes(field)||!result.rows[row]||!Object.hasOwn(result.rows[row]!,field))return
@@ -34,11 +40,12 @@ export function gridCellSpec(result:OperationResult,structure:OperationResult|nu
   else return
   return typeof text==='string'&&inlineText(text)?{type,text}:undefined
  }
- if(!['mysql','mariadb','sqlite'].includes(kind)||!keys.length||keys.includes(field))return
+ if(!['mysql','mariadb','sqlite'].includes(kind)&&!isExtendedSql(kind)||!keys.length||keys.includes(field))return
  const original=scalarOriginal(result,structure,kind,keys,row),column=structure?.rows.find(item=>item.name===field||item.Field===field)
- if(!original||!column||keys.some(key=>!Object.hasOwn(original,key)||original[key]===null)||!Object.hasOwn(original,field)||original[field]===null||original[field]===undefined||/\b(?:VIRTUAL|STORED|PERSISTENT) GENERATED\b|HIDDEN/i.test(column.extra||column.Extra||''))return
+ if(!original||!column||keys.some(key=>!Object.hasOwn(original,key)||original[key]===null)||!Object.hasOwn(original,field)||original[field]===null||original[field]===undefined||protectedSqlColumn(kind,column))return
  const type=kind==='sqlite'?result.sqliteTypes?.[row]?.[result.columns.indexOf(field)]:sqlEditorType(column.type||column.Type||'')
- if(!type||!sqlChoiceSpec(type)&&/BLOB|BINARY|GEOMETRY|JSON|BIT|^NULL|UNKNOWN/.test(type))return
+ if(!type||!isExtendedSql(kind)&&!sqlChoiceSpec(type)&&/BLOB|BINARY|GEOMETRY|JSON|BIT|^NULL|UNKNOWN/.test(type))return
+ if(isExtendedSql(kind)&&!nativeSqlScalarType(kind,type))return
  const text=String(original[field])
  return inlineText(text)?{type,text}:undefined
 }
@@ -54,6 +61,7 @@ export function mongoCellValue(type:string,text:string):unknown{
  return JSON.parse(parseMongoDocumentEditor('{"v":'+ctor+'('+JSON.stringify(text.trim())+')}')).v
 }
 export function sqlCellValue(kind:DatabaseKind,type:string,text:string,original:SqlValue):SqlValue{
+ if(isExtendedSql(kind))return nativeSqlCellValue(kind,type,text)
  const value=text.trim()
  if(kind!=='sqlite'&&/^\s*(?:enum|set)\s*\(/i.test(type))return validateSqlChoice(type,text)
  if(kind==='sqlite'){
@@ -151,18 +159,19 @@ export function fieldCellSpec(result:OperationResult,structure:OperationResult|n
   if(!doc||!Object.hasOwn(doc,'_id'))return
   return {type:'EJSON',text:Object.hasOwn(doc,field)?JSON.stringify(doc[field],null,2):'null'}
  }
- if(!['mysql','mariadb','sqlite'].includes(kind)||!keys.length||keys.includes(field))return
+ if(!['mysql','mariadb','sqlite'].includes(kind)&&!isExtendedSql(kind)||!keys.length||keys.includes(field))return
  const original=scalarOriginal(result,structure,kind,keys,row),column=structure?.rows.find(item=>item.name===field||item.Field===field)
- if(!original||!column||keys.some(key=>!Object.hasOwn(original,key)||original[key]===null)||!Object.hasOwn(original,field)||/\b(?:VIRTUAL|STORED|PERSISTENT) GENERATED\b|HIDDEN/i.test(column.extra||column.Extra||''))return
+ if(!original||!column||keys.some(key=>!Object.hasOwn(original,key)||original[key]===null)||!Object.hasOwn(original,field)||protectedSqlColumn(kind,column))return
  const type=kind==='sqlite'?result.sqliteTypes?.[row]?.[result.columns.indexOf(field)]:sqlEditorType(column.type||column.Type||'')
- if(!type||!sqlChoiceSpec(type)&&/BLOB|BINARY|GEOMETRY|BIT|UNKNOWN/.test(type)||original[field]===undefined)return
+ if(!type||!isExtendedSql(kind)&&!sqlChoiceSpec(type)&&/BLOB|BINARY|GEOMETRY|BIT|UNKNOWN/.test(type)||original[field]===undefined)return
+ if(isExtendedSql(kind)&&!nativeSqlScalarType(kind,type))return
  return {type,text:original[field]===null?'':String(original[field])}
 }
 export function sqlNullable(structure:OperationResult|null,field:string){
  const col=structure?.rows.find(r=>(r.name??r.Field)===field)
  return !!col&&['true','yes','1'].includes(String(col.nullable??col.Null??'').toLowerCase())
 }
-export function sqlTextField(type:string){return /^(?:CHAR|VARCHAR|TINYTEXT|TEXT|MEDIUMTEXT|LONGTEXT)\b/i.test(type)}
+export function sqlTextField(type:string){return /^(?:CHAR|CHARACTER|VARCHAR|VARCHAR2|NVARCHAR|NVARCHAR2|NCHAR|TINYTEXT|TEXT|NTEXT|NAME|BPCHAR|MEDIUMTEXT|LONGTEXT)\b/i.test(type)}
 export function fieldDraftValue(kind:DatabaseKind,spec:CellSpec,draft:CellDraft,original?:SqlValue):unknown{
  if(draft.format==='null'){if(kind==='mongodb')return null;return null}
  if(draft.format==='empty'){if(kind!=='mongodb'&&!sqlTextField(spec.type))throw new Error('表格编辑值与原始字段类型不匹配。');return ''}

@@ -1,0 +1,133 @@
+import {expect,test,type Page} from '@playwright/test'
+import {installBridge} from './fixtures/workbench-bridge'
+
+test.use({locale:'zh-CN'})
+const engines=[
+ {kind:'postgresql',name:'PostgreSQL',port:5432,database:'postgres',schema:'public',bind:'$1, $2'},
+ {kind:'oracle',name:'Oracle',port:1521,schema:'',bind:':1, :2'},
+ {kind:'sqlserver',name:'SQL Server',port:1433,database:'master',schema:'dbo',bind:'@p1, @p2'},
+ {kind:'dm',name:'达梦 DM',port:5236,schema:'',bind:'?, ?'},
+ {kind:'gaussdb',name:'GaussDB',port:8000,database:'postgres',schema:'public',bind:'$1, $2'},
+ {kind:'yashandb',name:'崖山 YashanDB',port:1688,database:'',schema:'',bind:'?, ?'},
+]
+async function installNativeBridge(page:Page){
+ await installBridge(page)
+ await page.addInitScript(engines=>{
+  const w=window as any,bridge=w.dbex,original={listConnections:bridge.listConnections,roots:bridge.roots,children:bridge.children,execute:bridge.execute}
+  localStorage.setItem('dbex.language','zh-CN')
+  const connections=original.listConnections().then((all:any[])=>{
+   for(const engine of engines)all.push({id:'native-'+engine.kind,name:engine.name+' Native',kind:engine.kind,host:'127.0.0.1',port:engine.port,database:engine.database,sqlOptions:{schema:engine.schema},sshEnabled:false,tlsEnabled:false})
+   return all
+  })
+  bridge.listConnections=()=>connections
+  bridge.roots=async(id:string)=>id.startsWith('native-')?[{id:id+'-app',label:'app',kind:'database',database:'app'}]:original.roots(id)
+  bridge.children=async(id:string,database:string,category?:string)=>id.startsWith('native-')?[{id:database+'-users',label:'users',database,entity:'users',kind:'table'}]:original.children(id,database,category)
+  const values=[{id:'9007199254740993',name:'Ada',stamp:'2026-12-17 12:34:56.123456789',payload:'base64:AP8='}]
+  bridge.execute=async(id:string,op:any)=>{
+   if(!id.startsWith('native-'))return original.execute(id,op)
+   w.__dbexCalls.push({sessionId:id,...op})
+   const kind=id.slice(7)
+   if(op.action==='mysql.structure')return {
+    columns:['name','type','nullable','key','extra','hasDefault'],
+    rows:[{name:'id',type:'BIGINT',nullable:'false',key:'PRI',extra:'',hasDefault:'false'},
+     {name:'name',type:'VARCHAR(100)',nullable:'false',key:'',extra:'',hasDefault:'false'},
+     {name:'stamp',type:kind==='sqlserver'?'DATETIME2(7)':'TIMESTAMP(9)',nullable:'true',key:'',extra:'',hasDefault:'false'},
+     {name:'payload',type:kind==='postgresql'?'BYTEA':'BLOB',nullable:'true',key:'',extra:'',hasDefault:'false'}],
+    primaryKeys:['id'],objectCapabilities:{insert:true,update:true,delete:true,import:true,transactional:true},
+   }
+   if(op.action==='mysql.browse')return {columns:['id','name','stamp','payload'],rows:values,rawRows:values.map(({payload,...row})=>row),columnTypes:['BIGINT','VARCHAR',kind==='sqlserver'?'DATETIME2':'TIMESTAMP',kind==='postgresql'?'BYTEA':'BLOB'],binaryCells:[{payload:'AP8='}],nullCells:[[]],primaryKeys:['id'],queryReadOnly:true}
+   if(op.action==='mysql.inspect')return {columns:[],rows:[],inspection:{kind:'table',metrics:[{label:'字段数',value:'4'}],definition:'CREATE TABLE app.users (id BIGINT PRIMARY KEY, name VARCHAR(100));'}}
+   if(op.action==='mysql.query')return {columns:['answer'],rows:[{answer:String(op.parameters?.[0]??1)}],rawRows:[{answer:op.parameters?.[0]??1}],columnTypes:['BIGINT'],queryReadOnly:true,durationMs:2}
+   if(op.action==='mysql.begin')return {columns:[],rows:[],transaction:true}
+   if(op.action==='mysql.commit'||op.action==='mysql.rollback')return {columns:[],rows:[],transaction:false}
+   if(['mysql.insert','mysql.insertBatch','mysql.import','mysql.update','mysql.updateBatch','mysql.delete','mysql.deleteBatch'].includes(op.action))return {columns:[],rows:[],affectedRows:1}
+   throw Error('Unexpected native UI action: '+op.action)
+  }
+ },engines)
+}
+async function openUsers(page:Page,name:string){
+ await page.locator('.connection-item').filter({hasText:name+' Native'}).getByTitle('连接',{exact:true}).click()
+ const tree=page.locator('.resource-list[data-active-session="true"]')
+ await tree.locator('.resource-node').filter({hasText:'app'}).first().click()
+ await tree.locator('.child-node').filter({hasText:'users'}).click()
+ await expect(page.locator('.workbench:visible .data-table tbody tr').first()).toContainText('Ada')
+}
+async function replaceSql(page:Page,text:string){
+ const editor=page.locator('.workbench:visible .query-editor .monaco-editor').last()
+ const input=editor.getByRole('textbox');await input.focus();await input.press('ControlOrMeta+A');await page.keyboard.press('Backspace')
+ await expect.poll(async()=>(await editor.locator('.view-lines').textContent()||'').trim()).toBe('')
+ await page.keyboard.insertText(text)
+ await expect.poll(async()=>(await editor.locator('.view-lines').textContent()||'').replace(/\u00a0/g,' ')).toBe(text)
+}
+
+test('B14 connection picker exposes six native engines and preserves database, owner and service semantics',async({page})=>{
+ await installNativeBridge(page);await page.goto('/')
+ await page.getByRole('button',{name:'＋ 新建连接',exact:true}).click()
+ for(const engine of engines){
+  const picker=page.getByRole('dialog',{name:'选择数据库类型',exact:true})
+  await picker.getByRole('button',{name:engine.name,exact:true}).click()
+  const form=page.getByRole('dialog',{name:'创建数据库连接',exact:true})
+  await expect(form.getByLabel('端口',{exact:true})).toHaveValue(String(engine.port))
+  await expect(form.getByLabel('默认模式 / 所有者',{exact:true})).toHaveValue(engine.schema)
+  await expect(form.getByLabel('用户名',{exact:true})).toBeVisible()
+  if(engine.database!==undefined)await expect(form.getByLabel('数据库名称',{exact:true})).toHaveValue(engine.database)
+  if(engine.kind==='oracle'){
+   await expect(form.getByLabel('服务名称',{exact:true})).toHaveValue('FREEPDB1')
+   await form.getByLabel('连接标识',{exact:true}).selectOption('true')
+   await form.getByLabel('SID',{exact:true}).fill('ORCL')
+  }
+  if(engine.kind==='yashandb'){
+   await form.getByRole('button',{name:'高级设置',exact:true}).click()
+   await form.getByLabel('Java 可执行文件',{exact:true}).fill('/usr/bin/java')
+   await form.getByLabel('YashanDB JDBC 驱动',{exact:true}).fill('/opt/yashandb-jdbc.jar')
+  }
+  await form.getByRole('button',{name:'测试连接',exact:true}).click()
+  await expect(form.getByRole('status')).toHaveText('连接成功')
+  const config=await page.evaluate(()=>(window as any).__dbexCalls.filter((c:any)=>c.action==='testConnection').at(-1).config)
+  expect(config.kind).toBe(engine.kind)
+  expect(config.port).toBe(engine.port)
+  if(engine.kind==='oracle'){expect(config.sqlOptions.oracleSid).toBe(true);expect(config.sqlOptions.serviceName).toBe('ORCL')}
+  if(engine.kind==='yashandb'){expect(config.sqlOptions.javaPath).toBe('/usr/bin/java');expect(config.sqlOptions.jdbcJarPath).toBe('/opt/yashandb-jdbc.jar')}
+  await form.getByRole('button',{name:'返回',exact:true}).click()
+ }
+})
+
+for(const engine of engines)test(`B14 ${engine.name} browses, binds native parameters and guards unsupported administration`,async({page})=>{
+ await installNativeBridge(page);await page.goto('/');await openUsers(page,engine.name)
+ const workbench=page.locator('.workbench:visible')
+ await expect(workbench.getByRole('button',{name:'新增',exact:true})).toBeDisabled()
+ await expect(page.getByRole('button',{name:'用户与权限',exact:true})).toHaveCount(0)
+ await expect(page.getByRole('button',{name:'备份管理',exact:true})).toHaveCount(0)
+ await workbench.getByRole('button',{name:'SQL 编辑器',exact:true}).click()
+ await expect(workbench.locator('.parameter-line')).toContainText(engine.bind)
+ if(engine.kind==='sqlserver')await expect(workbench.locator('.query-editor')).toContainText('[app].[users]')
+ if(engine.kind==='postgresql')await expect(workbench.locator('.query-editor')).toContainText('"app"."users"')
+ const bind=engine.bind.split(',')[0],sql=`SELECT ${bind} AS answer${['oracle','dm','yashandb'].includes(engine.kind)?' FROM dual':''};`
+ await replaceSql(page,sql)
+ await workbench.getByLabel('SQL 参数 JSON 数组').fill('["9007199254740993"]')
+ await workbench.getByRole('button',{name:/运行选中/}).click()
+ await expect.poll(()=>page.evaluate(()=>(window as any).__dbexCalls.filter((c:any)=>c.action==='mysql.query').at(-1)?.parameters?.[0])).toBe('9007199254740993')
+ await page.getByRole('button',{name:'只读 · 启用写入',exact:true}).click()
+ await workbench.getByRole('button',{name:'开始事务',exact:true}).click()
+ await expect(workbench.getByText('事务进行中',{exact:true})).toBeVisible()
+ await workbench.getByRole('button',{name:'回滚',exact:true}).click()
+ await workbench.getByRole('button',{name:'数据',exact:true}).click()
+ await workbench.getByRole('button',{name:'查询条件',exact:true}).click()
+ await expect(workbench.getByRole('button',{name:'创建工具',exact:true})).toBeVisible()
+ await expect(workbench.getByRole('button',{name:'SQL 条件',exact:true})).toHaveCount(0)
+ await workbench.getByRole('button',{name:'新增',exact:true}).click()
+ await expect(workbench.getByLabel('新增 id',{exact:true})).toBeEditable()
+ await expect(workbench.getByLabel('新增 payload',{exact:true})).toBeDisabled()
+ await workbench.getByLabel('新增 id',{exact:true}).fill('9007199254740994')
+ await workbench.getByLabel('新增 name',{exact:true}).fill('Native exact value')
+ await workbench.getByLabel('新增 stamp',{exact:true}).fill('2026-12-17 12:34:56.123456789')
+ if(engine.kind==='postgresql'){
+  await workbench.getByRole('button',{name:'编辑 stamp',exact:true}).click()
+  const field=page.getByRole('dialog',{name:'字段编辑器',exact:true})
+  await expect(field.getByRole('button',{name:'日期时间',exact:true})).toHaveCount(0)
+  await expect(field.locator('.view-lines')).toContainText('2026-12-17 12:34:56.123456789')
+  await field.getByRole('button',{name:'关闭',exact:true}).last().click()
+ }
+ await workbench.getByLabel('新增 name',{exact:true}).press('Enter')
+ await expect.poll(()=>page.evaluate(()=>(window as any).__dbexCalls.filter((c:any)=>c.action==='mysql.insert').at(-1)?.values)).toEqual({id:'9007199254740994',name:'Native exact value',stamp:'2026-12-17 12:34:56.123456789'})
+})

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import {isExtendedSql} from '../../shared/extended-sql'
 import {normalizeQueryExecution} from '../../shared/query-history'
 import type { QuerySnippet } from '../../shared/types'
 import { decrypt, encrypt, readJson, SerialWrites, writeJson } from './secure-json'
@@ -18,7 +19,7 @@ export class SnippetStore {
   }
   save(input: Omit<QuerySnippet, 'id' | 'updatedAt'> & { id?: string }): Promise<QuerySnippet> {
     return this.writes.run(async () => {
-      if (!input || typeof input.name !== 'string' || input.name.length > 100 || typeof input.text !== 'string' || input.text.length > 100000 || !['mysql', 'mongodb', 'redis', 'sqlite','mariadb','clickhouse'].includes(input.kind) || typeof input.favorite !== 'boolean') throw new Error('查询记录参数错误')
+      if (!input || typeof input.name !== 'string' || input.name.length > 100 || typeof input.text !== 'string' || input.text.length > 100000 || !['mysql', 'mongodb', 'redis', 'sqlite','mariadb','clickhouse'].includes(input.kind) && !isExtendedSql(input.kind) || typeof input.favorite !== 'boolean') throw new Error('查询记录参数错误')
       if(input.parameters!==undefined&&(typeof input.parameters!=='string'||input.parameters.length>100000))throw new Error('查询记录参数错误')
       if (input.database !== undefined && (typeof input.database !== 'string' || input.database.length > 200)) throw new Error('数据库名称无效')
       if (input.mongoKind !== undefined && (input.kind !== 'mongodb' || !['query','aggregation','script'].includes(input.mongoKind))) throw new Error('查询记录参数错误')

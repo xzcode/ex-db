@@ -6,8 +6,9 @@ import { mongoAdapter } from './mongodb'
 import { redisAdapter } from './redis'
 import { sqliteAdapter } from './sqlite'
 import type { DatabaseAdapter,OperationAction } from './types'
+import { extendedSqlAdapters } from './extended-sql'
 
-const registry={clickhouse:clickhouseAdapter,mysql:mysqlAdapter,mariadb:mariadbAdapter,mongodb:mongoAdapter,redis:redisAdapter,sqlite:sqliteAdapter} satisfies Record<DatabaseKind,DatabaseAdapter>
+const registry={...extendedSqlAdapters,clickhouse:clickhouseAdapter,mysql:mysqlAdapter,mariadb:mariadbAdapter,mongodb:mongoAdapter,redis:redisAdapter,sqlite:sqliteAdapter} satisfies Record<DatabaseKind,DatabaseAdapter>
 const knownActions=new Set<string>(Object.values(registry).flatMap(adapter=>adapter.actions))
 export function databaseAdapter(kind:DatabaseKind):DatabaseAdapter{
   const adapter=Object.hasOwn(registry,kind)?registry[kind]:undefined

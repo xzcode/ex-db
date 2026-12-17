@@ -22,6 +22,7 @@ export function normalizeRedisBackupRequest(input:unknown):RedisBackupRequest{
  if(x.direction==='restore'&&typeof x.replace==='boolean')return {direction:x.direction,database:x.database,replace:x.replace}
  throw Error('BACKUP_RECOVERY: Redis 存档参数无效')
 }
-export const backupFormats:Record<DatabaseKind,BackupFormat>={mysql:'sql',mariadb:'sql',mongodb:'archive',sqlite:'sqlite',redis:'redis',clickhouse:'clickhouse'}
+export const backupFormats:Partial<Record<DatabaseKind,BackupFormat>>={mysql:'sql',mariadb:'sql',mongodb:'archive',sqlite:'sqlite',redis:'redis',clickhouse:'clickhouse'}
+export function backupFormat(kind:DatabaseKind):BackupFormat{const format=backupFormats[kind];if(!format)throw Error('BACKUP_RECOVERY: 此数据库尚未接入原生备份工具');return format}
 export function restorableBackup(r:BackupRecord){return r.direction==='backup'&&r.state==='completed'&&!!r.file&&!!r.review&&r.format!=='clickhouse'}
 export function sameBackupServer(r:BackupRecord,session:{id:string;connectionId?:string;kind:DatabaseKind;displayHost:string}){return r.kind===session.kind&&r.host===session.displayHost&&(r.connectionId?session.connectionId===r.connectionId:r.sessionId===session.id)}

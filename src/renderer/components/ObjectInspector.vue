@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {isExtendedSql} from '../../shared/extended-sql'
 import {displayOperationError} from "../../shared/confirmation-cancel"
 import { computed, ref, watch,onBeforeUnmount } from 'vue'
 import { t, locale, localize } from '../i18n'
@@ -32,7 +33,7 @@ function resizeKey(event:KeyboardEvent){
 }
 onBeforeUnmount(()=>stopResize?.())
 const ddl = computed(() => props.inspection?.definition || '')
-const objectLabel = computed(() => t(props.inspection?.kind === 'view' ? '视图' : (props.kind === 'mysql'||props.kind==='mariadb'||props.kind==='sqlite'||props.kind==='clickhouse') ? '表' : props.kind === 'mongodb' ? '集合' : 'Key'))
+const objectLabel = computed(() => t(props.inspection?.kind === 'view' ? '视图' : (props.kind === 'mysql'||props.kind==='mariadb'||props.kind==='sqlite'||props.kind==='clickhouse'||isExtendedSql(props.kind)) ? '表' : props.kind === 'mongodb' ? '集合' : 'Key'))
 function display(metric: ObjectMetric) {
   if (metric.format === 'bytes') return formatBytes(metric.value, locale.value)
   if (metric.format === 'boolean') return metric.value === 'true' ? t('是') : metric.value === 'false' ? t('否') : metric.value
@@ -50,7 +51,7 @@ async function copy() {
 async function exportDefinition() {
   copyNotice.value = ''
   if (!ddl.value) return
-  const suffix = (props.kind === 'mysql'||props.kind==='mariadb'||props.kind==='sqlite'||props.kind==='clickhouse') ? '.sql' : props.kind === 'mongodb' ? '.js' : '.txt'
+  const suffix = (props.kind === 'mysql'||props.kind==='mariadb'||props.kind==='sqlite'||props.kind==='clickhouse'||isExtendedSql(props.kind)) ? '.sql' : props.kind === 'mongodb' ? '.js' : '.txt'
   const safe = props.name.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 80) || 'object'
   try { if (await window.dbex.exportFile(safe + suffix, ddl.value, 'text')) copyNotice.value = '语句已导出' }
   catch (error) { copyNotice.value = displayOperationError(error) }
@@ -84,7 +85,7 @@ watch([() => props.name, () => props.tab], () => { copyNotice.value = '' })
         <div class="inspector-definition-toolbar" role="toolbar" :aria-label="t('DDL 工具栏')"><UiToolButton icon="copy" :label="t('复制语句')" :disabled="!ddl" @click="copy"/><UiToolButton icon="export" :label="t('导出语句')" :disabled="!ddl" @click="exportDefinition"/></div>
         <div v-if="copyNotice" class="compact-help">{{ localize(copyNotice) }}</div>
         <p v-if="inspection?.definitionNote" class="compact-help">{{ t(inspection.definitionNote) }}</p>
-        <div v-if="ddl" class="inspector-definition"><CodeEditor :model-value="ddl" :language="(kind === 'mysql'||kind==='mariadb'||kind==='sqlite'||kind==='clickhouse') ? 'sql' : kind === 'mongodb' ? 'dbex-mongo-ddl' : 'plaintext'" readonly /></div>
+        <div v-if="ddl" class="inspector-definition"><CodeEditor :model-value="ddl" :sql-dialect="kind==='mongodb'||kind==='redis'?undefined:kind" :language="(kind === 'mysql'||kind==='mariadb'||kind==='sqlite'||kind==='clickhouse'||isExtendedSql(kind)) ? 'sql' : kind === 'mongodb' ? 'dbex-mongo-ddl' : 'plaintext'" readonly /></div>
       </template>
     </template>
   </aside>

@@ -43,7 +43,7 @@ export function mergeConnectionSecrets(incoming: ConnectionConfig, previous?: Co
     }
     if (ownerPath === 'proxy' && (copy.proxy?.host !== previous.proxy?.host || copy.proxy?.port !== previous.proxy?.port || copy.proxy?.username !== previous.proxy?.username)) return
     const endpointsChanged = copy.host !== previous.host || copy.port !== previous.port || JSON.stringify(copy.nodes || []) !== JSON.stringify(previous.nodes || [])
-    if (path === 'password' && (endpointsChanged || copy.username !== previous.username || copy.authSource !== previous.authSource || copy.redisMode !== previous.redisMode)) return
+    if (path === 'password' && (endpointsChanged || copy.username !== previous.username || copy.authSource !== previous.authSource || copy.redisMode !== previous.redisMode || JSON.stringify(copy.sqlOptions || {}) !== JSON.stringify(previous.sqlOptions || {}) || copy.database !== previous.database)) return
     if (path === 'sentinelPassword' && (endpointsChanged || copy.sentinelUsername !== previous.sentinelUsername || copy.sentinelMaster !== previous.sentinelMaster)) return
     if (path === 'uri' && (endpointsChanged || copy.username !== previous.username || copy.database !== previous.database || copy.mongoReplicaSet !== previous.mongoReplicaSet || copy.mongoDirect !== previous.mongoDirect)) return
     if (current === undefined || current === '') setField(copy, path, field(previous, path))

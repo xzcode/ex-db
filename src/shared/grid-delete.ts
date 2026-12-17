@@ -1,4 +1,5 @@
 import type {DatabaseKind,OperationResult,SqlGridDelete,SqlRow} from './types'
+import {isExtendedSql} from './extended-sql'
 import {parseBsonDocument} from './bson-display'
 import {canSafelyEditMongoDocument} from './bson-editor'
 
@@ -16,7 +17,7 @@ export function gridDeleteRow(result:OperationResult,structure:OperationResult|n
   if(!doc||!Object.hasOwn(doc,'_id'))return
   return {identity:JSON.stringify(doc._id),original}
  }
- if(result.queryReadOnly===true||!['mysql','mariadb','sqlite'].includes(kind)||!keys.length||!structure||structure.truncated||structure.objectCapabilities?.delete===false)return
+ if(result.queryReadOnly===true||!['mysql','mariadb','sqlite'].includes(kind)&&!isExtendedSql(kind)||!keys.length||!structure||structure.truncated||structure.objectCapabilities?.delete===false)return
  const original=result.rawRows?.[row],columns=structure.rows.map(c=>c.name||c.Field)
  if(!original||columns.length!==Object.keys(original).length||columns.some(c=>!c||!Object.hasOwn(original,c))||Object.values(original).some(v=>!scalar(v))||keys.some(k=>!Object.hasOwn(original,k)||original[k]===null||original[k]===undefined))return
  const key=Object.fromEntries(keys.map(k=>[k,original[k]!])) as SqlRow

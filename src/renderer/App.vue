@@ -32,6 +32,8 @@ import RedisAclAdminDialog from './components/RedisAclAdminDialog.vue'
 import ClickHouseAccountAdminDialog from './components/ClickHouseAccountAdminDialog.vue'
 import {queryFolder,isQueryFolder,folderQueryMode,savedQueryNode,querySummary,type QueryMode,type QuerySummary} from '../shared/saved-query'
 import {mysqlCategoryNodes,mysqlPhysicalCategory,mysqlProgramKind} from '../shared/mysql-catalog'
+import {quoteSqlUi} from './sql-engine-ui'
+import {isExtendedSql} from '../shared/extended-sql'
 import {isMysqlFamily} from '../shared/relational-capabilities'
 import ObjectTreeIcon from './components/ObjectTreeIcon.vue'
 import { mongoCategory, mongoCategoryNodes } from '../shared/mongo-catalog'
@@ -188,7 +190,7 @@ const nativeSession=computed(()=>sessions.value.find(item=>item.id===nativeDialo
 const backupDialog=ref<{sessionId:string;database?:string}>()
 const automationOpen=ref(false)
 const backupSession=computed(()=>sessions.value.find(s=>s.id===backupDialog.value?.sessionId))
-function openBackupCenter(session=activeSession.value,database?:string){if(!session||busy.value||sessionBusy(explorers[session.id])||backupDialog.value||nativeDialog.value||maintenanceDialog.value||accountDialog.value)return;backupDialog.value={sessionId:session.id,database}}
+function openBackupCenter(session=activeSession.value,database?:string){if(!session||isExtendedSql(session.kind)||busy.value||sessionBusy(explorers[session.id])||backupDialog.value||nativeDialog.value||maintenanceDialog.value||accountDialog.value)return;backupDialog.value={sessionId:session.id,database}}
 function backupBusyChanged(value:boolean){const id=backupDialog.value?.sessionId;if(id&&explorers[id])explorers[id].accountAdminBusy=value}
 function backupNative(database:string){const id=backupDialog.value?.sessionId;if(!id)return;backupDialog.value=undefined;nativeDialog.value={sessionId:id,database,returnToBackup:true}}
 function closeNativeTool(){const previous=nativeDialog.value;nativeDialog.value=undefined;if(previous?.returnToBackup&&sessions.value.some(s=>s.id===previous.sessionId))backupDialog.value={sessionId:previous.sessionId,database:previous.database}}
@@ -207,7 +209,7 @@ const advancedDialog=ref<{kind:AdvancedDialogKind;sessionId:string;database?:str
 const advancedSession=computed(()=>sessions.value.find(s=>s.id===advancedDialog.value?.sessionId))
 let advancedCatalogDirty=false
 function openAdvanced(kind:AdvancedDialogKind,session=activeSession.value,database?:string,entity?:string){
- if(!session||session.transaction||busy.value||sessionBusy(explorers[session.id])||advancedDialog.value)return
+ if(!session||isExtendedSql(session.kind)||session.transaction||busy.value||sessionBusy(explorers[session.id])||advancedDialog.value)return
  if((kind==='events'||kind==='routines')&&(!isMysqlFamily(session.kind)||!database)||kind==='search'&&session.kind==='redis'||kind==='activity'&&session.kind==='sqlite')return
  closeDbMenu();current.value=session.id;advancedCatalogDirty=false;advancedDialog.value={kind,sessionId:session.id,database,entity}
 }
@@ -332,11 +334,11 @@ function commandAvailable(action:ShortcutAction){
   case 'closeObject':return ready&&!!state?.activeObject&&!state.tabs.find(t=>t.node.id===state.activeObject)?.pinned
   case 'nextConnection':case 'previousConnection':return sessions.value.length>1
   case 'locate':return canLocate.value
-  case 'backup':return ready
-  case 'accounts':return ready&&s!.kind!=='sqlite'
+  case 'backup':return ready&&!isExtendedSql(s!.kind)
+  case 'accounts':return ready&&s!.kind!=='sqlite'&&!isExtendedSql(s!.kind)
   case 'events':case 'routines':return ready&&isMysqlFamily(s!.kind)&&!!activeDatabase()&&!s!.transaction
-  case 'dataSearch':return ready&&s!.kind!=='redis'&&!s!.transaction
-  case 'serverActivity':return ready&&s!.kind!=='sqlite'&&!s!.transaction
+  case 'dataSearch':return ready&&s!.kind!=='redis'&&!isExtendedSql(s!.kind)&&!s!.transaction
+  case 'serverActivity':return ready&&s!.kind!=='sqlite'&&!isExtendedSql(s!.kind)&&!s!.transaction
   case 'schemaModel':return !schemaModelDialog.value&&(!s||!sessionBusy(state))
   case 'maintenance':return ready&&!!activeDatabase()&&['mysql','mariadb','sqlite','mongodb'].includes(s!.kind)&&!s!.transaction&&!protectedDatabase(s!.kind,activeDatabase()!)
   case 'automation':return !automationOpen.value
@@ -401,10 +403,10 @@ const toolbarEntries=computed(()=>[
  {id:'dataCompare' as const,label:'数据比较',shortLabel:'比较',icon:'compare',group:'data'},
  {id:'schemaModel' as const,label:'数据库模型',shortLabel:'模型',icon:'model',group:'data'},
  {id:'automation' as const,label:'自动化中心',shortLabel:'自动化',icon:'history',group:'data'},
- ...(activeSession.value&&activeSession.value.kind!=='sqlite'?[{id:'accounts' as const,label:'用户与权限',shortLabel:'用户',icon:'users',group:'admin'}]:[]),
- ...(activeSession.value&&activeSession.value.kind!=='redis'?[{id:'dataSearch' as const,label:'搜索数据',shortLabel:'搜索',icon:'search',group:'admin'}]:[]),
- ...(activeSession.value&&activeSession.value.kind!=='sqlite'?[{id:'serverActivity' as const,label:'会话监控',shortLabel:'监控',icon:'activity',group:'admin'}]:[]),
- ...(activeSession.value?[{id:'backup' as const,label:'备份管理',shortLabel:'备份',icon:'backup',group:'admin'}]:[]),
+ ...(activeSession.value&&activeSession.value.kind!=='sqlite'&&!isExtendedSql(activeSession.value.kind)?[{id:'accounts' as const,label:'用户与权限',shortLabel:'用户',icon:'users',group:'admin'}]:[]),
+ ...(activeSession.value&&activeSession.value.kind!=='redis'&&!isExtendedSql(activeSession.value.kind)?[{id:'dataSearch' as const,label:'搜索数据',shortLabel:'搜索',icon:'search',group:'admin'}]:[]),
+ ...(activeSession.value&&activeSession.value.kind!=='sqlite'&&!isExtendedSql(activeSession.value.kind)?[{id:'serverActivity' as const,label:'会话监控',shortLabel:'监控',icon:'activity',group:'admin'}]:[]),
+ ...(activeSession.value&&!isExtendedSql(activeSession.value.kind)?[{id:'backup' as const,label:'备份管理',shortLabel:'备份',icon:'backup',group:'admin'}]:[]),
  {id:'commandPalette' as const,label:'命令面板',shortLabel:'命令',icon:'command',group:'workspace'}
 ])
 const toolbarGroups=computed(()=>[
@@ -991,7 +993,7 @@ async function runObjectMenu(action:ObjectMenuAction){
  if(batchMode){openObjectBatch(id,nodes,batchMode);return}
  if(nodes.length>1){
   if(action==='open'){openCatalogBatch(id,nodes);return}
-  if(action==='copy-name'||action==='copy-qualified'){await task(()=>window.dbex.copyText(nodes.map(n=>action==='copy-qualified'&&n.database?n.database+'.'+(n.entity||n.label):n.label).join('\n')));return}
+  if(action==='copy-name'||action==='copy-qualified'){await task(()=>window.dbex.copyText(nodes.map(n=>action==='copy-qualified'&&n.database?(isExtendedSql(session.kind)?quoteSqlUi(session.kind,n.database)+'.'+quoteSqlUi(session.kind,n.entity||n.label):n.database+'.'+(n.entity||n.label)):n.label).join('\n')));return}
   if(action==='sync-structure'||action==='transfer-data'){openMigration(action==='sync-structure'?'schema':'structure-data',session,database,nodes.map(n=>n.entity!));return}
   return
  }
@@ -1005,7 +1007,7 @@ async function runObjectMenu(action:ObjectMenuAction){
   if(item){item.requestedTab='structure';item.tabRequest=(item.tabRequest||0)+1}
   openObject(state,node,'structure');return
  }
- if(action==='copy-name'||action==='copy-qualified'){await task(()=>window.dbex.copyText(action==='copy-qualified'&&database?database+'.'+(entity||node.label):node.label));return}
+ if(action==='copy-name'||action==='copy-qualified'){await task(()=>window.dbex.copyText(action==='copy-qualified'&&database?(isExtendedSql(session.kind)?quoteSqlUi(session.kind,database)+'.'+quoteSqlUi(session.kind,entity||node.label):database+'.'+(entity||node.label)):node.label));return}
  if(action==='query'){openQuery(id,database,isQueryFolder(node)?folderQueryMode(node):undefined);return}
  if(action==='sync-structure'||action==='transfer-data'){openMigration(action==='sync-structure'?'schema':'structure-data',session,database,entity?[entity]:undefined);return}
  if(action==='index-target'){dbDialog.value={sessionId:id,database,mode:'search',afterSelect:'structure'};return}
@@ -1297,12 +1299,12 @@ onBeforeUnmount(() => { stopResize?.(); window.removeEventListener('pointerdown'
       <button v-if="dbMenuSession && databaseCapabilities(dbMenuSession.kind).databaseAdministration" class="context-action" :disabled="dbMenuSession?.transaction" @click="dbMenuAction('create')">{{ t('新建数据库') }}…</button>
       <button v-if="dbMenu.node&&dbMenuSession&&canCreateObject(dbMenuSession.kind,dbMenu.node)" class="context-action" :disabled="dbMenuSession.transaction" @click="dbMenuAction('create-object')">{{t(dbMenuSession.kind==='mongodb'?'新建集合':'新建表')}}</button>
       <button v-if="dbMenu.node&&dbMenuSession?.kind==='mongodb'&&!protectedDatabase('mongodb',dbMenu.node.database||'')" class="context-action" :disabled="dbMenuSession.transaction" @click="dbMenuAction('create-view')">{{t('新建视图')}}</button>
-      <button v-if="dbMenu.node&&dbMenuSession" class="context-action" @click="dbMenuAction('backup-center')">{{t('备份管理')}}…</button>
+      <button v-if="dbMenu.node&&dbMenuSession&&!isExtendedSql(dbMenuSession.kind)" class="context-action" @click="dbMenuAction('backup-center')">{{t('备份管理')}}…</button>
       <button v-if="dbMenu.node&&dbMenuSession&&['mysql','mariadb','sqlite','mongodb'].includes(dbMenuSession.kind)&&!protectedDatabase(dbMenuSession.kind,dbMenu.node.database||'')" class="context-action" :disabled="dbMenuSession.transaction" @click="dbMenuAction('maintenance')">{{t('数据库维护')}}…</button>
       <button v-if="dbMenu.node&&dbMenuSession&&isMysqlFamily(dbMenuSession.kind)" class="context-action" :disabled="dbMenuSession.transaction" @click="dbMenuAction('events')">{{t('事件管理')}}…</button>
       <button v-if="dbMenu.node&&dbMenuSession&&isMysqlFamily(dbMenuSession.kind)" class="context-action" :disabled="dbMenuSession.transaction" @click="dbMenuAction('routines')">{{t('运行存储过程')}}…</button>
-      <button v-if="dbMenuSession&&dbMenuSession.kind!=='redis'" class="context-action" :disabled="dbMenuSession.transaction" @click="dbMenuAction('data-search')">{{t('搜索数据')}}…</button>
-      <button v-if="dbMenuSession&&dbMenuSession.kind!=='sqlite'" class="context-action" :disabled="dbMenuSession.transaction" @click="dbMenuAction('server-activity')">{{t('会话监控')}}…</button>
+      <button v-if="dbMenuSession&&dbMenuSession.kind!=='redis'&&!isExtendedSql(dbMenuSession.kind)" class="context-action" :disabled="dbMenuSession.transaction" @click="dbMenuAction('data-search')">{{t('搜索数据')}}…</button>
+      <button v-if="dbMenuSession&&dbMenuSession.kind!=='sqlite'&&!isExtendedSql(dbMenuSession.kind)" class="context-action" :disabled="dbMenuSession.transaction" @click="dbMenuAction('server-activity')">{{t('会话监控')}}…</button>
       <button v-if="dbMenuSession&&['mysql','mariadb','sqlite'].includes(dbMenuSession.kind)" class="context-action" :disabled="dbMenuSession.transaction" @click="dbMenuAction('schema-model')">{{t('数据库模型')}}…</button>
       <button v-if="dbMenu.node&&dbMenuSession&&programKinds(dbMenuSession.kind).length" class="context-action" :disabled="dbMenuSession.transaction" @click="dbMenuAction('programs')">{{t('视图与程序对象')}}…</button>
       <button v-if="dbMenu.node && dbMenuSession && databaseCapabilities(dbMenuSession.kind).databaseAdministration" class="context-action danger" :disabled="protectedDatabase(dbMenuSession?.kind || 'mongodb',dbMenu.node.database || '') || dbMenuSession?.transaction" @click="dbMenuAction('drop')">{{ t('删除数据库') }}…</button>
