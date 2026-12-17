@@ -13,13 +13,14 @@ const engines=[
 async function installNativeBridge(page:Page){
  await installBridge(page)
  await page.addInitScript(engines=>{
-  const w=window as any,bridge=w.dbex,original={listConnections:bridge.listConnections,roots:bridge.roots,children:bridge.children,execute:bridge.execute}
+  const w=window as any,bridge=w.dbex,original={listConnections:bridge.listConnections,roots:bridge.roots,children:bridge.children,execute:bridge.execute,pickConnectionFile:bridge.pickConnectionFile}
   localStorage.setItem('dbex.language','zh-CN')
   const connections=original.listConnections().then((all:any[])=>{
    for(const engine of engines)all.push({id:'native-'+engine.kind,name:engine.name+' Native',kind:engine.kind,host:'127.0.0.1',port:engine.port,database:engine.database,sqlOptions:{schema:engine.schema},sshEnabled:false,tlsEnabled:false})
    return all
   })
   bridge.listConnections=()=>connections
+  bridge.pickConnectionFile=async(kind:string)=>{if(kind!=='dm-driver-directory')return original.pickConnectionFile(kind);w.__dbexCalls.push({action:'pickConnectionFile',kind});return '/opt/dameng/node_modules/dmdb'}
   bridge.roots=async(id:string)=>id.startsWith('native-')?[{id:id+'-app',label:'app',kind:'database',database:'app'}]:original.roots(id)
   bridge.children=async(id:string,database:string,category?:string)=>id.startsWith('native-')?[{id:database+'-users',label:'users',database,entity:'users',kind:'table'}]:original.children(id,database,category)
   const values=[{id:'9007199254740993',name:'Ada',stamp:'2026-12-17 12:34:56.123456789',payload:'base64:AP8='}]
@@ -76,6 +77,12 @@ test('B14 connection picker exposes six native engines and preserves database, o
    await form.getByLabel('连接标识',{exact:true}).selectOption('true')
    await form.getByLabel('SID',{exact:true}).fill('ORCL')
   }
+  if(engine.kind==='dm'){
+   await expect(form.getByText('达梦官方驱动需单独安装；请选择包含 package.json 的 dmdb 目录。',{exact:true})).toBeVisible()
+   await form.getByRole('button',{name:'选择目录',exact:true}).click()
+   await expect(form.getByLabel('达梦官方驱动目录',{exact:true})).toHaveValue('/opt/dameng/node_modules/dmdb')
+   expect(await page.evaluate(()=>(window as any).__dbexCalls.filter((c:any)=>c.action==='pickConnectionFile').at(-1)?.kind)).toBe('dm-driver-directory')
+  }
   if(engine.kind==='yashandb'){
    await form.getByRole('button',{name:'高级设置',exact:true}).click()
    await form.getByLabel('Java 可执行文件',{exact:true}).fill('/usr/bin/java')
@@ -87,9 +94,49 @@ test('B14 connection picker exposes six native engines and preserves database, o
   expect(config.kind).toBe(engine.kind)
   expect(config.port).toBe(engine.port)
   if(engine.kind==='oracle'){expect(config.sqlOptions.oracleSid).toBe(true);expect(config.sqlOptions.serviceName).toBe('ORCL')}
+  if(engine.kind==='dm')expect(config.sqlOptions.dmDriverPath).toBe('/opt/dameng/node_modules/dmdb')
   if(engine.kind==='yashandb'){expect(config.sqlOptions.javaPath).toBe('/usr/bin/java');expect(config.sqlOptions.jdbcJarPath).toBe('/opt/yashandb-jdbc.jar')}
   await form.getByRole('button',{name:'返回',exact:true}).click()
  }
+})
+
+test('native file transfer exposes supported formats, append imports and protects identity fields from preset mappings',async({page})=>{
+ await installNativeBridge(page)
+ await page.addInitScript(()=>{
+  const w=window as any,execute=w.dbex.execute
+  w.dbex.execute=async(id:string,op:any)=>{
+   const result=await execute(id,op)
+   if(id==='native-postgresql'&&op.action==='mysql.structure')result.rows=result.rows.filter((r:any)=>['id','name'].includes(r.name)).map((r:any)=>({...r,extra:r.name==='id'?'IDENTITY':''}))
+   return result
+  }
+  localStorage.setItem('mock.file-presets',JSON.stringify([
+   {id:'legacy-sql',name:'Legacy SQL',options:{format:'sql',delimiter:',',policy:'append'}},
+   {id:'legacy-upsert',name:'Legacy upsert',options:{format:'csv',delimiter:',',policy:'upsert'}},
+  ].map(p=>({...p,connectionId:'native-postgresql',kind:'postgresql',database:'app',entity:'users',direction:'import',useCurrentFilter:false}))))
+ })
+ await page.goto('/');await openUsers(page,'PostgreSQL')
+ const workbench=page.locator('.workbench:visible')
+ await workbench.locator('.browser-top-toolbar').getByRole('button',{name:'导入',exact:true}).click()
+ await page.getByRole('menu',{name:'导入',exact:true}).getByRole('menuitem',{name:'流式导入向导',exact:true}).click()
+ const wizard=page.getByRole('dialog',{name:'流式导入向导',exact:true}),formats=wizard.getByLabel('格式',{exact:true})
+ await expect.poll(()=>formats.locator('option').evaluateAll(options=>options.map(option=>(option as HTMLOptionElement).value))).toEqual(['jsonl','csv','xlsx','parquet'])
+ for(const preset of ['legacy-sql','legacy-upsert']){
+  await wizard.getByLabel('文件传输配置',{exact:true}).selectOption(preset)
+  await wizard.getByRole('button',{name:'应用配置',exact:true}).click()
+  await expect(wizard.getByRole('alert')).toContainText('FILE_TRANSFER:')
+  await expect(formats).toHaveValue('jsonl')
+ }
+ await wizard.getByRole('button',{name:'选择数据文件',exact:true}).click()
+ await expect.poll(()=>wizard.getByLabel('写入模式',{exact:true}).locator('option').evaluateAll(options=>options.map(option=>(option as HTMLOptionElement).value))).toEqual(['append'])
+ await expect(wizard.locator('.file-mapping select option[value="id"]')).toHaveCount(0)
+ await expect(wizard.locator('.file-mapping select option[value="name"]')).toHaveCount(1)
+ await wizard.getByRole('button',{name:'关闭',exact:true}).click()
+ await workbench.locator('.browser-top-toolbar').getByRole('button',{name:'导出',exact:true}).click()
+ await page.getByRole('menu',{name:'导出',exact:true}).getByRole('menuitem',{name:'流式导出向导',exact:true}).click()
+ const exporter=page.getByRole('dialog',{name:'流式导出向导',exact:true})
+ await exporter.getByLabel('格式',{exact:true}).selectOption('csv')
+ await expect(exporter.getByRole('checkbox',{name:'id',exact:true})).toBeChecked()
+ await expect(exporter.getByRole('checkbox',{name:'name',exact:true})).toBeChecked()
 })
 
 for(const engine of engines)test(`B14 ${engine.name} browses, binds native parameters and guards unsupported administration`,async({page})=>{

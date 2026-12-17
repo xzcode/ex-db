@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {displayOperationError} from "../../shared/confirmation-cancel"
+import {isExtendedSql} from '../../shared/extended-sql'
 import {computed,onMounted,onBeforeUnmount,ref,watch} from 'vue'
 import {t,localize} from '../i18n'
 import type {SessionInfo,ExplorerNode,OperationResult} from '../../shared/types'
@@ -10,6 +11,8 @@ const props=defineProps<{session:SessionInfo;database:string;entity:string;direc
 const emit=defineEmits<{close:[];session:[SessionInfo];completed:[]}>()
 const mongo=computed(()=>props.session.kind==='mongodb')
 const redis=computed(()=>props.session.kind==='redis')
+const nativeSql=computed(()=>isExtendedSql(props.session.kind))
+const nativeTransferError='FILE_TRANSFER: 原生数据库支持可视化筛选及 CSV/JSONL/Excel/Parquet 追加导入导出'
 const redisScope=ref<'pattern'|'selected'>(props.redisSelectedOnly||props.redisKeys?.length?'selected':'pattern')
 const redisMatch=ref(props.redisPattern||'*')
 const format=ref<DataFileFormat>('jsonl'),encoding=ref<DataFileEncoding>('utf-8'),delimiter=ref(','),preview=ref<FilePreview>(),mapping=ref<FieldMapping[]>([]),policy=ref<DataFilePolicy>('append')
@@ -25,13 +28,18 @@ const autoFields=computed(()=>redis.value||mongo.value&&format.value==='jsonl'&&
 const selectedFields=computed(()=>mongo.value?fieldText.value.split(/\r?\n/).map(v=>v.trim()).filter(Boolean):exportFields.value)
 const effectiveMapping=computed(()=>mapping.value.filter(m=>m.target.trim()))
 const textFormat=computed(()=>!['xlsx','parquet'].includes(format.value))
-const canStart=computed(()=>!busy.value&&!running.value&&fileTransferSupported(props.session.kind)&&(props.direction==='import'?!!preview.value&&!preview.value.previewError&&writable.value&&(autoFields.value||effectiveMapping.value.length>0&&new Set(effectiveMapping.value.map(m=>m.target)).size===effectiveMapping.value.length):redis.value?(redisScope.value==='selected'?!!props.redisKeys?.length:!props.redisSelectedOnly&&!!redisMatch.value.trim()):format.value==='jsonl'&&allFields.value||selectedFields.value.length>0))
+const nativeOptionsAllowed=computed(()=>!nativeSql.value||format.value!=='sql'&&(props.direction!=='import'||policy.value==='append'))
+const canStart=computed(()=>!busy.value&&!running.value&&nativeOptionsAllowed.value&&fileTransferSupported(props.session.kind)&&(props.direction==='import'?!!preview.value&&!preview.value.previewError&&writable.value&&(autoFields.value||effectiveMapping.value.length>0&&new Set(effectiveMapping.value.map(m=>m.target)).size===effectiveMapping.value.length):redis.value?(redisScope.value==='selected'?!!props.redisKeys?.length:!props.redisSelectedOnly&&!!redisMatch.value.trim()):format.value==='jsonl'&&allFields.value||selectedFields.value.length>0))
 const sampleRows=computed(()=>preview.value?.sample.map(row=>Object.fromEntries(Object.entries(row).map(([key,v])=>[key,v===null?null:typeof v==='string'?v:JSON.stringify(v)])))||[])
-const canFilter=computed(()=>!!props.filter||!!props.mongoFilter&&props.mongoFilter!=='{}')
+const canFilter=computed(()=>nativeSql.value?!!props.filter&&props.filter.raw===undefined:!!props.filter||!!props.mongoFilter&&props.mongoFilter!=='{}')
 async function act(fn:()=>Promise<void>){if(busy.value||running.value)return;busy.value=true;error.value='';try{await fn()}catch(e){error.value=displayOperationError(e)}finally{busy.value=false}}
 async function initialize(){
  if(redis.value)return
- if(!mongo.value){const result=await window.dbex.execute(props.session.id,{action:'mysql.structure',database:props.database,entity:props.entity});targetFields.value=result.rows.filter(r=>!/GENERATED|HIDDEN/i.test(r.extra||r.Extra||'')).map(r=>String(r.name||r.Field||'')).filter(Boolean);exportFields.value=[...targetFields.value]}
+ if(!mongo.value){
+  const result=await window.dbex.execute(props.session.id,{action:'mysql.structure',database:props.database,entity:props.entity})
+  targetFields.value=result.rows.filter(r=>nativeSql.value?(props.direction==='export'||!/\b(?:GENERATED|IDENTITY|COMPUTED|HIDDEN)\b/i.test(r.extra||r.Extra||'')):!/GENERATED|HIDDEN/i.test(r.extra||r.Extra||'')).map(r=>String(r.name||r.Field||'')).filter(Boolean)
+  exportFields.value=[...targetFields.value]
+ }
  else {targetFields.value=[...(props.fields||[])];fieldText.value=targetFields.value.join('\n')}
 }
 function mapFields(){
@@ -43,7 +51,9 @@ function mapFields(){
 async function reloadPresets(){if(canPersist.value)presets.value=await window.dbex.listFilePresets(props.session.id,props.database,props.entity,props.direction)}
 function loadPreset(){
  const p=presets.value.find(x=>x.id===presetId.value);if(!p)return
- const o=p.options;presetName.value=p.name;format.value=o.format;delimiter.value=o.delimiter;encoding.value=o.encoding||'utf-8'
+ const o=p.options
+ if(nativeSql.value&&(o.format==='sql'||props.direction==='import'&&o.policy!==undefined&&o.policy!=='append')){error.value=nativeTransferError;return}
+ error.value='';presetName.value=p.name;format.value=o.format;delimiter.value=o.delimiter;encoding.value=o.encoding||'utf-8'
  policy.value=o.policy||'append';preserve.value=!!o.preserveDocuments;skipInvalid.value=!!o.skipInvalid
  presetMapping.value=o.mapping?.map(m=>({...m}));allFields.value=o.fields===undefined
  if(mongo.value)fieldText.value=(o.fields||props.fields||[]).join('\n');else exportFields.value=o.fields?[...o.fields]:[...targetFields.value]
@@ -75,6 +85,7 @@ async function changeWorksheet(event:Event){
 }
 async function unlock(){await act(async()=>{const s=await window.dbex.setWriteAccess(props.session.id,true);writable.value=s.writable;emit('session',s)})}
 function request():FileTransferRequest{
+ if(!nativeOptionsAllowed.value)throw Error(nativeTransferError)
  const base={direction:props.direction,database:props.database,entity:props.entity,format:format.value,delimiter:delimiter.value,encoding:props.direction==='import'?encoding.value:'utf-8' as const}
  if(redis.value){
   if(props.direction==='import')return {...base,token:preview.value!.token,policy:policy.value}
@@ -107,7 +118,8 @@ onBeforeUnmount(()=>{disposed=true;if(timer)clearInterval(timer);if(running.valu
   <div v-if="error" class="inline-message error" role="alert">{{localize(error)}}</div>
   <div v-if="step!==3" class="file-wizard-body">
    <div v-if="canPersist" class="file-preset-toolbar"><select v-model="presetId" :aria-label="t('文件传输配置')" :disabled="busy" @change="presetName=presets.find(p=>p.id===presetId)?.name||''"><option value="">{{t('文件传输配置')}}</option><option v-for="p in presets" :key="p.id" :value="p.id">{{p.name}}</option></select><button class="btn secondary small" :disabled="busy||!presetId" @click="loadPreset">{{t('应用配置')}}</button><input v-model="presetName" :aria-label="t('配置名称')" :placeholder="t('配置名称')"/><button class="btn secondary small" :disabled="busy||!presetName.trim()||direction==='import'&&!preview" @click="savePreset()">{{t('另存当前配置')}}</button><button class="btn secondary small" :disabled="busy||!presetId||!presetName.trim()||direction==='import'&&!preview" @click="savePreset(true)">{{t('更新配置')}}</button><button class="btn secondary small danger-text" :disabled="busy||!presetId" @click="removePreset">{{t('删除')}}</button></div>
-   <div class="file-wizard-options"><label class="field">{{t('格式')}}<select v-model="format" :aria-label="t('格式')" :disabled="busy"><option value="jsonl">{{redis?t('Redis Key 原生存档'):'JSONL / EJSON'}}</option><template v-if="!redis"><option value="csv">CSV</option><option value="xlsx">Excel (.xlsx)</option><option value="parquet">Parquet (.parquet)</option><option v-if="!mongo" value="sql">SQL INSERT (.sql)</option></template></select></label><label v-if="format==='csv'" class="field">{{t('分隔符')}}<select v-model="delimiter" :disabled="busy"><option value=",">,</option><option value=";">;</option><option :value="'\t'">Tab</option><option value="|">|</option></select></label><label v-if="direction==='import'&&textFormat&&!redis" class="field">{{t('文件编码')}}<select v-model="encoding" :aria-label="t('文件编码')" :disabled="busy"><option v-for="e in dataFileEncodings" :key="e">{{e}}</option></select></label><span v-else-if="textFormat" class="muted-text">UTF-8</span><button v-if="direction==='import'" class="btn secondary" :disabled="busy" @click="chooseFile">{{t('选择数据文件')}}</button><span v-if="preview" class="muted-text">{{preview.name}} · {{(preview.size/1048576).toFixed(2)}} MiB</span></div>
+   <div class="file-wizard-options"><label class="field">{{t('格式')}}<select v-model="format" :aria-label="t('格式')" :disabled="busy"><option value="jsonl">{{redis?t('Redis Key 原生存档'):'JSONL / EJSON'}}</option><template v-if="!redis"><option value="csv">CSV</option><option value="xlsx">Excel (.xlsx)</option><option value="parquet">Parquet (.parquet)</option><option v-if="!mongo&&!nativeSql" value="sql">SQL INSERT (.sql)</option></template></select></label><label v-if="format==='csv'" class="field">{{t('分隔符')}}<select v-model="delimiter" :disabled="busy"><option value=",">,</option><option value=";">;</option><option :value="'\t'">Tab</option><option value="|">|</option></select></label><label v-if="direction==='import'&&textFormat&&!redis" class="field">{{t('文件编码')}}<select v-model="encoding" :aria-label="t('文件编码')" :disabled="busy"><option v-for="e in dataFileEncodings" :key="e">{{e}}</option></select></label><span v-else-if="textFormat" class="muted-text">UTF-8</span><button v-if="direction==='import'" class="btn secondary" :disabled="busy" @click="chooseFile">{{t('选择数据文件')}}</button><span v-if="preview" class="muted-text">{{preview.name}} · {{(preview.size/1048576).toFixed(2)}} MiB</span></div>
+   <p v-if="nativeSql" class="compact-help">{{t('原生数据库支持 CSV、JSONL、Excel 和 Parquet；导入仅追加数据，包含不支持字段的对象需要单独处理。')}}</p>
    <p v-if="redis" class="compact-help">{{t('Redis 原生存档使用 SCAN、DUMP 和 RESTORE，保留二进制 Key、原始值和绝对过期时间；只支持独立实例。导入先校验完整文件，不会清空数据库。')}}</p>
    <p v-else-if="format==='xlsx'" class="compact-help">{{t('Excel 使用首行表头；大整数及高精度小数可保存为文本，二进制使用 Base64，NULL 使用空值标记。导入不执行公式；导出超过单工作表容量时自动分表。')}}</p>
    <p v-else-if="format==='parquet'" class="compact-help">{{t('Parquet 按列类型和行组流式处理，支持精确整数、小数、二进制和 NULL；SQLite 动态类型及 BSON 使用扩展 JSON 表示。')}}</p>
@@ -117,7 +129,7 @@ onBeforeUnmount(()=>{disposed=true;if(timer)clearInterval(timer);if(running.valu
     <label v-if="preview.format==='xlsx'&&preview.worksheets?.length" class="field file-worksheet">{{t('Excel 工作表')}}<select :value="preview.worksheet" :aria-label="t('Excel 工作表')" :disabled="busy" @change="changeWorksheet"><option v-for="sheet in preview.worksheets" :key="sheet" :value="sheet">{{sheet}}</option><option v-if="preview.worksheets.length>1" value="*">{{t('全部工作表（表头相同）')}}</option></select></label>
     <p v-if="preview.previewError" class="inline-message error" role="alert">{{localize(preview.previewError)}}</p>
     <section v-else class="file-sample"><strong>{{t('文件数据预览')}} · {{preview.sample.length}}</strong><ResultGrid :columns="preview.fields" :rows="sampleRows" resize-all/></section>
-    <div class="file-wizard-options"><label v-if="mongo&&format==='jsonl'" class="migration-check"><input v-model="preserve" type="checkbox"/>{{t('保留完整文档（包括未出现在样本中的字段）')}}</label><label class="field">{{t('写入模式')}}<select v-model="policy"><option value="append">{{t('追加数据，冲突时停止')}}</option><option value="upsert">{{t(redis?'覆盖同名 Key':'按主键插入或更新')}}</option><option v-if="!mongo&&!redis" value="replace">{{t('清空目标表后传输')}}</option></select></label><label v-if="policy!=='replace'&&!redis"><input v-model="skipInvalid" type="checkbox"/>{{t('跳过转换失败的记录')}}</label></div>
+    <div class="file-wizard-options"><label v-if="mongo&&format==='jsonl'" class="migration-check"><input v-model="preserve" type="checkbox"/>{{t('保留完整文档（包括未出现在样本中的字段）')}}</label><label class="field">{{t('写入模式')}}<select v-model="policy"><option value="append">{{t('追加数据，冲突时停止')}}</option><option v-if="!nativeSql" value="upsert">{{t(redis?'覆盖同名 Key':'按主键插入或更新')}}</option><option v-if="!mongo&&!redis&&!nativeSql" value="replace">{{t('清空目标表后传输')}}</option></select></label><label v-if="policy!=='replace'&&!redis"><input v-model="skipInvalid" type="checkbox"/>{{t('跳过转换失败的记录')}}</label></div>
     <p v-if="policy!=='append'" class="inline-message error">{{t(redis?'将覆盖同名 Key，请先备份。':policy==='replace'?'将清空目标表，请先备份。':'将更新匹配主键的记录，请确认字段映射。')}}</p>
     <div v-if="!autoFields" class="file-mapping"><table><thead><tr><th>{{t('源字段')}}</th><th>{{t('目标字段')}}</th><th>{{t('类型转换')}}</th></tr></thead><tbody><tr v-for="item in mapping" :key="item.source"><td>{{item.source}}</td><td><input v-if="mongo" v-model="item.target"/><select v-else v-model="item.target"><option value="">{{t('不导入')}}</option><option v-for="f in targetFields" :key="f" :value="f">{{f}}</option></select></td><td><select v-model="item.conversion"><option v-for="c in conversions" :key="c" :value="c">{{c}}</option></select></td></tr></tbody></table></div>
    </template>

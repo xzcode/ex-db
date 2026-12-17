@@ -1,5 +1,8 @@
 import {BSON} from 'mongodb'
 import type {DatabaseKind} from '../../shared/types'
+import {isExtendedSql} from '../../shared/extended-sql'
+import {ExtendedSqlMigrationEndpoint,extendedSqlShape,extendedTransferValue} from './extended-sql-endpoint'
+import {compileExtendedFilter} from '../operations/extended-sql-dialect'
 import type {MigrationField,MigrationFieldMap,MigrationObjectMap,MigrationRequest,MigrationStep} from '../../shared/migration'
 import {validateManagedCollection} from '../../shared/database-admin'
 import {dataFileName} from '../../shared/file-transfer'
@@ -22,9 +25,13 @@ import {requireActive,reviewStep} from './endpoint'
 const invalid=()=>new Error('MIGRATION_TYPE: 无法无损传输该字段值')
 const mappingError=(message='字段或对象映射无效')=>new Error('MIGRATION_MAPPING: '+message)
 const ordinary=(object?:SchemaObject)=>!!object&&!object.triggerNames.length&&!object.shape?.foreignKeys?.length&&(object.shape?.safe===true||(object.details as {safe?:boolean}|undefined)?.safe===true)
-const relational=(kind:DatabaseKind)=>['mysql','mariadb','sqlite'].includes(kind)
+const relational=(kind:DatabaseKind)=>isExtendedSql(kind)||['mysql','mariadb','sqlite'].includes(kind)
 const bsonName=(s:string)=>{dataFileName(s);if(s.includes('.')||s.startsWith('$'))throw mappingError();return s}
 export function mappingFields(kind:DatabaseKind,object:SchemaObject):MigrationField[]{
+ if(isExtendedSql(kind)){
+  const info=extendedSqlShape(object)?.metadata
+  return (info?.columns||[]).map(c=>({name:c.name,type:c.type,nullable:c.nullable,required:!c.nullable&&c.defaultValue===undefined&&!c.identity&&!c.generated,primary:info!.primaryKeys.includes(c.name),generated:c.identity||c.generated}))
+ }
  if(kind==='sqlite'){
   const shape=sqliteShape(object)
   return (shape?.fields||[]).map(f=>({name:f.name,type:f.type,nullable:!f.notnull&&!f.pk,required:!!f.pk||f.notnull&&f.defaultValue===null,primary:!!f.pk}))
@@ -60,12 +67,12 @@ const decimal=(v:string)=>{
 const binary=(v:string)=>{if(!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(v))throw invalid();const b=Buffer.from(v,'base64');if(b.toString('base64')!==v)throw invalid();return b}
 const utf8=(v:Buffer)=>{try{return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(v)}catch{throw invalid()}}
 const bareType=(value:string)=>value.replace(/^Nullable\((.*)\)$/i,'$1').trim().toUpperCase()
-const intType=(type:string)=>/^(?:U?INT(?:8|16|32|64|128|256)?|INTEGER|TINYINT|SMALLINT|MEDIUMINT|BIGINT|YEAR)(?:\(\d+\))?(?: UNSIGNED)?(?: ZEROFILL)?$/i.test(type)
-const decimalType=(type:string)=>/^(?:DECIMAL|NUMERIC)(?:\(|$)/i.test(type)
-const doubleType=(type:string)=>/^(?:FLOAT(?:32|64)?|DOUBLE(?: PRECISION)?|REAL)(?:\([^)]*\))?(?: UNSIGNED)?$/i.test(type)
+const intType=(type:string)=>/^(?:U?INT(?:2|4|8|16|32|64|128|256)?|INTEGER|TINYINT|SMALLINT|MEDIUMINT|BIGINT|SERIAL|BIGSERIAL|YEAR)(?:\(\d+\))?(?: UNSIGNED)?(?: ZEROFILL)?$/i.test(type)
+const decimalType=(type:string)=>/^(?:DECIMAL|NUMERIC|NUMBER)(?:\(|$)/i.test(type)
+const doubleType=(type:string)=>/^(?:FLOAT(?:4|8|32|64)?|DOUBLE(?: PRECISION)?|REAL|BINARY_FLOAT|BINARY_DOUBLE)(?:\([^)]*\))?(?: UNSIGNED)?$/i.test(type)
 const binaryType=(type:string)=>/^(?:BLOB|TINYBLOB|MEDIUMBLOB|LONGBLOB|BINARY(?:\(\d+\))?|VARBINARY\(\d+\)|BIT(?:\(\d+\))?|FIXEDSTRING\(\d+\))$/i.test(type)
-const textType=(type:string)=>/^(?:TEXT|TINYTEXT|MEDIUMTEXT|LONGTEXT|CLOB|CHAR(?:\(\d+\))?|VARCHAR(?:\(\d+\))?|STRING|JSON|ENUM\(|SET\()/i.test(type)
-const temporalType=(type:string)=>/^(?:DATE(?:32)?|DATETIME(?:64)?|TIMESTAMP|TIME)(?:\([^)]*\))?$/i.test(type)
+const textType=(type:string)=>/^(?:TEXT|TINYTEXT|MEDIUMTEXT|LONGTEXT|CLOB|N?CHAR(?:\(\d+\))?|CHARACTER(?: VARYING)?(?:\(\d+\))?|N?VARCHAR2?(?:\(\d+\))?|UUID|UNIQUEIDENTIFIER|STRING|JSON|ENUM\(|SET\()/i.test(type)
+const temporalType=(type:string)=>/^(?:DATE(?:32)?|DATETIME(?:2|64)?|DATETIMEOFFSET|SMALLDATETIME|TIMESTAMP|TIME)(?:\([^)]*\))?(?: (?:WITH|WITHOUT)(?: LOCAL)? TIME ZONE)?$/i.test(type)
 function atom(value:unknown,kind:DatabaseKind,fieldType:string):Atom{
  if(value===null)return {kind:'null'}
  if(kind==='mongodb'){
@@ -160,6 +167,18 @@ function checkDecimal(type:string,value:string){
 function sqlTarget(a:Atom,field:MigrationField,kind:DatabaseKind,conversion:MigrationFieldMap['conversion']):unknown{
  if(a.kind==='null'){if(field.nullable===false)throw invalid();return null}
  const type=bareType(field.type)
+ if(isExtendedSql(kind)){
+  const column={name:field.name,type:field.type,nullable:field.nullable!==false,generated:field.generated===true,identity:false,comment:''}
+  let value:unknown
+  if(intType(type)){if(a.kind!=='integer'&&a.kind!=='boolean')throw invalid();value=a.kind==='integer'?a.value.toString():a.value?'1':'0'}
+  else if(decimalType(type)){if(a.kind!=='decimal'&&a.kind!=='integer')throw invalid();value=a.value.toString()}
+  else if(type==='BOOL'||type==='BOOLEAN'||kind==='sqlserver'&&type==='BIT'){if(a.kind!=='boolean'&&a.kind!=='integer')throw invalid();value=a.kind==='boolean'?a.value:a.value.toString()}
+  else if(doubleType(type)){if(a.kind!=='double')throw invalid();if(conversion!=='double'&&/^(?:REAL|FLOAT4|BINARY_FLOAT)$/.test(type)&&Math.fround(a.value)!==a.value)throw invalid();value=a.value}
+  else if(temporalType(type)){if(a.kind!=='text'&&a.kind!=='date')throw invalid();value=a.value}
+  else if(textType(type)){if(a.kind!=='text'&&a.kind!=='oid')throw invalid();value=a.value}
+  else throw invalid()
+  return extendedTransferValue(kind,column,value)
+ }
  if(kind==='sqlite'&&(type===''||type==='BLOB')){
   if(a.kind==='binary'&&(a.subtype===undefined||a.subtype==='00'))return {$dbexBinary:a.value.toString('base64')}
   if(type==='BLOB')throw invalid()
@@ -230,6 +249,7 @@ export function mappedCell(value:unknown,sourceKind:DatabaseKind,sourceType:stri
 function filterFor(mapping:MigrationObjectMap,request:MigrationRequest,sourceKind:DatabaseKind,sourceFields:MigrationField[]){
  if(mapping.predicate){
   if(!relational(sourceKind))throw mappingError('SQL 条件仅支持关系型源')
+  if(isExtendedSql(sourceKind))throw mappingError('原生数据库源仅支持可视化条件筛选')
   compileSqlBrowsePredicate(mapping.predicate,sourceKind==='sqlite'?'sqlite':'mysql')
   const filter={...newBrowseFilter(),raw:mapping.predicate}
   compileMysqlFilter(request.source.database,mapping.source,filter,sourceKind==='sqlite'?'sqlite':'mysql')
@@ -248,7 +268,8 @@ function filterFor(mapping:MigrationObjectMap,request:MigrationRequest,sourceKin
    if(request.condition.operator!=='eq'||!sourceFields.some(f=>f.name===request.condition!.field))throw mappingError('ClickHouse 源仅支持等值筛选')
    return {field:request.condition.field,value:request.condition.value}
   }
-  sqlMigrationCondition(request.condition,sourceFields.map(f=>f.name),sourceKind==='sqlite'?'sqlite':'mysql')
+  if(isExtendedSql(sourceKind))compileExtendedFilter(sourceKind,request.source.database,mapping.source,migrationBrowseFilter(request.condition),new Set(sourceFields.map(f=>f.name)))
+  else sqlMigrationCondition(request.condition,sourceFields.map(f=>f.name),sourceKind==='sqlite'?'sqlite':'mysql')
   return migrationBrowseFilter(request.condition)
  }
 }
@@ -257,20 +278,21 @@ function checkMapping(s:MigrationEndpoint,t:MigrationEndpoint,source:SchemaObjec
   if(s.kind!=='redis'||t.kind!=='redis'||map.fields.length||map.predicate||map.mongoFilter||request.condition||!source||!['string','hash','list','set','zset','stream'].includes(source.type)||target&&(request.policy!=='upsert'||!['string','hash','list','set','zset','stream'].includes(target.type)))throw mappingError('Redis 仅支持原生 Key 映射')
   return {sourceFields:[],targetFields:[],filter:undefined}
  }
- const sourceReadable=s.kind==='mongodb'?mongoDocumentCollection(source):t.kind==='mongodb'&&['mysql','mariadb'].includes(s.kind)?source?.type==='BASE TABLE'&&!!source.shape?.columns.length:ordinary(source)
- const targetWritable=t.kind==='mongodb'?(!target||mongoDocumentCollection(target)):ordinary(target)
+ const sourceReadable=s.kind==='mongodb'?mongoDocumentCollection(source):isExtendedSql(s.kind)?extendedSqlShape(source)?.safe:t.kind==='mongodb'&&['mysql','mariadb'].includes(s.kind)?source?.type==='BASE TABLE'&&!!source.shape?.columns.length:ordinary(source)
+ const targetWritable=t.kind==='mongodb'?(!target||mongoDocumentCollection(target)):isExtendedSql(t.kind)?extendedSqlShape(target)?.writable:ordinary(target)
  if(!sourceReadable||!targetWritable)throw mappingError('目标或源结构需要人工审核')
  if(t.kind==='mongodb')validateManagedCollection(map.target)
  const sourceFields=mappingFields(s.kind,source!),targetFields=target?mappingFields(t.kind,target):[]
  if(!map.fields.length)throw mappingError()
  for(const f of map.fields){
   if(s.kind==='mongodb')bsonName(f.source);else if(!sourceFields.some(c=>c.name===f.source))throw mappingError('源字段不存在')
-  if(t.kind==='mongodb')bsonName(f.target);else if(!targetFields.some(c=>c.name===f.target))throw mappingError('目标字段不存在')
+  if(t.kind==='mongodb')bsonName(f.target);else if(!targetFields.some(c=>c.name===f.target&&!c.generated))throw mappingError('目标字段不存在或由数据库自动生成')
  }
  const fields=new Set(map.fields.map(f=>f.target))
  if(t.kind==='mongodb'){
   if(request.policy==='upsert'&&!fields.has('_id'))throw mappingError('插入更新需要映射全部主键')
  }else{
+  if(isExtendedSql(t.kind)&&request.policy&&request.policy!=='append')throw mappingError('原生数据库目标仅支持追加数据')
   if(targetFields.some(c=>c.required&&!fields.has(c.name)))throw mappingError('目标必填字段缺少映射')
   if(request.policy==='upsert'){
    const keys=t.kind==='sqlite'?sqliteUpsertKeys(sqliteShape(target)):mysqlUpsertKeys(target!.shape)
@@ -322,7 +344,7 @@ export async function copyMapped(s:MigrationEndpoint,t:MigrationEndpoint,source:
  const from=[...new Set(map.fields.map(f=>f.source))],to=map.fields.map(f=>f.target)
  let rows:AsyncIterable<Record<string,unknown>>
  if(s instanceof MongoMigrationEndpoint)rows=s.fileRows(request.source.database,map.source,from,filter as string|undefined)
- else if(s instanceof MysqlMigrationEndpoint||s instanceof SqliteMigrationEndpoint)rows=s.fileRows(request.source.database,map.source,from,filter as BrowseFilter|undefined,true)
+ else if(s instanceof MysqlMigrationEndpoint||s instanceof SqliteMigrationEndpoint||s instanceof ExtendedSqlMigrationEndpoint)rows=s.fileRows(request.source.database,map.source,from,filter as BrowseFilter|undefined,true)
  else if(s instanceof ClickHouseMigrationEndpoint)rows=s.mappedRows(request.source.database,map.source,from,filter as {field:string;value:string}|undefined)
  else throw mappingError()
  let count=0,ack=0
@@ -351,7 +373,7 @@ export async function copyMapped(s:MigrationEndpoint,t:MigrationEndpoint,source:
  const commit=(n:number)=>{ack+=n;committed(n);pending(count-ack)}
  const allowEmpty=policy!=='replace'
  if(t instanceof MongoMigrationEndpoint)await t.fileWrite(request.target.database,map.target,policy,records(),beforeCommit,commit,allowEmpty)
- else if(t instanceof MysqlMigrationEndpoint||t instanceof SqliteMigrationEndpoint)await t.fileWrite(request.target.database,map.target,to,policy,records(),beforeCommit,commit,allowEmpty)
+ else if(t instanceof MysqlMigrationEndpoint||t instanceof SqliteMigrationEndpoint||t instanceof ExtendedSqlMigrationEndpoint)await t.fileWrite(request.target.database,map.target,to,policy,records(),beforeCommit,commit,allowEmpty)
  else if(t instanceof ClickHouseMigrationEndpoint)await t.mappedWrite(request.target.database,map.target,to,records(),beforeCommit,commit)
  else throw mappingError()
  pending(0)

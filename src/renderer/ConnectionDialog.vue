@@ -75,6 +75,7 @@ function addSeed() {
 function snapshot(allowUnnamed = false) { return prepareConnection(config.value, { entry: entry.value, auth: authMode.value, draft: props.draft, clearSecrets: clearSecrets.value, allowUnnamed }) }
 function failure(reason: unknown) { error.value = displayOperationError(reason) }
 async function chooseSqlite(create=false){try{const path=await window.dbex.pickConnectionFile(create?'sqlite-create':'sqlite');if(path)config.value.filePath=path}catch(reason){failure(reason)}}
+async function chooseDmDriver(){try{const path=await window.dbex.pickConnectionFile('dm-driver-directory');if(path)config.value.sqlOptions!.dmDriverPath=path}catch(reason){failure(reason)}}
 async function test() {
   busy.value = true; error.value = ''; notice.value = ''
   try { const input = snapshot(true); notice.value = await window.dbex.testConnection(input.config, input.clearSecrets) }
@@ -174,6 +175,7 @@ function secretLabel(path: string) {
                 <label v-if="config.kind!=='oracle'&&config.kind!=='dm'" class="connection-row"><span>{{ t('数据库名称') }}</span><input v-model.trim="config.database" :aria-label="t('数据库名称')" spellcheck="false"/></label>
                 <template v-if="config.kind==='oracle'"><label class="connection-row"><span>{{t('连接标识')}} </span><select v-model="config.sqlOptions!.oracleSid" :aria-label="t('连接标识')"><option :value="false">Service name</option><option :value="true">SID</option></select></label><label class="connection-row"><span>{{config.sqlOptions!.oracleSid?'SID':t('服务名称')}}</span><input v-model.trim="config.sqlOptions!.serviceName" :aria-label="config.sqlOptions!.oracleSid?'SID':t('服务名称')" spellcheck="false"/></label></template>
                 <label class="connection-row"><span>{{t('默认模式 / 所有者')}}</span><input v-model.trim="config.sqlOptions!.schema" :aria-label="t('默认模式 / 所有者')" :placeholder="t('使用数据库默认值')" spellcheck="false"/></label>
+                <template v-if="config.kind==='dm'"><div class="connection-row"><label for="dm-driver-directory">{{t('达梦官方驱动目录')}}</label><div class="pref-inline"><input id="dm-driver-directory" v-model.trim="config.sqlOptions!.dmDriverPath" placeholder="/path/to/node_modules/dmdb" spellcheck="false"/><button type="button" class="btn secondary small" :disabled="busy" @click="chooseDmDriver">{{t('选择目录')}}</button></div></div><p class="helper connection-indent">{{t('达梦官方驱动需单独安装；请选择包含 package.json 的 dmdb 目录。')}}</p></template>
               </template>
               <p v-if="mongoUriActive || isMysqlFamily(config.kind) || authMode === 'password'" class="helper connection-indent">{{ t('密码自动加密保存') }}</p>
               <p v-if="config.kind === 'mongodb' && !mongoUriActive" class="helper connection-indent">{{ t('使用单个主机、无 Replica Set 名称时，“自动”将直连指定地址，适合公网端口映射；填写 Replica Set 名称或多个种子节点则自动发现。使用 URI 时保留 URI 的拓扑设置。SRV 查询使用本机 DNS。需要自动故障转移时请选择副本集发现，成员地址需可达。') }}</p>

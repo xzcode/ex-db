@@ -1,5 +1,7 @@
 import { createRequire } from 'node:module'
 import { isIP } from 'node:net'
+import { isAbsolute, join, relative } from 'node:path'
+import { readFileSync, realpathSync } from 'node:fs'
 import { checkServerIdentity } from 'node:tls'
 import type { ExtendedSqlKind, ExtendedSqlOptions } from '../../shared/extended-sql'
 import type { NativeSqlRequest, NativeSqlResult } from './extended-sql-contract'
@@ -47,8 +49,8 @@ async function postgres(config: DriverConfig): Promise<Driver> {
   await client.connect()
   try {
     await client.query("SET DateStyle TO ISO")
-    if (config.options.schema) await client.query('SELECT set_config(\'search_path\', $1, false)', ['"' + config.options.schema.replaceAll('"', '""') + '", pg_catalog'])
-    const versionResult = await client.query({ text: 'SELECT version()', rowMode: 'array', types })
+    if (config.options.schema) await client.query('SELECT pg_catalog.set_config(\'search_path\', $1, false)', ['pg_catalog, "' + config.options.schema.replaceAll('"', '""') + '"'])
+    const versionResult = await client.query({ text: 'SELECT pg_catalog.version()', rowMode: 'array', types })
     const version = String(versionResult.rows[0]?.[0] || config.kind).slice(0, 500)
     const query = async (request: NativeSqlRequest): Promise<NativeSqlResult> => {
       const budget = new SqlResultBudget(request)
@@ -136,7 +138,23 @@ async function oracle(config: DriverConfig): Promise<Driver> {
 
 async function dameng(config: DriverConfig): Promise<Driver> {
   if (config.tls.enabled) throw new SqlDriverError('TLS_UNSUPPORTED: DM hostname verification is unavailable')
-  const db = load('dmdb')
+  // The vendor license explicitly prohibits redistribution. Never fall back to
+  // a bundled or automatically downloaded copy; users select an official local
+  // installation, and portable connection imports drop this executable path.
+  let db: any
+  try {
+    if (!config.options.dmDriverPath || !isAbsolute(config.options.dmDriverPath)) throw Error('Missing local driver')
+    const directory = realpathSync(config.options.dmDriverPath)
+    const manifest = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'))
+    if (manifest.name !== 'dmdb' || manifest.version !== '1.0.52452') throw new SqlDriverError('DRIVER_VERSION: Select the official dmdb 1.0.52452 package directory')
+    const entry = realpathSync(requireDriver.resolve(directory)), inside = relative(directory, entry)
+    if (inside.startsWith('..') || isAbsolute(inside)) throw Error('Invalid local driver entry')
+    db = requireDriver(entry)
+    if (typeof db.getConnection !== 'function') throw Error('Invalid driver interface')
+  } catch (error) {
+    if (error instanceof SqlDriverError) throw error
+    throw new SqlDriverError('DRIVER_MISSING: Select the locally installed official dmdb package directory with its dependencies')
+  }
   db.fetchAsString = [db.NUMBER, db.DATE]
   db.parseJson = false
   const host = config.host.includes(':') ? `[${config.host}]` : config.host
@@ -183,15 +201,15 @@ async function sqlserver(config: DriverConfig): Promise<Driver> {
   connection.on('error', () => { if (connected) process.exit(1) })
   await new Promise<void>((resolve, reject) => { connection.once('connect', (error: unknown) => error ? reject(error) : resolve()); connection.connect() })
   connected = true
-  let active: any
+  let active: any, previewCancellationAllowed = false
   const query = async (input: NativeSqlRequest): Promise<NativeSqlResult> => {
     const budget = new SqlResultBudget(input)
-    let limited = false, seenResult = false, failure: unknown
+    let limited = false, cancelledForPreview = false, seenResult = false, failure: unknown
     return new Promise((resolve, reject) => {
       const request = new db.Request(input.sql, (error: any, count: number) => {
         active = undefined
         if (failure) { reject(failure); return }
-        if (error && !(limited && error.code === 'ECANCEL')) { reject(error); return }
+        if (error && !(cancelledForPreview && error.code === 'ECANCEL')) { reject(error); return }
         if (Number.isSafeInteger(count)) budget.result.affectedRows = count
         resolve(budget.result)
       })
@@ -208,7 +226,13 @@ async function sqlserver(config: DriverConfig): Promise<Driver> {
       request.on('row', (columns: any[]) => {
         if (limited || failure) return
         try {
-          if (!budget.add(columns.map(column => typeof column.value === 'number' && /^(?:Real|Float|FloatN)$/.test(column.metadata.type.name) ? String(column.value) : column.value))) { limited = true; request.cancel() }
+          if (!budget.add(columns.map(column => typeof column.value === 'number' && /^(?:Real|Float|FloatN)$/.test(column.metadata.type.name) ? String(column.value) : column.value))) {
+            limited = true
+            // OUTPUT rows may arrive before a write has completed. Truncating
+            // its preview must never send Attention and commit partial work.
+            // Drain a write's remaining rows without retaining them instead.
+            if (previewCancellationAllowed) { cancelledForPreview = true; request.cancel() }
+          }
         }
         catch (error) { failure = error; request.cancel() }
       })
@@ -225,7 +249,9 @@ async function sqlserver(config: DriverConfig): Promise<Driver> {
     return { version: String(version.rows[0]?.[0] || 'SQL Server'), query,
       // SQL Server has no server-side read-only transaction. The operation layer
       // enforces conservative read SQL and write permission independently.
-      begin: async () => transaction('beginTransaction'), commit: async () => transaction('commitTransaction'), rollback: async () => transaction('rollbackTransaction'),
+      begin: async readOnly => { await transaction('beginTransaction'); previewCancellationAllowed = readOnly },
+      commit: async () => { await transaction('commitTransaction'); previewCancellationAllowed = false },
+      rollback: async () => { await transaction('rollbackTransaction'); previewCancellationAllowed = false },
       cancel: async () => { active?.cancel() }, close: async () => { connection.close() } }
   } catch (error) { connection.close(); throw error }
 }

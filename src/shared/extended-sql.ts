@@ -13,6 +13,6 @@ export interface ExtendedSqlOptions {
   /** Optional Java executable and the official YashanDB JDBC JAR. */
   javaPath?: string
   jdbcJarPath?: string
-  /** DM's native SSL certificate directory; never a substitute for verifying TLS identity. */
-  dmSslPath?: string
+  /** Locally installed official DM Node package; redistribution is not permitted. */
+  dmDriverPath?: string
 }

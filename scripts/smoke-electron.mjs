@@ -1,5 +1,6 @@
 import { _electron as electron } from 'playwright'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { access, readdir, mkdtemp, mkdir, rm, writeFile, readFile, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { resolve, join } from 'node:path'
@@ -66,6 +67,141 @@ async function waitForAutomationRun(taskId,runId){
   }while(Date.now()<deadline)
   assert.fail('Automation did not reach a terminal state: '+JSON.stringify(last??{taskId,runId}))
 }
+async function smokeExtendedSqlWorkers(){
+  const manifest=JSON.parse(await readFile(resolve('resources/jdbc/bridge-classes.json'),'utf8'))
+  const classHashes=Object.fromEntries(Object.entries(manifest.classes).map(([name,base64])=>{
+    assert.match(name,/^ExDbJdbc(?:\$[A-Za-z0-9_]+)?\.class$/)
+    return [name,createHash('sha256').update(Buffer.from(base64,'base64')).digest('hex')]
+  }))
+  assert(Object.hasOwn(classHashes,'ExDbJdbc.class'))
+  const report=await application.evaluate(async({app,utilityProcess,BrowserWindow},expected)=>{
+    // Builtins come from the live Electron main runtime, not the test runner.
+    const fs=process.getBuiltinModule('fs'),path=process.getBuiltinModule('path'),net=process.getBuiltinModule('net'),crypto=process.getBuiltinModule('crypto'),childProcess=process.getBuiltinModule('child_process')
+    const ensure=(condition,label)=>{if(!condition)throw new Error('B14 native worker smoke: '+label)}
+    ensure(app.isPackaged===expected.packaged,'packaging mode mismatch')
+    const appRoot=app.getAppPath()
+    ensure(!app.isPackaged||/(?:^|[\\/])app\.asar$/.test(appRoot),'app.asar is required for packaged dependency verification')
+    const unpackedRoot=app.isPackaged?appRoot.replace(/app\.asar$/,'app.asar.unpacked'):appRoot
+    const workerPath=path.join(unpackedRoot,'dist-electron','extended-sql-worker.cjs'),jdbcDirectory=path.join(unpackedRoot,'dist-electron','jdbc')
+    const artifact=(file,label)=>{let bytes;try{ensure(fs.statSync(file).isFile(),label+' is not a file');bytes=fs.readFileSync(file)}catch{throw new Error('B14 native worker smoke: missing '+label)}return bytes}
+    artifact(workerPath,'extended SQL worker')
+    if(app.isPackaged)for(const root of [appRoot,unpackedRoot])ensure(!fs.existsSync(path.join(root,'node_modules','dmdb','package.json')),'dmdb must be installed separately and cannot be redistributed in the app')
+    const mainAlive=()=>app.isReady()&&BrowserWindow.getAllWindows().some(win=>!win.isDestroyed()&&!win.webContents.isDestroyed())
+    const deadline=async(promise,ms,label)=>{let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('B14 native worker smoke: '+label+' timed out')),ms)})])}finally{clearTimeout(timer)}}
+    async function closedPort(){
+      const server=net.createServer()
+      await new Promise((resolveListen,reject)=>{server.once('error',()=>reject(new Error('B14 native worker smoke: loopback port allocation failed')));server.listen(0,'127.0.0.1',resolveListen)})
+      const port=server.address().port
+      await new Promise((resolveClose,reject)=>server.close(error=>error?reject(new Error('B14 native worker smoke: loopback port release failed')):resolveClose()))
+      return port
+    }
+    async function probe(kind,javaPath){
+      // Random synthetic credentials are sent only over IPC. Pipe and inspect
+      // both diagnostic streams, but never return or log their contents.
+      const privateValues=['b14u_'+crypto.randomBytes(12).toString('hex'),'b14p_'+crypto.randomBytes(12).toString('hex')]
+      const tailSize=Math.max(...privateValues.map(value=>value.length))-1
+      let leaked=false,oversized=false,spawned=false,exited=false,exitCode,killAccepted=false,closeAcknowledged=false,diagnosticBytes=0
+      const pending=new Map()
+      let resolveSpawn,rejectSpawn,resolveExit
+      const spawnEvent=new Promise((resolveSpawned,reject)=>{resolveSpawn=resolveSpawned;rejectSpawn=reject})
+      const exitEvent=new Promise(resolveExited=>{resolveExit=resolveExited})
+      const port=await closedPort()
+      let worker
+      try{worker=utilityProcess.fork(workerPath,[],{stdio:['ignore','pipe','pipe'],serviceName:'EX DB B14 smoke '+kind})}
+      catch{throw new Error('B14 native worker smoke: '+kind+' utility process could not start')}
+      const failPending=label=>{for(const request of pending.values())request.reject(new Error('B14 native worker smoke: '+kind+' '+label));pending.clear()}
+      worker.once('spawn',()=>{spawned=true;resolveSpawn()})
+      worker.on('error',()=>{rejectSpawn(new Error('B14 native worker smoke: '+kind+' utility process startup failed'));failPending('utility process failed')})
+      worker.once('exit',code=>{exited=true;exitCode=code;resolveExit();if(!spawned)rejectSpawn(new Error('B14 native worker smoke: '+kind+' exited before spawn'));failPending('exited before its response')})
+      const diagnosticDrains=[]
+      for(const stream of [worker.stdout,worker.stderr]){
+        if(stream)diagnosticDrains.push(new Promise(resolveDrain=>{stream.once('end',resolveDrain);stream.once('close',resolveDrain);stream.once('error',resolveDrain)}))
+        let tail=''
+        stream?.on('data',chunk=>{diagnosticBytes+=chunk.length;const text=tail+chunk.toString('utf8');leaked ||= privateValues.some(value=>text.includes(value));oversized ||= diagnosticBytes>64*1024;tail=text.slice(-tailSize)})
+      }
+      worker.on('message',message=>{
+        let encoded
+        try{encoded=JSON.stringify(message)}catch{failPending('invalid IPC response');return}
+        leaked ||= privateValues.some(value=>encoded?.includes(value));oversized ||= encoded?.length>64*1024
+        const request=pending.get(message?.id)
+        if(request){pending.delete(message.id);request.resolve(message)}
+      })
+      let sequence=0
+      async function request(kind,payload={},timeout=10000){
+        const id=++sequence
+        try{return await deadline(new Promise((resolveReply,reject)=>{
+          pending.set(id,{resolve:resolveReply,reject})
+          try{worker.postMessage({id,kind,...payload})}catch{pending.delete(id);reject(new Error('B14 native worker smoke: IPC send failed'))}
+        }),timeout,'worker '+kind)}finally{pending.delete(id)}
+      }
+      let result,failure
+      try{
+        await deadline(spawnEvent,5000,kind+' startup')
+        ensure(Number.isInteger(worker.pid),kind+' did not obtain a process ID')
+        const reply=await request('init',{config:{kind,host:'127.0.0.1',identity:'127.0.0.1',port,username:privateValues[0],password:privateValues[1],database:kind==='sqlserver'?'master':kind==='yashandb'?'yashan':'postgres',options:{serviceName:'FREEPDB1',...(javaPath?{javaPath}:{})},timeoutMs:1500,tls:{enabled:false},jdbcDirectory}})
+        ensure(reply?.ok===false&&typeof reply.error==='string',kind+' unexpectedly connected to a closed loopback port')
+        // Bundled drivers must reach a native connection failure. DM is
+        // installed by the user and must report its missing path explicitly.
+        const match=/^DATABASE_ERROR: (postgresql|oracle|sqlserver|gaussdb) \(([A-Za-z0-9_-]+)\); check connection settings, SQL syntax and server privileges$/.exec(reply.error)
+        let code
+        if(kind==='dm'){
+          ensure(reply.error==='DRIVER_MISSING: Select the locally installed official dmdb package directory with its dependencies','DM did not explain the missing separately installed driver');code='DRIVER_MISSING'
+        }else if(kind==='yashandb'){
+          ensure(reply.error==='DATABASE_ERROR: YashanDB JDBC operation failed','YashanDB did not return a sanitized native JDBC connection error');code='JDBC_CONNECTION'
+        }else{
+          ensure(match?.[1]===kind,kind+' did not return a sanitized native connection error')
+          code=match[2]
+          const nativeCode=kind==='oracle'?/^NJS-5\d\d$/.test(code):kind==='sqlserver'?/^(?:ESOCKET|ETIMEOUT|ECONNREFUSED|ECONNRESET)$/.test(code):/^(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT)$/.test(code)
+          ensure(nativeCode,kind+' reported a driver-loading or non-connection failure')
+        }
+        ensure(!leaked&&!oversized,kind+' returned unsafe or excessive diagnostics')
+        const closing=await request('close',{},2000)
+        closeAcknowledged=closing?.ok===true||closing?.ok===false&&closing.error==='SESSION_CLOSED: SQL driver'
+        ensure(closeAcknowledged,kind+' did not acknowledge close after failed initialization')
+        result={kind,code,spawned,closeAcknowledged}
+      }catch(error){failure=error instanceof Error&&error.message.startsWith('B14 native worker smoke: ')?error:new Error('B14 native worker smoke: '+kind+' unexpected runtime failure')}
+      finally{
+        if(!exited){try{killAccepted=worker.kill()}catch{}}
+        try{await deadline(exitEvent,3000,kind+' termination')}catch{failure ||= new Error('B14 native worker smoke: '+kind+' utility process remained alive')}
+        try{await deadline(Promise.all(diagnosticDrains),1000,kind+' diagnostic stream closure')}catch{failure ||= new Error('B14 native worker smoke: '+kind+' diagnostic streams remained open')}
+        if(leaked||oversized)failure=new Error('B14 native worker smoke: '+kind+' diagnostics failed the privacy or size check')
+        if(!exited||worker.pid!==undefined)failure ||= new Error('B14 native worker smoke: '+kind+' did not release its process')
+      }
+      if(failure)throw failure
+      ensure(killAccepted,kind+' did not accept termination after close')
+      ensure(mainAlive(),kind+' affected the main application')
+      return {...result,killAccepted,exited,exitCode,diagnosticBytes}
+    }
+    const drivers=[]
+    for(const kind of ['postgresql','oracle','sqlserver','gaussdb'])drivers.push(await probe(kind))
+    const dmMissing=await probe('dm')
+    // Verify physical unpacked files independently of the optional local JRE.
+    for(const [name,expectedHash] of Object.entries(expected.classHashes)){
+      const bytes=artifact(path.join(jdbcDirectory,name),name)
+      ensure(crypto.createHash('sha256').update(bytes).digest('hex')===expectedHash,name+' SHA-256 mismatch')
+      ensure(bytes.length>=8&&bytes.readUInt32BE(0)===0xcafebabe&&bytes.readUInt16BE(6)===52,name+' is not a Java 8 class')
+    }
+    const jar=artifact(path.join(jdbcDirectory,'yashandb-jdbc.jar'),'official YashanDB JDBC JAR')
+    ensure(crypto.createHash('sha256').update(jar).digest('hex')===expected.jarHash,'official YashanDB JDBC JAR SHA-256 mismatch')
+    const javaPath=process.env.EX_DB_JAVA||'java',javaEnv={...process.env}
+    for(const name of ['JAVA_TOOL_OPTIONS','_JAVA_OPTIONS','JDK_JAVA_OPTIONS','CLASSPATH'])delete javaEnv[name]
+    const java=childProcess.spawnSync(javaPath,['-version'],{stdio:['ignore','pipe','pipe'],windowsHide:true,timeout:4000,maxBuffer:16*1024,env:javaEnv})
+    const version=/\b(?:openjdk|java)(?:\s+version)?\s+"?(\d+)(?:\.(\d+))?/i.exec(String(java.stdout||'')+'\n'+String(java.stderr||''))
+    const major=version?Number(version[1]==='1'?version[2]:version[1]):0
+    const javaAvailable=!java.error&&java.status===0&&major>=8
+    if(javaAvailable)drivers.push(await probe('yashandb',javaPath))
+    ensure(mainAlive(),'main application did not survive all probes')
+    return {drivers,dmMissing,unpacked:app.isPackaged,jdbc:{classes:Object.keys(expected.classHashes).length,verified:true,javaAvailable,javaMajor:javaAvailable?major:undefined},mainAlive:true}
+  },{packaged,classHashes,jarHash:'0814694886721c050f2c4a3103dd41733a0426f8cbc18f6a46e9b356c639f5c4'})
+  assert.equal(report.unpacked,packaged)
+  assert.equal(report.drivers.filter(driver=>driver.kind!=='yashandb').length,4)
+  assert.equal(report.dmMissing.code,'DRIVER_MISSING')
+  assert([...report.drivers,report.dmMissing].every(driver=>driver.spawned&&driver.closeAcknowledged&&driver.killAccepted&&driver.exited))
+  assert.equal(report.jdbc.verified,true)
+  assert.equal(await application.evaluate(({app})=>app.getName()),'EX DB')
+  assert(Array.isArray(await page.evaluate(()=>window.dbex.listConnections())))
+  console.log('Native B14 '+(packaged?'app.asar.unpacked':'built')+' utility-process driver probes passed: '+report.drivers.map(driver=>driver.kind+' '+driver.code).join(', ')+'; DM external driver absence handled; JDBC hashes verified; '+(report.jdbc.javaAvailable?'Java '+report.jdbc.javaMajor+' JDBC probe passed':'optional Java 8+ runtime unavailable, JDBC runtime probe skipped')+'; main app and preload IPC remain alive')
+}
 try {
   application=await launch()
   page=await application.firstWindow({timeout:60000})
@@ -94,6 +230,7 @@ try {
   assert.equal(await application.evaluate(({app})=>app.getName()),'EX DB')
   assert.equal(await realpath(await application.evaluate(({app})=>app.getPath('userData'))),await realpath(userData))
   assert(Array.isArray(await page.evaluate(() => window.dbex.listConnections())))
+  await smokeExtendedSqlWorkers()
   const preferences = await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getLastWebPreferences())
   assert.equal(preferences.sandbox, true)
   assert.equal(preferences.contextIsolation, true)

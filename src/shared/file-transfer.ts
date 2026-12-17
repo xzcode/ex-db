@@ -1,5 +1,6 @@
 import type {BrowseFilter} from './browse-filter'
 import type {DatabaseKind} from './types'
+import {isExtendedSql} from './extended-sql'
 export type DataFileFormat='csv'|'jsonl'|'sql'|'xlsx'|'parquet'
 export const dataFileEncodings=['utf-8','utf-16le','utf-16be','gb18030','windows-1252'] as const
 export type DataFileEncoding=typeof dataFileEncodings[number]
@@ -14,7 +15,7 @@ export interface FileTransferRequest {
  filter?:BrowseFilter;mongoFilter?:string;skipInvalid?:boolean
 }
 export interface FileTransferJob {id:string;direction:'import'|'export';state:'running'|'completed'|'failed'|'cancelled'|'uncertain';read:number;committed:number;skipped:number;bytes:number;file:string;error?:string;hasErrorReport?:boolean;rowsKnown?:boolean;totalBytes?:number;errors?:{row:number;code:string}[]}
-export const fileTransferSupported=(kind:DatabaseKind)=>['mysql','mariadb','sqlite','mongodb','redis'].includes(kind)
+export const fileTransferSupported=(kind:DatabaseKind)=>isExtendedSql(kind)||['mysql','mariadb','sqlite','mongodb','redis'].includes(kind)
 export function dataFileFormat(value:unknown):DataFileFormat{if(value!=='csv'&&value!=='jsonl'&&value!=='sql'&&value!=='xlsx'&&value!=='parquet')throw new Error('FILE_TRANSFER: 不支持的文件格式');return value}
 export function dataFileDelimiter(value:unknown){if(typeof value!=='string'||![',',';','\t','|'].includes(value))throw new Error('FILE_TRANSFER: 不支持的分隔符');return value}
 export function dataFileName(value:unknown){if(typeof value!=='string'||!value||value.length>200||/[\u0000-\u001f\u007f]/.test(value)||['__proto__','prototype','constructor'].includes(value))throw new Error('FILE_TRANSFER: 字段或对象名称无效');return value}
@@ -22,6 +23,7 @@ export function normalizeFileTransfer(input:unknown,kind:DatabaseKind):FileTrans
  if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('FILE_TRANSFER: 参数无效')
  const v=input as FileTransferRequest,format=dataFileFormat(v.format),delimiter=dataFileDelimiter(v.delimiter),encoding=dataFileEncoding(v.encoding),database=dataFileName(v.database),entity=dataFileName(v.entity)
  if(!fileTransferSupported(kind)||!['import','export'].includes(v.direction))throw new Error('FILE_TRANSFER: 不支持此数据库或操作')
+ if(isExtendedSql(kind)&&(format==='sql'||v.direction==='import'&&v.policy!==undefined&&v.policy!=='append'||v.filter?.raw!==undefined))throw new Error('FILE_TRANSFER: 原生数据库支持可视化筛选及 CSV/JSONL/Excel/Parquet 追加导入导出')
  if(kind==='redis'){
   if(format!=='jsonl'||encoding!=='utf-8'||delimiter!==','||entity!=='keyspace'||!/^\d+$/.test(database)||JSON.stringify(input).length>512000)throw Error('FILE_TRANSFER: Redis Key 存档参数无效')
   if(v.direction==='export'){

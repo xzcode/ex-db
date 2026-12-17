@@ -13,6 +13,8 @@ import {writeXlsxRecords} from './xlsx-records'
 import {MysqlMigrationEndpoint} from '../migration/mysql-endpoint'
 import {MongoMigrationEndpoint} from '../migration/mongo-endpoint'
 import {SqliteMigrationEndpoint} from '../migration/sqlite-endpoint'
+import {ExtendedSqlMigrationEndpoint} from '../migration/extended-sql-endpoint'
+import {isExtendedSql} from '../../shared/extended-sql'
 import type {SqliteProcessFactory} from '../operations/sqlite-client'
 import {publishNewFile} from '../operations/publish-file'
 import {protectedDatabase} from '../../shared/database-admin'
@@ -120,7 +122,9 @@ export class FileTransferService{
     await transferRedisArchive(config,request,path,preview?.stamp,job,signal,()=>{uncertain=true},n=>{job.committed+=n;uncertain=false})
     return
    }
-   const endpoint=config.kind==='sqlite'?await SqliteMigrationEndpoint.open(config,signal,this.factory,this.workerPath):config.kind==='mongodb'?await MongoMigrationEndpoint.open(config,signal):await MysqlMigrationEndpoint.open(config,signal)
+   if(isExtendedSql(config.kind)&&(request.format==='sql'||request.direction==='import'&&request.policy!==undefined&&request.policy!=='append'))throw Error('FILE_TRANSFER: 原生数据库仅支持 CSV/JSONL/Excel/Parquet 追加导入导出')
+   const endpoint=config.kind==='sqlite'?await SqliteMigrationEndpoint.open(config,signal,this.factory,this.workerPath):config.kind==='mongodb'?await MongoMigrationEndpoint.open(config,signal):isExtendedSql(config.kind)?await ExtendedSqlMigrationEndpoint.open(config,signal,this.factory,this.workerPath):config.kind==='mysql'||config.kind==='mariadb'?await MysqlMigrationEndpoint.open(config,signal):undefined
+   if(!endpoint)throw Error('FILE_TRANSFER: 当前数据库类型尚不支持此操作')
    try{
     const target=request.database,entity=request.entity
     if(request.direction==='export'){

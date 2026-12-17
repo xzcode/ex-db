@@ -336,7 +336,7 @@ export interface QuerySnippet {
 }
 export interface FileImport { name: string; text: string; format: 'csv' | 'json' | 'text' }
 export interface SshImportResult { hosts: { name: string; ssh: SshOptions }[]; warnings: string[] }
-export type ConnectionFileKind = 'certificate' | 'private-key' | 'sqlite' | 'sqlite-create'
+export type ConnectionFileKind = 'certificate' | 'private-key' | 'sqlite' | 'sqlite-create' | 'dm-driver-directory'
 export interface NativeCliSnapshot {output:string;status:string;running:boolean;closed:boolean}
 export interface DbExAPI {
   automation:{

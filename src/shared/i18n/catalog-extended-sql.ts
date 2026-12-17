@@ -1,4 +1,9 @@
 export const extendedSqlEnglish:Record<string,string>={
+ '达梦官方驱动目录':'Official Dameng driver directory',
+ '达梦官方驱动需单独安装；请选择包含 package.json 的 dmdb 目录。':'Install the official Dameng driver separately, then select the dmdb directory containing package.json.',
+ 'INVALID_CONNECTION: 请选择包含 package.json 的 dmdb 驱动目录':'INVALID_CONNECTION: Select the dmdb driver directory containing package.json.',
+ 'FILE_TRANSFER: 原生数据库支持可视化筛选及 CSV/JSONL/Excel/Parquet 追加导入导出':'FILE_TRANSFER: Native databases support visual filters and CSV/JSONL/Excel/Parquet import and export, with append-only imports.',
+ '原生数据库支持 CSV、JSONL、Excel 和 Parquet；导入仅追加数据，包含不支持字段的对象需要单独处理。':'Native databases support CSV, JSONL, Excel and Parquet. Imports append records; objects with unsupported fields require separate handling.',
  '此引擎的 TLS 连接暂不可用；驱动尚不能验证服务器主机名。':'TLS is unavailable for this engine because its driver cannot verify the server hostname.',
  'Oracle TLS 使用直接连接并验证数据库主机名；不能同时使用 SSH 隧道或网络代理。':'Oracle TLS connects directly and verifies the database hostname. SSH tunnels and network proxies cannot be used with Oracle TLS.',
  '此字段类型请使用 SQL 编辑器':'Use the SQL editor for this field type',
@@ -15,6 +20,11 @@ export const extendedSqlEnglish:Record<string,string>={
  '新增引擎的原生管理功能尚未提供；已保留查询和数据编辑入口。':'Native administration is not available for this engine yet. Query and data editing are available.'
 }
 export const extendedSqlTraditional:Record<string,string>={
+ '达梦官方驱动目录':'達夢官方驅動程式目錄',
+ '达梦官方驱动需单独安装；请选择包含 package.json 的 dmdb 目录。':'達夢官方驅動程式需另外安裝；請選擇包含 package.json 的 dmdb 目錄。',
+ 'INVALID_CONNECTION: 请选择包含 package.json 的 dmdb 驱动目录':'INVALID_CONNECTION: 請選擇包含 package.json 的 dmdb 驅動程式目錄',
+ 'FILE_TRANSFER: 原生数据库支持可视化筛选及 CSV/JSONL/Excel/Parquet 追加导入导出':'FILE_TRANSFER: 原生資料庫支援視覺化篩選及 CSV/JSONL/Excel/Parquet 匯入匯出，匯入僅可附加資料',
+ '原生数据库支持 CSV、JSONL、Excel 和 Parquet；导入仅追加数据，包含不支持字段的对象需要单独处理。':'原生資料庫支援 CSV、JSONL、Excel 和 Parquet；匯入僅附加資料，包含不支援欄位的物件需要另外處理。',
  '此引擎的 TLS 连接暂不可用；驱动尚不能验证服务器主机名。':'此引擎的 TLS 連線暫不可用；驅動程式尚無法驗證伺服器主機名稱。',
  'Oracle TLS 使用直接连接并验证数据库主机名；不能同时使用 SSH 隧道或网络代理。':'Oracle TLS 使用直接連線並驗證資料庫主機名稱；不能同時使用 SSH 通道或網路代理。',
  '此字段类型请使用 SQL 编辑器':'此欄位類型請使用 SQL 編輯器',

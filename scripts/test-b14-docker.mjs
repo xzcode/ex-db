@@ -40,6 +40,7 @@ try {
   const env = { ...process.env, DBEX_NATIVE_KIND: kind, DBEX_NATIVE_CONFIG_FILE: configFile }
   await run(process.execPath, ['--import', 'tsx', 'scripts/wait-b14-native.ts'], { env })
   await run(process.execPath, ['--import', 'tsx', 'scripts/test-b14-native.ts'], { env })
+  if (kind === 'postgresql') await run(process.execPath, ['--import', 'tsx', 'scripts/test-b14-postgres-transfer.ts'], { env })
   console.log('Native fixture image: ' + execFileSync('docker', ['image', 'inspect', '--format', '{{join .RepoDigests ", "}}', fixture.image], { encoding: 'utf8' }).trim())
 } finally {
   if (container) execFileSync('docker', ['rm', '-f', name], { stdio: 'ignore' })

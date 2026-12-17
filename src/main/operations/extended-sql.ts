@@ -108,29 +108,54 @@ export class ExtendedSqlOperations {
         if(type==='USER-DEFINED'||type==='ARRAY')type=type+' '+text(r[4])
         else if(['character varying','character','varchar','char'].includes(type)&&r[5]!==null&&r[5]!==undefined)type+='('+text(r[5])+')'
         else if(['numeric','decimal'].includes(type)&&r[6]!==null&&r[6]!==undefined)type+='('+text(r[6])+(r[7]!==null&&r[7]!==undefined?','+text(r[7]):'')+')'
+        else if(/^time(?:stamp)?(?: |$)/i.test(type)&&r[10]!==null&&r[10]!==undefined)type=type.replace(/^(timestamp|time)/i,'$1('+text(r[10])+')')
       }else if(this.kind==='sqlserver'){
         nullable=bool(r[2]);identity=bool(r[7]);generated=bool(r[8])
         if(type.toLowerCase()==='timestamp')type='rowversion'
         if(/^(?:n?varchar|n?char|varbinary|binary)$/i.test(type))type+='('+(Number(r[4])===-1?'max':String(/^n/i.test(type)?Number(r[4])/2:Number(r[4])))+')'
         else if(/^(?:numeric|decimal)$/i.test(type))type+='('+text(r[5])+','+text(r[6])+')'
         else if(/^(?:datetime2|datetimeoffset|time)$/i.test(type))type+='('+text(r[6])+')'
+        if(bool(r[9]))type='USER-DEFINED '+type
       }else{
         nullable=r[2]==='Y'
         if(/^(?:varchar2?|nvarchar2?|n?char)$/i.test(type)&&r[4]!==null&&r[4]!==undefined)type+='('+text(r[4])+')'
         else if(/^(?:number|numeric|decimal)$/i.test(type)&&r[5]!==null&&r[5]!==undefined)type+='('+text(r[5])+(r[6]!==null&&r[6]!==undefined?','+text(r[6]):'')+')'
+        if(r[7]!==null&&r[7]!==undefined&&text(r[7]))type='USER-DEFINED '+text(r[7])+'.'+type
         // Identity/virtual attributes differ across vendor versions. Identity
         // metadata is not guessed from type names or displayed defaults.
       }
       return {name:resourceName(r[0],'字段'),type,nullable,defaultValue:r[3]===null||r[3]===undefined?undefined:text(r[3]).trim(),generated,identity,comment:''}
     })
     let writableMetadata=this.kind==='postgresql'||this.kind==='sqlserver'
+    if(this.kind==='gaussdb'){
+      // GaussDB 8.x uses attidentity + pg_attrdef.adgencol, rather than
+      // PostgreSQL's attgenerated. Probe attribute names before a query:
+      // a failed SELECT would abort the surrounding native transaction.
+      const available=this.complete(await this.query("SELECT c.relname, a.attname FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='pg_catalog' AND c.relname IN ('pg_attribute','pg_attrdef') AND a.attname IN ('attidentity','adgencol','adsrc_on_update') AND a.attnum>0 AND NOT a.attisdropped",[],signal,20),'原生字段能力目录')
+      const found=new Set(available.map(r=>text(r[0])+'.'+text(r[1])))
+      if(['pg_attribute.attidentity','pg_attrdef.adgencol','pg_attrdef.adsrc_on_update'].every(v=>found.has(v))){
+        const attrs=this.complete(await this.query('SELECT a.attname, a.attidentity, d.adgencol, d.adsrc_on_update FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum WHERE n.nspname=$1 AND c.relname=$2 AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum',[schema,entity],signal,1000),'自动生成字段目录')
+        writableMetadata=columns.every(c=>attrs.filter(r=>text(r[0])===c.name).length===1)&&attrs.every(r=>['','0','\0','a','d','n'].includes(text(r[1]))&&['','0','\0','s'].includes(text(r[2])))
+        for(const c of columns){const a=attrs.find(r=>text(r[0])===c.name);if(a){c.identity=['a','d','n'].includes(text(a[1]));c.generated=text(a[2])==='s'||text(a[3]).trim().length>0}}
+      }
+    }
     if(this.kind==='oracle'||this.kind==='yashandb'){
       // These attributes are mandatory for mutations. Older catalogs remain
       // browseable, but cannot silently treat every column as user-writable.
       try{
         const attrs=this.complete(await this.query('SELECT column_name, identity_column, virtual_column FROM all_tab_cols WHERE owner = '+nativePlaceholder(this.kind,1)+' AND table_name = '+nativePlaceholder(this.kind,2),[schema,entity],signal,1000),'自动生成字段目录')
-        writableMetadata=columns.every(c=>attrs.filter(r=>text(r[0])===c.name).length===1)
+        writableMetadata=columns.every(c=>attrs.filter(r=>text(r[0])===c.name).length===1)&&attrs.every(r=>['YES','NO','Y','N'].includes(text(r[1]))&&['YES','NO','Y','N'].includes(text(r[2])))
         for(const c of columns){const a=attrs.find(r=>text(r[0])===c.name);if(a){c.identity=bool(a[1]);c.generated=bool(a[2])}}
+      }catch(error){checkAborted(signal);if(this.disconnected)throw error;writableMetadata=false}
+    }
+    if(this.kind==='dm'){
+      try{
+        // DM INFO2 is an identity bit only for ordinary row-store tables.
+        // HUGE/partition children use other meanings, so they remain read-only.
+        const sql="SELECT c.NAME, (c.INFO2 & 1), (COALESCE(i.INFO1,0) & 1), (COALESCE(i.INFO1,0) & 64) FROM SYS.SYSOBJECTS t JOIN SYS.SYSOBJECTS s ON s.ID=t.SCHID AND s.TYPE$='SCH' JOIN SYS.SYSCOLUMNS c ON c.ID=t.ID LEFT JOIN SYS.SYSCOLINFOS i ON i.ID=c.ID AND i.COLID=c.COLID WHERE s.NAME=? AND t.NAME=? AND t.SUBTYPE$='UTAB' AND t.PID=-1 AND (t.INFO3 & 0X3F) NOT BETWEEN 0X21 AND 0X27 AND NOT EXISTS (SELECT 1 FROM SYS.SYSOBJECTS child WHERE child.PID=t.ID AND child.SUBTYPE$='UTAB') ORDER BY c.COLID"
+        const attrs=this.complete(await this.query(sql,[schema,entity],signal,1000),'自动生成字段目录')
+        writableMetadata=columns.every(c=>attrs.filter(r=>text(r[0])===c.name).length===1)
+        for(const c of columns){const a=attrs.find(r=>text(r[0])===c.name);if(a){c.identity=bool(a[1]);c.generated=bool(a[2])||Number(a[3])!==0}}
       }catch(error){checkAborted(signal);if(this.disconnected)throw error;writableMetadata=false}
     }
     if(new Set(columns.map(c=>c.name)).size!==columns.length)throw resultError('字段名称重复')

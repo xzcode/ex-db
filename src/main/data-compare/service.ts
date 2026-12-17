@@ -10,6 +10,8 @@ import type {MigrationEndpoint} from '../migration/endpoint'
 import {requireActive} from '../migration/endpoint'
 import {MysqlMigrationEndpoint,migrationError} from '../migration/mysql-endpoint'
 import {SqliteMigrationEndpoint} from '../migration/sqlite-endpoint'
+import {ExtendedSqlMigrationEndpoint,extendedSqlShape} from '../migration/extended-sql-endpoint'
+import {isExtendedSql} from '../../shared/extended-sql'
 import {MongoMigrationEndpoint} from '../migration/mongo-endpoint'
 import {ClickHouseMigrationEndpoint} from '../migration/clickhouse-endpoint'
 import {RedisMigrationEndpoint} from '../migration/redis-endpoint'
@@ -50,6 +52,10 @@ function columnsFor(kind:DatabaseKind,a:SchemaObject,b:SchemaObject,request:Comp
  let keys=request.keys
  if(!keys){
   if(kind==='sqlite')keys=sqliteUpsertKeys(sqliteShape(a))
+  else if(isExtendedSql(kind)){
+   keys=extendedSqlShape(a)?.metadata.primaryKeys
+   if(JSON.stringify(keys)!==JSON.stringify(extendedSqlShape(b)?.metadata.primaryKeys))throw failure('源与目标主键不一致')
+  }
   else if(kind==='mysql'||kind==='mariadb'){
    // A separate unique index does not make the primary key unsuitable
    // for read-only comparison; omit it for this metadata helper only.
@@ -64,7 +70,7 @@ function columnsFor(kind:DatabaseKind,a:SchemaObject,b:SchemaObject,request:Comp
 }
 async function* ordinaryRows(endpoint:MigrationEndpoint,location:CompareLocation,columns:string[],keys:string[]):AsyncIterable<CompareRecord>{
  let rows:AsyncIterable<Record<string,unknown>>
- if(endpoint instanceof MysqlMigrationEndpoint||endpoint instanceof SqliteMigrationEndpoint)rows=endpoint.fileRows(location.database,location.entity!,columns,undefined,true)
+ if(endpoint instanceof MysqlMigrationEndpoint||endpoint instanceof SqliteMigrationEndpoint||endpoint instanceof ExtendedSqlMigrationEndpoint)rows=endpoint.fileRows(location.database,location.entity!,columns,undefined,true)
  else if(endpoint instanceof ClickHouseMigrationEndpoint)rows=endpoint.mappedRows(location.database,location.entity!,columns)
  else throw failure('当前对象不支持数据比较')
  for await(const row of rows){

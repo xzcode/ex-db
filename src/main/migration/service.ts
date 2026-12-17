@@ -3,6 +3,10 @@ import {maskTransferKind,normalizeMaskTransfer,maskTransferError,type MaskTransf
 import {prepareMaskedTransfer,rejectMaskSameTarget} from './masked-transfer'
 import {createHash,randomUUID} from 'node:crypto'
 import type {ConnectionConfig} from '../../shared/types'
+import {isExtendedSql} from '../../shared/extended-sql'
+import {ExtendedSqlMigrationEndpoint,extendedSqlShape,planExtendedSqlMigration} from './extended-sql-endpoint'
+import {compileExtendedFilter} from '../operations/extended-sql-dialect'
+import {migrationBrowseFilter} from './condition'
 import {migrationName,migrationSupported,normalizeMigrationRequest,type MigrationJob,type MigrationPlan,type MigrationRequest,type MigrationField} from '../../shared/migration'
 import {protectedDatabase} from '../../shared/database-admin'
 import {connectionDisplayEndpoint} from '../../shared/connection-form'
@@ -28,7 +32,9 @@ export async function openEndpoint(config:ConnectionConfig,signal:AbortSignal,fa
  case 'sqlite':return SqliteMigrationEndpoint.open(config,signal,factory,modulePath)
  case 'mongodb':return MongoMigrationEndpoint.open(config,signal)
  case 'redis':return RedisMigrationEndpoint.open(config,signal)
- default:return MysqlMigrationEndpoint.open(config,signal)
+ case 'mysql':case 'mariadb':return MysqlMigrationEndpoint.open(config,signal)
+ default:if(isExtendedSql(config.kind))return ExtendedSqlMigrationEndpoint.open(config,signal,factory,modulePath)
+ throw Error('MIGRATION_UNSUPPORTED: 当前数据库类型尚不支持此操作')
  }
 }
 function buildMigrationPlan(source:SchemaSnapshot,target:SchemaSnapshot,request:MigrationRequest,s:MigrationEndpoint,t:MigrationEndpoint){
@@ -40,7 +46,9 @@ function buildMigrationPlan(source:SchemaSnapshot,target:SchemaSnapshot,request:
  else if(s.kind==='sqlite')steps=planSqliteMigration(source,target,request.mode)
  else if(s.kind==='mongodb')steps=planMongoMigration(source,target,request.mode)
  else if(s.kind==='redis')steps=planRedisMigration(source,target,request.mode,policy)
- else steps=planMysqlMigration(source,target,request.mode,request.target.database,s.kind,t.kind,request.includeDependencies===true)
+ else if(isExtendedSql(s.kind)&&s.kind===t.kind)steps=planExtendedSqlMigration(source,target,request.mode)
+ else if(['mysql','mariadb'].includes(s.kind)&&['mysql','mariadb'].includes(t.kind))steps=planMysqlMigration(source,target,request.mode,request.target.database,s.kind,t.kind,request.includeDependencies===true)
+ else throw Error('MIGRATION_UNSUPPORTED: 跨引擎传输需要显式字段映射')
  return steps.map(step=>{
   if(!step.transfer||!step.executable)return step
   const a=source.objects.find(o=>o.name===step.name),b=target.objects.find(o=>o.name===step.name)
@@ -54,6 +62,7 @@ function buildMigrationPlan(source:SchemaSnapshot,target:SchemaSnapshot,request:
   if(request.condition){
    try{
     if(s.kind==='mongodb')mongoMigrationFilter(request.condition)
+    else if(isExtendedSql(s.kind))compileExtendedFilter(s.kind,request.source.database,a.name,migrationBrowseFilter(request.condition),new Set(extendedSqlShape(a)?.metadata.columns.map(c=>c.name)||[]))
     else sqlMigrationCondition(request.condition,s.kind==='sqlite'?sqliteShape(a)?.fields.map(f=>f.name)||[]:a.shape?.columns.map(c=>c.name)||[],s.kind==='sqlite'?'sqlite':'mysql')
    }catch{return reject('FILTER FIELD OR TYPE UNSUPPORTED')}
   }
@@ -317,7 +326,7 @@ export class MigrationService{
        job.phase='copying'
        // Nontransactional targets may acknowledge a subset of the current
        // object. Mark it non-retryable before its first possible write.
-       const nontransactional=!['mysql','mariadb','sqlite'].includes(t.kind)
+       const nontransactional=!isExtendedSql(t.kind)&&!['mysql','mariadb','sqlite'].includes(t.kind)
        if(nontransactional){job.retryable=job.retryable!.filter(n=>n!==step.name);await this.checkpoint(job)}
        const callbacks:import('./endpoint').CopyCallbacks=[
         (rows,bytes)=>{job.rowsRead+=rows;job.bytesRead+=bytes},

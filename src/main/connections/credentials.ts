@@ -62,6 +62,9 @@ export function portableConnectionWithSecrets(config: ConnectionConfig): Connect
   const copy = structuredClone(config)
   delete copy.id
   for (const host of [...(copy.ssh?.jumps || []), copy.ssh]) if (host) delete host.hostFingerprint
+  // A portable profile is not authorization to execute a local program/JAR or
+  // load a Node module. The recipient selects these machine-local paths again.
+  if(copy.sqlOptions){delete copy.sqlOptions.javaPath;delete copy.sqlOptions.jdbcJarPath;delete copy.sqlOptions.dmDriverPath}
   return copy
 }
 /** Legacy redacted templates remain supported on import. */

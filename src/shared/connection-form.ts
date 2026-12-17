@@ -91,7 +91,7 @@ export function prepareConnection(config: ConnectionConfig, options: FormOptions
   }
   if(isExtendedSql(value.kind)){
     value.uri='';value.nodes=[];value.mongoReplicaSet='';value.authSource='';
-    value.sqlOptions={...value.sqlOptions,schema:value.sqlOptions?.schema?.trim(),serviceName:value.sqlOptions?.serviceName?.trim()}
+    value.sqlOptions={...value.sqlOptions,schema:value.sqlOptions?.schema?.trim(),serviceName:value.sqlOptions?.serviceName?.trim(),dmDriverPath:value.sqlOptions?.dmDriverPath?.trim()}
     clear.add('uri')
   }
   if (value.kind === 'redis') {

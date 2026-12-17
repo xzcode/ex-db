@@ -11,7 +11,7 @@
     "dev": "concurrently -k \"vite --host 127.0.0.1\" \"wait-on http://127.0.0.1:5173 && npm run build:main && npm run build:jdbc && npm run build:preload && electron . --dev\"",
     "build:main": "esbuild src/main/index.ts --bundle --platform=node --format=cjs --target=node22 --outfile=dist-electron/main.cjs --packages=external --external:electron && esbuild src/main/operations/sqlite-worker.ts --bundle --platform=node --format=cjs --target=node22 --outfile=dist-electron/sqlite-worker.cjs --packages=external && esbuild src/main/connections/extended-sql-worker.ts --bundle --platform=node --format=cjs --target=node22 --outfile=dist-electron/extended-sql-worker.cjs --packages=external",
     "build:preload": "esbuild src/preload/index.ts --bundle --platform=node --format=cjs --target=node22 --outfile=dist-electron/preload.cjs --external:electron",
-    "build": "npm run icons && npm run build:main && npm run build:jdbc && npm run build:preload && vite build",
+    "build": "npm run icons && npm run build:main && npm run build:jdbc && npm run build:driver-notices && npm run build:preload && vite build",
     "typecheck": "vue-tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.main.json",
     "start": "electron .",
     "pack": "npm run build && electron-builder --dir",
@@ -24,13 +24,13 @@
     "test:topology": "node --import tsx --test tests/mongo-topology.test.ts tests/redis-topology.test.ts",
     "icons": "node scripts/generate-icons.mjs",
     "pretest:ui": "node -e \"if (!require('fs').existsSync('build/icon-brand.png')) require('child_process').execFileSync(process.execPath,['scripts/generate-icons.mjs'],{stdio:'inherit'})\"",
-    "build:jdbc": "node scripts/build-jdbc.mjs"
+    "build:jdbc": "node scripts/build-jdbc.mjs",
+    "build:driver-notices": "node scripts/build-driver-notices.mjs"
   },
   "dependencies": {
     "@clickhouse/client": "^1.25.0",
     "acorn": "^8.19.0",
     "cron-parser": "5.10.7",
-    "dmdb": "1.0.52452",
     "exceljs": "4.4.0",
     "gaussdb-nodejs": "0.2.3",
     "gaussdb-nodejs-cursor": "0.2.3",

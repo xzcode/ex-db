@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { SessionManager } from '../src/main/connections/manager'
+import { validateConnection } from '../src/main/connections/validation'
 import { createTransport } from '../src/main/connections/transport'
 import { newConnectionConfig } from '../src/shared/connection-form'
 import { newBrowseFilter } from '../src/shared/browse-filter'
@@ -19,7 +20,7 @@ if (!isExtendedSql(kind)) throw Error('Set DBEX_NATIVE_KIND to the actual fixtur
 const supplied = process.env.DBEX_NATIVE_CONFIG_FILE
   ? readFileSync(process.env.DBEX_NATIVE_CONFIG_FILE, 'utf8') : process.env.DBEX_NATIVE_CONFIG
 if (!supplied) throw Error('Set DBEX_NATIVE_CONFIG_FILE or DBEX_NATIVE_CONFIG for an isolated database')
-const config: ConnectionConfig = { ...newConnectionConfig(kind), ...JSON.parse(supplied), kind, name: 'B14 isolated native fixture' }
+const config: ConnectionConfig = validateConnection({ ...newConnectionConfig(kind), ...JSON.parse(supplied), kind, name: 'B14 isolated native fixture' })
 const schema = config.sqlOptions?.schema || (kind === 'postgresql' || kind === 'gaussdb' ? 'public' : kind === 'sqlserver' ? 'dbo' : config.username?.toUpperCase())
 if (!schema) throw Error('The native test schema must be specified')
 const table = 'dbex_b14_' + randomBytes(5).toString('hex')
@@ -39,7 +40,9 @@ try {
   assert.equal(mergeConnectionSecrets(redacted.config, config).password, config.password)
   const restored = readConnectionBackup(createConnectionBackup([config]))
   assert.equal(restored[0]?.kind, kind)
-  assert.deepEqual(restored[0]?.sqlOptions, config.sqlOptions)
+  const portableOptions = { ...config.sqlOptions }
+  delete portableOptions.javaPath; delete portableOptions.jdbcJarPath; delete portableOptions.dmDriverPath
+  assert.deepEqual(restored[0]?.sqlOptions, portableOptions)
   const endpoint = await proxyTransport.socks()
   const session = await manager.connect({ ...config, proxy: { enabled: true, type: 'socks5', ...endpoint } })
   sessionId = session.id
@@ -104,6 +107,16 @@ try {
   const batch = await manager.executeReadBatch(sessionId, { database: schema, text: `SELECT ${quote('note')} FROM ${qualified} WHERE ${quote('id')}=?; SELECT ${quote('note')} FROM ${qualified} WHERE ${quote('id')}=?`, parameters: ['1', '2'], limit: 100 })
   assert.equal(batch.error, undefined); assert.equal(batch.items.length, 2)
   assert.deepEqual(batch.items.map(item => item.result.rows[0]?.note), ['edited', 'external'])
+  if (kind === 'sqlserver') {
+    const output = await manager.executeQuery(sessionId, { action: 'mysql.query', database: schema,
+      sql: `UPDATE ${qualified} SET ${quote('note')} = ? OUTPUT INSERTED.${quote('id')} WHERE ${quote('id')} IN (1,2,3)`,
+      parameters: ['output preview completed'], confirmed: true, limit: 1 })
+    assert.equal(output.rows.length, 1)
+    assert.equal(output.truncated, true)
+    assert.equal(output.affectedRows, 3)
+    assert.deepEqual((await browse()).rows.slice(0, 3).map(row => row.note), Array(3).fill('output preview completed'))
+    console.log('sqlserver: truncated OUTPUT preview still completed and committed all affected rows')
+  }
   snapshot = await browse()
   const remove = snapshot.rawRows!.filter(row => ['3', '6'].includes(String(row.id))).map(original => ({ key: { id: original.id! }, original }))
   assert.equal((await manager.execute(sessionId, { action: 'mysql.deleteBatch', ...target, edits: remove, confirmed: true })).affectedRows, 2)

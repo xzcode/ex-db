@@ -156,9 +156,9 @@ export function validateConnection(value: unknown, allowMissingSecrets = false):
       }
     }
     if (kind === 'dm') {
-      const path = text(input.dmSslPath, 'DM SSL 目录', 4096)
-      if (path && (!isAbsolute(path) || /[\u0000-\u001f\u007f]/.test(path))) throw new Error('INVALID_CONNECTION: DM SSL 目录必须是绝对路径')
-      if (path) sqlOptions.dmSslPath = path
+      const path = text(input.dmDriverPath, 'DM 驱动目录', 4096)
+      if (path && (!isAbsolute(path) || /[\u0000-\u001f\u007f]/.test(path))) throw new Error('INVALID_CONNECTION: DM 驱动目录必须是绝对路径')
+      if (path) sqlOptions.dmDriverPath = path
     }
   }
   if (!allowMissingSecrets && isMysqlFamily(kind) && tlsOptions.enabled && isIP(tlsOptions.servername || target.host)) {

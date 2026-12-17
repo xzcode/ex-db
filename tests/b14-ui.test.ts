@@ -14,6 +14,7 @@ import {objectMenu} from '../src/shared/object-menu'
 import {normalizeQueryScope,normalizeQueryDraft,portableQuery,readPortableQuery,type SavedQuery} from '../src/shared/saved-query'
 import {quoteSqlUi,sqlParameterHint,initialSql} from '../src/renderer/sql-engine-ui'
 import {inferMetadataTable,inferMetadataReferences,inferCteMetadata} from '../src/renderer/metadata-completion'
+import {translate} from '../src/shared/i18n'
 
 test('B14 profile forms use engine identifiers and strip inactive Mongo connection state',()=>{
  const ports={postgresql:5432,oracle:1521,sqlserver:1433,dm:5236,gaussdb:8000,yashandb:1688}
@@ -30,6 +31,19 @@ test('B14 profile forms use engine identifiers and strip inactive Mongo connecti
  assert.equal(newConnectionConfig('oracle').sqlOptions?.serviceName,'FREEPDB1')
  assert.equal(newConnectionConfig('sqlserver').database,'master')
  assert.equal(newConnectionConfig('postgresql').sqlOptions?.schema,'public')
+})
+
+test('DM local driver directory survives a connection form round trip and the installation guidance is localized',()=>{
+ const config=newConnectionConfig('dm')
+ config.sqlOptions={schema:'SYSDBA',dmDriverPath:'  /opt/dameng/node_modules/dmdb  '}
+ const prepared=prepareConnection(config,{auth:'password',entry:'fields',clearSecrets:[],allowUnnamed:true})
+ assert.equal(prepared.config.sqlOptions?.dmDriverPath,'/opt/dameng/node_modules/dmdb')
+ assert.equal(prepared.config.sqlOptions?.schema,'SYSDBA')
+ assert.equal(config.sqlOptions.dmDriverPath,'  /opt/dameng/node_modules/dmdb  ')
+ for(const key of ['达梦官方驱动目录','达梦官方驱动需单独安装；请选择包含 package.json 的 dmdb 目录。','INVALID_CONNECTION: 请选择包含 package.json 的 dmdb 驱动目录']){
+  assert.notEqual(translate('en',key),key)
+  assert.notEqual(translate('zh-TW',key),key)
+ }
 })
 
 test('B14 visible native commands keep raw SQL and scalar data operations separate from unsupported designers',()=>{

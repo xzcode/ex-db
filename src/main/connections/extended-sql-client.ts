@@ -20,6 +20,7 @@ export async function openExtendedSql(context: AdapterContext): Promise<NativeSq
   if (kind === 'oracle' && config.tls.enabled && (routed || config.tls.servername && config.tls.servername !== config.host)) {
     throw new Error('TLS_UNSUPPORTED: Oracle TCPS currently requires a direct connection whose configured host matches the certificate')
   }
+  if (kind === 'dm' && !config.sqlOptions?.dmDriverPath) throw new Error('DRIVER_MISSING: Select the locally installed official dmdb driver directory in connection settings')
   const route = kind === 'oracle' && config.tls.enabled ? { host: config.host, port: config.port } : await transport.forward(config.host, config.port)
   const currentDirectory = typeof __dirname === 'string' ? __dirname : dirname(fileURLToPath(import.meta.url))
   const base = context.sqliteModulePath ? dirname(context.sqliteModulePath) : existsSync(join(currentDirectory, 'extended-sql-worker.cjs')) ? currentDirectory : resolve(currentDirectory, '../../../dist-electron')

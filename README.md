@@ -4,7 +4,7 @@ Formerly DB EX; the repository and product name changed, while existing profiles
 
 <img src="assets/ex-brand/icon.png" width="80" height="80" alt="EX DB logo" />
 
-本地优先的桌面数据库工具，统一管理 **MySQL、MariaDB、MongoDB、Redis、SQLite、ClickHouse**。基于 Electron、Vue 3、TypeScript 与 Monaco，不依赖账号、云端服务或遥测。
+本地优先的桌面数据库工具，统一管理 **MySQL、MariaDB、MongoDB、Redis、SQLite、ClickHouse**；B14 开发候选加入 **PostgreSQL、Oracle、SQL Server、达梦 DM、GaussDB、崖山 YashanDB** 的独立适配器。基于 Electron、Vue 3、TypeScript 与 Monaco，不依赖账号、云端服务或遥测。
 
 已发布版本及最新下载以 [Releases](https://github.com/xzcode/ex-db/releases) 为准。当前代码版本为 **1.2.6**（开发候选），修复 macOS 图标重复套框，新增 MySQL/MariaDB 与 MongoDB 表格行内新增记录功能及数据格右键菜单，保留现有 EX Brand 图标及 Windows/Linux 资源。
 
@@ -25,6 +25,7 @@ EX DB 使用原有应用 ID、加密格式、连接备份格式和本地配置�
 | MongoDB | 原生语句编辑器（受控单语句）、智能补全与美化、Canonical EJSON/BSON、集合浏览筛选、文档 CRUD、索引及语法帮助、批量单格/列修改 |
 | MariaDB / SQLite | SQL 查询对象、参数绑定、主键编辑、事务、单格/列修改及引擎专属元数据 |
 | ClickHouse | HTTP/HTTPS 适配器、表/视图浏览、精确类型、参数化查询、受控 DDL、批量插入和当前页导出 |
+| B14 原生 SQL 六引擎 | PostgreSQL、Oracle、SQL Server、DM、GaussDB、YashanDB 的原生连接、模式／表／视图、参数查询、精确标量编辑、事务、文件追加传输和自动化 SQL；具体前提及验收见 [B14](docs/B14_DATABASE_ENGINES.md) |
 | Redis | SCAN、String/Hash/List/Set/ZSet/Stream 浏览与编辑、TTL、String CAS 更新、明确选择 Key 的批量删除、受限命令台 |
 | 数据库与对象创建 | MySQL/MariaDB 实际服务器字符集和排序规则；四种表引擎可视化新建表与 DDL 预览；MongoDB 直接新建集合 |
 | 原生对象设计器（v1.2.2） | 高级字段/默认值/生成列/CHECK、原生视图与程序对象、MongoDB 可视化 JSON Schema、Redis 二进制及高级成员、ClickHouse 六种 MergeTree 引擎与结构选项；统一可调整设计器 |
@@ -58,7 +59,7 @@ v1.2.2 还修复 Redis 成员读取达到显示预算时的续页位置：List/S
 
 ## 开发运行
 
-要求 Node.js **22.18+**、npm，以及相应平台的 Electron 桌面运行依赖。
+要求 Node.js **22.18+**、npm，以及相应平台的 Electron 桌面运行依赖。崖山连接另需本机 Java 8+ JRE；达梦驱动须按厂商许可单独安装并选择目录。其他新增驱动随应用打包。[驱动配置与兼容边界](docs/B14_DATABASE_ENGINES.md#连接设置)。
 
 ```bash
 git clone https://github.com/xzcode/ex-db.git

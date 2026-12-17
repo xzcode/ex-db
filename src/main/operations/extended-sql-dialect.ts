@@ -22,7 +22,7 @@ export function paginateSql(kind:ExtendedSqlKind,sql:string,offset:number,limit:
 export function schemaCatalogSql(kind:ExtendedSqlKind):string {
   if(postgresFamily(kind))return "SELECT schema_name FROM information_schema.schemata WHERE schema_name <> 'information_schema' AND schema_name NOT LIKE 'pg!_%' ESCAPE '!' ORDER BY schema_name"
   if(kind==='sqlserver')return "SELECT name FROM sys.schemas WHERE name NOT IN ('sys','INFORMATION_SCHEMA') AND schema_id < 16384 ORDER BY name"
-  return 'SELECT owner FROM (SELECT owner FROM all_tables UNION SELECT owner FROM all_views) dbex_owners ORDER BY owner'
+  return 'SELECT owner FROM (SELECT owner FROM all_tables UNION SELECT owner FROM all_views UNION SELECT USER AS owner FROM DUAL) dbex_owners ORDER BY owner'
 }
 export function tableCatalogSql(kind:ExtendedSqlKind,schema:string):SqlPlan {
   const p=nativePlaceholder(kind,1)
@@ -33,9 +33,9 @@ export function tableCatalogSql(kind:ExtendedSqlKind,schema:string):SqlPlan {
 }
 export function columnCatalogSql(kind:ExtendedSqlKind,schema:string,entity:string):SqlPlan {
   const p1=nativePlaceholder(kind,1),p2=nativePlaceholder(kind,2)
-  if(postgresFamily(kind))return {sql:'SELECT column_name, data_type, is_nullable, column_default, udt_name, character_maximum_length, numeric_precision, numeric_scale, '+(kind==='postgresql'?'is_identity, is_generated':"'NO' AS is_identity, 'NEVER' AS is_generated")+' FROM information_schema.columns WHERE table_schema = '+p1+' AND table_name = '+p2+' ORDER BY ordinal_position',parameters:[schema,entity]}
-  if(kind==='sqlserver')return {sql:'SELECT c.name, t.name, c.is_nullable, d.definition, c.max_length, c.precision, c.scale, c.is_identity, c.is_computed FROM sys.columns c JOIN sys.objects o ON c.object_id=o.object_id JOIN sys.schemas s ON o.schema_id=s.schema_id JOIN sys.types t ON c.user_type_id=t.user_type_id LEFT JOIN sys.default_constraints d ON c.default_object_id=d.object_id WHERE s.name = '+p1+' AND o.name = '+p2+" AND o.type IN ('U','V') ORDER BY c.column_id",parameters:[schema,entity]}
-  return {sql:'SELECT column_name, data_type, nullable, data_default, data_length, data_precision, data_scale FROM all_tab_columns WHERE owner = '+p1+' AND table_name = '+p2+' ORDER BY column_id',parameters:[schema,entity]}
+  if(postgresFamily(kind))return {sql:'SELECT column_name, data_type, is_nullable, column_default, udt_name, character_maximum_length, numeric_precision, numeric_scale, '+(kind==='postgresql'?'is_identity, is_generated':"'NO' AS is_identity, 'NEVER' AS is_generated")+', datetime_precision FROM information_schema.columns WHERE table_schema = '+p1+' AND table_name = '+p2+' ORDER BY ordinal_position',parameters:[schema,entity]}
+  if(kind==='sqlserver')return {sql:'SELECT c.name, t.name, c.is_nullable, d.definition, c.max_length, c.precision, c.scale, c.is_identity, c.is_computed, t.is_user_defined FROM sys.columns c JOIN sys.objects o ON c.object_id=o.object_id JOIN sys.schemas s ON o.schema_id=s.schema_id JOIN sys.types t ON c.user_type_id=t.user_type_id LEFT JOIN sys.default_constraints d ON c.default_object_id=d.object_id WHERE s.name = '+p1+' AND o.name = '+p2+" AND o.type IN ('U','V') ORDER BY c.column_id",parameters:[schema,entity]}
+  return {sql:'SELECT column_name, data_type, nullable, data_default, data_length, data_precision, data_scale, data_type_owner FROM all_tab_columns WHERE owner = '+p1+' AND table_name = '+p2+' ORDER BY column_id',parameters:[schema,entity]}
 }
 export function primaryKeySql(kind:ExtendedSqlKind,schema:string,entity:string):SqlPlan {
   const p1=nativePlaceholder(kind,1),p2=nativePlaceholder(kind,2)

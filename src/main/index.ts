@@ -598,6 +598,17 @@ function registerIpc(): void {
       const answer=await dialog.showOpenDialog(win,{title:'SQLite',properties:['openFile'],filters:[{name:'SQLite',extensions:['sqlite','sqlite3','db','db3']},{name:tr('所有文件'),extensions:['*']}]})
       return answer.canceled?null:answer.filePaths[0]||null
     }
+    if(kind==='dm-driver-directory'){
+      const answer=await dialog.showOpenDialog(win,{title:tr('达梦官方驱动目录'),properties:['openDirectory']})
+      const directory=answer.canceled?null:answer.filePaths[0]
+      if(!directory)return null
+      try{
+        const manifest=join(directory,'package.json'),metadata=await stat(manifest)
+        if(!metadata.isFile()||metadata.size>128*1024)throw Error('Invalid driver manifest')
+        if(JSON.parse(await readFile(manifest,'utf8')).name!=='dmdb')throw Error('Invalid driver package')
+      }catch{throw new Error('INVALID_CONNECTION: 请选择包含 package.json 的 dmdb 驱动目录')}
+      return directory
+    }
     if (kind !== 'certificate' && kind !== 'private-key') throw new Error('INVALID_FILE_KIND')
     const all = { name: tr('所有文件'), extensions: ['*'] }
     const answer = await dialog.showOpenDialog(win, { title: tr(kind === 'certificate' ? '客户端证书 PEM 路径' : '私钥文件'),
