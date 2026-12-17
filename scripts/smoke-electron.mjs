@@ -1,6 +1,6 @@
 import { _electron as electron } from 'playwright'
 import assert from 'node:assert/strict'
-import { access, readdir, mkdtemp, rm, writeFile, readFile, realpath } from 'node:fs/promises'
+import { access, readdir, mkdtemp, mkdir, rm, writeFile, readFile, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { resolve, join } from 'node:path'
 async function packagedExecutable() {
@@ -39,6 +39,20 @@ async function ready(candidate){
   await candidate.locator('.desktop').waitFor({state:'visible',timeout:60000})
   await candidate.waitForFunction(() => typeof window.dbex?.listConnections === 'function',undefined,{timeout:60000})
   return candidate
+}
+async function approveAutomation(task,accept){
+  const child=application.waitForEvent('window',{timeout:15000})
+  const result=page.evaluate(({id,revision})=>window.dbex.automation.authorize(id,revision),task).then(value=>({value}),error=>({error:String(error)}))
+  const modal=await child,action=accept?'accept':'cancel'
+  await modal.locator('a[href="https://dbex-confirm.invalid/'+action+'"]').waitFor({timeout:15000})
+  assert.equal(await modal.evaluate(()=>typeof window.dbex),'undefined')
+  assert((await modal.locator('body').textContent()).includes('INSERT INTO confirm_smoke'))
+  const bounds=await modal.evaluate(action=>{
+    const r=document.querySelector('a[href="https://dbex-confirm.invalid/'+action+'"]').getBoundingClientRect()
+    return {x:r.x+r.width/2,y:r.y+r.height/2}
+  },action)
+  await modal.mouse.click(bounds.x,bounds.y)
+  return result
 }
 try {
   application=await launch()
@@ -278,6 +292,42 @@ try {
   // Exercise actual quit/restart, not a browser reload. Connect a saved
   // fixture in each window and persist separate recovery drafts. No automatic SQL.
   const restartProfile=await page.evaluate(async filePath=>window.dbex.saveConnection({name:'Workspace restart fixture',kind:'sqlite',host:'',port:0,filePath,ssh:{enabled:false},tls:{enabled:false}}),sqlitePath)
+  // B13 uses the actual main-owned approval window and shipped automation
+  // bridge, worker and encrypted journal. No executor or authorization mock.
+  const automationDirectory=join(userData,'automation-backups')
+  await mkdir(automationDirectory,{mode:0o700})
+  const automationTask=await page.evaluate(({id,directory})=>window.dbex.automation.save({
+    name:'Native B13 smoke',schedule:{kind:'manual'},onError:'stop',notification:'none',steps:[
+      {id:'write',name:'One reviewed insert',type:'sql',connectionId:id,write:true,request:{database:'main',text:'INSERT INTO confirm_smoke(id) VALUES (?)',parameters:[13],limit:100}},
+      {id:'backup',name:'Backup committed data',type:'backup',connectionId:id,database:'main',directory},
+      {id:'read',name:'Read completed data',type:'sql',connectionId:id,write:false,request:{database:'main',text:'SELECT id FROM confirm_smoke',parameters:[],limit:100}},
+    ]
+  }),{id:restartProfile.id,directory:automationDirectory})
+  assert.equal(automationTask.authorized,false)
+  assert.equal(await page.evaluate(async({id,revision})=>{try{await window.dbex.automation.run(id,revision);return false}catch{return true}},automationTask),true)
+  const declinedAutomation=await approveAutomation(automationTask,false)
+  assert.match(declinedAutomation.error||'',/CONFIRMATION_CANCELLED/)
+  assert.equal((await page.evaluate(()=>window.dbex.automation.list()))[0].authorized,false)
+  const acceptedAutomation=await approveAutomation(automationTask,true)
+  assert.equal(acceptedAutomation.error,undefined)
+  assert.equal(acceptedAutomation.value.authorized,true)
+  const automationRun=await page.evaluate(({id,revision})=>window.dbex.automation.run(id,revision),automationTask)
+  await page.waitForFunction(async({taskId,runId})=>(await window.dbex.automation.history(taskId)).items.find(run=>run.id===runId)?.state!=='running',{taskId:automationTask.id,runId:automationRun.id},{timeout:30000})
+  const automationResult=await page.evaluate(async({taskId,connectionId})=>{
+    const history=await window.dbex.automation.history(taskId),session=await window.dbex.connectSaved(connectionId)
+    try{return {history,backups:await window.dbex.listBackupHistory(session.id),rows:(await window.dbex.execute(session.id,{action:'mysql.query',sql:'SELECT id FROM confirm_smoke'})).rows}}
+    finally{await window.dbex.disconnect(session.id)}
+  },{taskId:automationTask.id,connectionId:restartProfile.id})
+  assert.equal(automationResult.history.items[0].state,'completed',JSON.stringify(automationResult.history.items[0]))
+  assert(automationResult.history.items[0].steps.every(step=>step.state==='completed'))
+  assert.equal(automationResult.backups.length,1)
+  assert.equal(automationResult.backups[0].state,'completed')
+  assert.equal(automationResult.rows[0].id,'13')
+  const automationStored=await readFile(join(userData,'automation.secure.json'),'utf8')
+  assert.match(JSON.parse(automationStored).encrypted,/^dbex:v2:/)
+  assert.equal(automationStored.includes('Native B13 smoke'),false)
+  assert.equal(automationStored.includes('INSERT INTO confirm_smoke'),false)
+  console.log('Native B13 approval rejection/acceptance, independent SQL write/read, SQLite backup and encrypted journal passed')
   await page.reload()
   await ready(page)
   const rowFor=(target,id)=>target.locator('.connection-item[data-connection-id="'+id+'"]')
@@ -333,6 +383,11 @@ try {
     const p=JSON.parse(localStorage.getItem('dbex.preferences.v1')||'{}');p.startup='welcome';localStorage.setItem('dbex.preferences.v1',JSON.stringify(p))
   },restartProfile)
   console.log('Native workspace restart passed: two persisted windows, isolated sessions and drafts, no restored write access')
+  const restoredAutomation=await page.evaluate(async id=>({tasks:await window.dbex.automation.list(),history:await window.dbex.automation.history(id)}),automationTask.id)
+  assert.equal(restoredAutomation.history.items.length,1,'completed automation must not be replayed on app restart')
+  assert.equal(restoredAutomation.history.items[0].state,'completed')
+  assert(restoredAutomation.tasks.some(task=>task.id===automationTask.id))
+  console.log('Native B13 persisted task and terminal run survive application restart without replay')
   assert.deepEqual(await page.evaluate(id=>window.dbex.getSchemaModel(id),modelSmoke.saved.id),modelSmoke.saved)
   console.log('Native B12 model persistence across application restart passed')
   const pageErrors = []

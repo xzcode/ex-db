@@ -22,6 +22,7 @@ export const shortcutActions=[
  ['dataSearch','搜索数据','','workspace'],
  ['serverActivity','会话监控','','workspace'],
  ['schemaModel','数据库模型','','workspace'],
+ ['automation','自动化中心','','workspace'],
  ['structureSync','结构同步','','workspace'],
  ['dataTransfer','数据传输','','workspace'],
  ['dataCompare','数据比较','','workspace'],

@@ -1,3 +1,4 @@
+import {automationEnglish} from './catalog-automation'
 import {mysqlAdvancedEnglish} from './catalog-mysql-advanced'
 import {activityEnglish} from './catalog-server-activity'
 import {dataSearchEnglish} from './catalog-data-search'
@@ -20,7 +21,7 @@ import { queryEditorCatalogs } from './catalog-query-editor'
 import { navigationCatalogs } from './catalog-navigation'
 import { indexHelpCatalogs } from './catalog-index-help'
 // English resource catalog. Chinese source strings are stable message keys.
-export const en: Readonly<Record<string, string>> = {
+const coreEnglish: Readonly<Record<string, string>> = {
   "本地优先 · 内置加密": "Local-first · Built-in encryption",
   "＋ 新建连接": "+ New connection",
   "连接": "Connect",
@@ -2166,4 +2167,10 @@ export const en: Readonly<Record<string, string>> = {
   ...dataSearchEnglish,
   ...schemaModelEnglish,
   ...toolbarEnglish,
+}
+// Keep the core catalog's order and established translations stable. New
+// feature keys also belong to the canonical catalog used by coverage checks.
+export const en:Readonly<Record<string,string>>={
+  ...coreEnglish,
+  ...Object.fromEntries(Object.entries(automationEnglish).filter(([key])=>!Object.hasOwn(coreEnglish,key))),
 }

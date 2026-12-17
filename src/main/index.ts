@@ -21,10 +21,13 @@ import {supportsTableDesigner} from '../shared/table-designer'
 import {createDesignStatements,compileDesignChanges} from '../shared/object-design'
 import {FilePresetStore} from './storage/file-presets'
 import {SchemaModelStore,schemaModelId} from './storage/schema-models'
+import {AutomationService} from './automation/service'
+import {AutomationExecutor} from './automation/executor'
+import {automationConnectionIds} from '../shared/automation'
 import {SCHEMA_MODEL_MAX_BYTES,parseSchemaModel,validateSchemaModel,serializeSchemaModel,schemaModelSvg,schemaModelError,type SchemaModelDocument} from '../shared/schema-model'
 import {schemaModelPng,schemaModelFilename,SCHEMA_MODEL_PNG_MAX_BYTES} from './operations/schema-model-files'
 import type {FileTransferPreset} from '../shared/file-transfer'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, shell, utilityProcess, nativeImage, screen, session as electronSession } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, shell, utilityProcess, nativeImage, screen, Notification, session as electronSession } from 'electron'
 import { windowChromeOptions } from '../shared/window-chrome'
 import { isLocale, resolveLocale, translate, localizeMessage, type Locale } from '../shared/i18n'
 import {publishNewFile} from './operations/publish-file'
@@ -123,6 +126,36 @@ const backupHistory=new BackupHistory({
  async load(){const f=await readJson<{version:number;encrypted:string}>('backup-history.secure.json');if(!f)return [];if(f.version!==1||typeof f.encrypted!=='string')throw Error('BACKUP_HISTORY: 备份历史不可用或格式无效');return decrypt<BackupRecord[]>(f.encrypted)},
  save:rows=>writeJson('backup-history.secure.json',{version:1,encrypted:encrypt(rows)})
 })
+// Scheduled SQL and backups have independent sessions. Closing a workspace
+// window cannot disconnect a task or lend it an interactive write privilege.
+const automationSessions=new SessionManager(modulePath=>{
+ const child=utilityProcess.fork(modulePath,[],{stdio:'ignore',serviceName:'EX DB automation SQLite'})
+ return {send:message=>child.postMessage(message),onMessage:callback=>{child.on('message',callback)},onExit:callback=>{child.once('exit',callback)},onError:callback=>{child.on('error',callback)},kill:()=>{child.kill()}}
+},app.isPackaged?join(process.resourcesPath,'app.asar.unpacked','dist-electron','sqlite-worker.cjs'):join(__dirname,'sqlite-worker.cjs'))
+const automationExecutor=new AutomationExecutor({getConfig:id=>store.get(id),sessions:automationSessions,migrations,comparisons,backupHistory,
+ getToolPath:name=>getNativePreferences().tools[name],checkTool,translate:tr})
+const automation=new AutomationService({
+ async read(){
+  const file=await readJson<{version:number;encrypted:string}>('automation.secure.json')
+  if(!file)return undefined
+  if(file.version!==1||typeof file.encrypted!=='string')throw Error('AUTOMATION_STORAGE: 自动化记录不可用')
+  return decrypt<unknown>(file.encrypted)
+ },
+ write:value=>writeJson('automation.secure.json',{version:1,encrypted:encrypt(value)})
+},automationExecutor,{notify:(task,run)=>{
+ if(!Notification.isSupported())return
+ const status=run.state==='completed'?'运行完成':run.state==='cancelled'?'已取消':run.state==='uncertain'?'需要复核':'运行失败'
+ const notice=new Notification({title:tr('EX DB · 自动化'),body:task.name+'\n'+tr(status)})
+ notice.on('click',()=>{const win=BrowserWindow.getAllWindows().find(w=>!w.isDestroyed());if(win){win.show();win.focus()}else if(!quitting)createWindow()})
+ notice.show()
+}})
+let automationInitialized=false
+async function invalidateAutomationConnections(ids:string[]){
+ if(!automationInitialized)return
+ // A journal write failure already aborts the scheduler. Do not prevent a
+ // successful connection/preferences save from being used for browsing.
+ for(const id of new Set(ids))await automation.invalidateConnection(id).catch(()=>{})
+}
 const snippets = new SnippetStore()
 const schemaModels=new SchemaModelStore({
  async ids(){
@@ -377,6 +410,42 @@ async function refreshServerBackup(id:string,recordId:string){
  return backupHistory.update(r.id,{serverStatus:status,verifiedAt:Date.now(),...(success||failed?{state:success?'completed':'failed',endedAt:Date.now(),error:failed?'BACKUP_SERVER_FAILED':undefined}:{})})
 }
 function registerIpc(): void {
+  ipcMain.handle('automation:list',handler(()=>automation.list()))
+  ipcMain.handle('automation:save',handler((_win,input:unknown)=>automation.save(input)))
+  ipcMain.handle('automation:remove',handler(async(win,id:string,revision:string)=>{
+    const task=automation.get(id)
+    await confirm(win,'删除自动化任务？',task.name,'删除')
+    await automation.remove(id,revision)
+  }))
+  ipcMain.handle('automation:authorize',handler(async(win,id:string,revision:string)=>{
+    const review=await automation.review(id,revision)
+    await confirm(win,'授权自动化任务？',review.detail,'授权此版本')
+    if(win.isDestroyed()||!windows.has(win.webContents.id)||quitting)throw Error('SESSION_CLOSED: 工作区已关闭')
+    // The opaque review never crosses the bridge. The service rechecks the
+    // exact revision and all bindings after the native dialog resolves.
+    return automation.authorize(id,revision,review)
+  }))
+  ipcMain.handle('automation:enabled',handler((_win,id:string,revision:string,enabled:boolean)=>automation.setEnabled(id,revision,enabled)))
+  ipcMain.handle('automation:run',handler((_win,id:string,revision:string)=>automation.run(id,revision)))
+  ipcMain.handle('automation:cancel',handler((_win,id:string)=>automation.cancel(id)))
+  ipcMain.handle('automation:history',handler((_win,id?:string,offset?:number,limit?:number)=>automation.history(id,offset,limit)))
+  ipcMain.handle('automation:clear-history',handler(async(win,id?:string)=>{
+    const name=id===undefined?tr('全部自动化任务'):automation.get(id).name
+    await confirm(win,'清理自动化运行历史？',name+'\n'+tr('仅删除已结束的运行记录，不删除备份文件。'),'清理历史')
+    await automation.clearHistory(id)
+  }))
+  ipcMain.handle('automation:preview',handler((_win,schedule:unknown)=>automation.preview(schedule)))
+  ipcMain.handle('automation:pick-directory',handler(async win=>{
+    const selected=await dialog.showOpenDialog(win,{title:tr('选择自动备份目录'),properties:['openDirectory','createDirectory']})
+    return selected.canceled?null:selected.filePaths[0]||null
+  }))
+  ipcMain.handle('automation:queries',handler(async(_win,connectionId:string,database:string)=>{
+    const config=store.get(connectionId)
+    if(!['mysql','mariadb','sqlite','clickhouse'].includes(config.kind))throw Error('AUTOMATION_INPUT: 此连接不支持 SQL 任务')
+    const scope=normalizeQueryScope({connectionId,kind:config.kind,database})
+    const items=await savedQueries.list(scope,'sql')
+    return Promise.all(items.map(item=>savedQueries.get(scope,item.id)))
+  }))
   ipcMain.handle('file-transfer:pick',sessionHandler(async(win,id,format:unknown,delimiter:unknown,encoding?:unknown)=>{
     const selected=dataFileFormat(format)
     if(selected==='sql'&&sessions.info(id).kind==='mongodb'||sessions.info(id).kind==='redis'&&selected!=='jsonl')throw Error('FILE_TRANSFER: 不支持此数据库或操作')
@@ -489,7 +558,16 @@ function registerIpc(): void {
     scheduleWindows()
   }))
   ipcMain.handle('preferences:native-get', handler(()=>getNativePreferences()))
-  ipcMain.handle('preferences:native-save', handler((_win,value:unknown)=>saveNativePreferences(value)))
+  ipcMain.handle('preferences:native-save', handler(async(_win,value:unknown)=>{
+    const previous=JSON.stringify(getNativePreferences().tools)
+    const saved=await saveNativePreferences(value)
+    if(previous!==JSON.stringify(saved.tools)&&automationInitialized){
+      let ids:string[]=[]
+      try{ids=automation.list().filter(task=>task.steps.some(step=>step.type==='backup')).flatMap(automationConnectionIds)}catch{}
+      await invalidateAutomationConnections(ids)
+    }
+    return saved
+  }))
   ipcMain.handle('preferences:pick-tool', handler(async(win,name:ToolName)=>{
     if(!toolNames.includes(name))throw new Error('INVALID_TOOL_PATH: 请输入可执行文件的绝对路径')
     const result=await dialog.showOpenDialog(win,{title:tr('选择可执行文件')+' · '+name,properties:['openFile']})
@@ -535,7 +613,11 @@ function registerIpc(): void {
   ipcMain.handle('connections:rename-group',handler((_win,previous:unknown,next:unknown)=>store.renameGroup(previous,next)))
   ipcMain.handle('connections:appearance', handler((_win, id: string, patch: unknown) => store.updateAppearance(id, patch)))
   ipcMain.handle('connections:edit', handler((_win, id: string) => store.edit(id)))
-  ipcMain.handle('connections:save', handler((_win, config: ConnectionConfig, clearSecrets?: string[]) => store.save(config, clearSecrets)))
+  ipcMain.handle('connections:save', handler(async(_win, config: ConnectionConfig, clearSecrets?: string[]) => {
+    const saved=await store.save(config,clearSecrets)
+    await invalidateAutomationConnections([saved.id])
+    return saved
+  }))
   ipcMain.handle('connections:delete', handler(async (_win, id: string) => {
     validateId(id)
     const owned:string[]=[]
@@ -546,6 +628,7 @@ function registerIpc(): void {
     await Promise.all(owned.map(disconnectOwned))
     await sessions.disconnectForConnection(id)
     await store.delete(id)
+    await invalidateAutomationConnections([id])
   }))
   ipcMain.handle('connections:trust-host', handler(async (win, id: string, fingerprint: string) => {
     validateId(id)
@@ -553,6 +636,7 @@ function registerIpc(): void {
     const config = store.get(id)
     await confirm(win, '保存已独立核验的 SSH 主机指纹？', `SSH: ${config.ssh.host}:${config.ssh.port}\nSHA-256: ${fingerprint}\n${tr('请先与可信来源核对，指纹不符时不要继续。')}`, '已核验，保存')
     await store.trustHostKey(id, fingerprint)
+    await invalidateAutomationConnections([id])
   }))
   ipcMain.handle('connections:connect-saved', handler((win, id: string) => ownedConnect(win,store.get(id), id)))
   ipcMain.handle('connections:connect-temporary', handler((win, config: ConnectionConfig, clearSecrets?: string[]) => ownedConnect(win,store.resolve(config, clearSecrets))))
@@ -918,6 +1002,9 @@ app.whenReady().then(async () => {
   await backupHistory.init().catch(()=>{})
   // Preferences are optional; a corrupt preferences file must not prevent opening existing connections.
   await initNativePreferences().catch(()=>{})
+  // A damaged automation journal disables scheduling but leaves database
+  // browsing available. The automation center reports its storage error.
+  await automation.init().then(()=>{automationInitialized=true;automation.start()}).catch(()=>{})
   savedWindows=normalizeWorkspaceWindows(await readJson('workspace-windows.json').catch(()=>undefined))
   registerIpc()
   const initial=savedWindows.find(w=>w.id===PRIMARY_WORKSPACE)||savedWindows[0]
@@ -931,5 +1018,5 @@ app.on('before-quit', event => {
   event.preventDefault(); quitting = true
   if(windowSaveTimer)clearTimeout(windowSaveTimer)
   for(const cli of nativeClis.values())cli.stop()
-  void Promise.allSettled([persistWindows(),sessions.closeAll(),migrations.closeAll(),comparisons.closeAll(),fileTransfers.closeAll(),...nativeCliJobs.values()]).finally(() => app.quit())
+  void automation.close().catch(()=>{}).then(()=>Promise.allSettled([persistWindows(),sessions.closeAll(),automationSessions.closeAll(),migrations.closeAll(),comparisons.closeAll(),fileTransfers.closeAll(),...nativeCliJobs.values()])).finally(() => app.quit())
 })

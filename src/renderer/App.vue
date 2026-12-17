@@ -48,6 +48,7 @@ import { preferences, resolvedTheme,savePreferences } from './preferences'
 import NativeToolDialog from './components/NativeToolDialog.vue'
 import DatabaseMaintenanceDialog from './components/DatabaseMaintenanceDialog.vue'
 import BackupCenterDialog from './components/BackupCenterDialog.vue'
+import AutomationWorkspace from './components/AutomationWorkspace.vue'
 import MigrationDialog from './components/MigrationDialog.vue'
 import DataCompareDialog from './components/DataCompareDialog.vue'
 import {compareSupported} from '../shared/data-compare'
@@ -185,6 +186,7 @@ function openMigration(mode:MigrationMode,session=activeSession.value,database?:
 const nativeDialog=ref<{sessionId:string;database:string;task?:NativeToolTask;entity?:string;returnToBackup?:boolean}>()
 const nativeSession=computed(()=>sessions.value.find(item=>item.id===nativeDialog.value?.sessionId))
 const backupDialog=ref<{sessionId:string;database?:string}>()
+const automationOpen=ref(false)
 const backupSession=computed(()=>sessions.value.find(s=>s.id===backupDialog.value?.sessionId))
 function openBackupCenter(session=activeSession.value,database?:string){if(!session||busy.value||sessionBusy(explorers[session.id])||backupDialog.value||nativeDialog.value||maintenanceDialog.value||accountDialog.value)return;backupDialog.value={sessionId:session.id,database}}
 function backupBusyChanged(value:boolean){const id=backupDialog.value?.sessionId;if(id&&explorers[id])explorers[id].accountAdminBusy=value}
@@ -337,6 +339,7 @@ function commandAvailable(action:ShortcutAction){
   case 'serverActivity':return ready&&s!.kind!=='sqlite'&&!s!.transaction
   case 'schemaModel':return !schemaModelDialog.value&&(!s||!sessionBusy(state))
   case 'maintenance':return ready&&!!activeDatabase()&&['mysql','mariadb','sqlite','mongodb'].includes(s!.kind)&&!s!.transaction&&!protectedDatabase(s!.kind,activeDatabase()!)
+  case 'automation':return !automationOpen.value
   case 'structureSync':case 'dataTransfer':case 'dataCompare':return true
   case 'catalog':return ready&&s!.kind!=='redis'
   default:return false
@@ -361,6 +364,7 @@ function executeCommand(action:ShortcutAction){
   case 'previousConnection':cycleConnection(-1);break
   case 'closeObject':if(id&&state?.activeObject)void closeObject(id,state.activeObject);break
   case 'backup':openBackupCenter(s,activeDatabase());break
+  case 'automation':automationOpen.value=true;break
   case 'accounts':openAccountAdmin(s,activeDatabase());break
   case 'events':openAdvanced('events',s,activeDatabase());break
   case 'routines':openAdvanced('routines',s,activeDatabase());break
@@ -396,6 +400,7 @@ const toolbarEntries=computed(()=>[
  {id:'dataTransfer' as const,label:'数据传输',shortLabel:'传输',icon:'transfer',group:'data'},
  {id:'dataCompare' as const,label:'数据比较',shortLabel:'比较',icon:'compare',group:'data'},
  {id:'schemaModel' as const,label:'数据库模型',shortLabel:'模型',icon:'model',group:'data'},
+ {id:'automation' as const,label:'自动化中心',shortLabel:'自动化',icon:'history',group:'data'},
  ...(activeSession.value&&activeSession.value.kind!=='sqlite'?[{id:'accounts' as const,label:'用户与权限',shortLabel:'用户',icon:'users',group:'admin'}]:[]),
  ...(activeSession.value&&activeSession.value.kind!=='redis'?[{id:'dataSearch' as const,label:'搜索数据',shortLabel:'搜索',icon:'search',group:'admin'}]:[]),
  ...(activeSession.value&&activeSession.value.kind!=='sqlite'?[{id:'serverActivity' as const,label:'会话监控',shortLabel:'监控',icon:'activity',group:'admin'}]:[]),
@@ -1309,6 +1314,7 @@ onBeforeUnmount(() => { stopResize?.(); window.removeEventListener('pointerdown'
     <MigrationDialog v-if="migrationDialog" :connections="connections" :initial-mode="migrationDialog.mode" :source-id="migrationDialog.sourceId" :database="migrationDialog.database" :initial-objects="migrationDialog.objects" @close="migrationDialog=undefined"/>
     <NativeCliDialog v-if="cliDialog&&cliSession" :session="cliSession" :database="cliDialog.database" @close="cliDialog=undefined" @session="updateSession"/>
     <BackupCenterDialog v-if="backupDialog&&backupSession" :session="backupSession" :databases="explorers[backupDialog.sessionId]?.roots.map(r=>r.database||r.label)||[]" :initial-database="backupDialog.database" @close="backupDialog=undefined" @session="updateSession" @busy-change="backupBusyChanged" @native="backupNative" @maintenance="backupMaintenance" @disconnect="removeSession(backupSession.id)"/>
+    <AutomationWorkspace v-if="automationOpen" @close="automationOpen=false"/>
     <DatabaseMaintenanceDialog v-if="maintenanceDialog&&maintenanceSession" :session="maintenanceSession" :database="maintenanceDialog.database" @close="maintenanceDialog=undefined" @session="updateSession" @busy-change="maintenanceBusyChanged" @disconnect="removeSession(maintenanceSession.id)"/>
     <NativeToolDialog v-if="nativeDialog&&nativeSession" :session="nativeSession" :database="nativeDialog.database" :initial-task="nativeDialog.task" :initial-entity="nativeDialog.entity" @close="closeNativeTool" @session="updateSession" @disconnect="removeSession(nativeSession.id);nativeDialog=undefined" />
     <ClickHouseAccountAdminDialog v-if="accountDialog&&accountSession?.kind==='clickhouse'" :session="accountSession" :databases="explorers[accountDialog]?.roots.map(r=>r.database||r.label)||[]" @close="accountDialog=undefined" @session="updateSession" @busy-change="accountBusyChanged" @disconnect="removeSession(accountSession.id)"/>

@@ -28,6 +28,7 @@
   "dependencies": {
     "@clickhouse/client": "^1.25.0",
     "acorn": "^8.19.0",
+    "cron-parser": "5.10.7",
     "exceljs": "4.4.0",
     "hyparquet": "1.33.2",
     "hyparquet-writer": "0.18.1",

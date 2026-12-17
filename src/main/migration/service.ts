@@ -352,6 +352,16 @@ export class MigrationService{
   const previous=(this.history?.list()||[]).filter(j=>j.state!=='running'&&!known.has(j.id))
   return structuredClone([...local,...previous].sort((a,b)=>b.startedAt-a.startedAt).slice(0,100))
  }
+ /** Main automation waits for endpoint cleanup and the terminal checkpoint,
+  * rather than treating the running snapshot returned by start as success. */
+ async wait(owner:number,id:string):Promise<MigrationJob>{
+  const job=this.jobs.get(owner)?.find(item=>item.id===id)
+  if(!job)throw new Error('MIGRATION_INPUT: 迁移任务不存在')
+  await this.active.get(owner)?.done.catch(()=>{})
+  return structuredClone(job)
+ }
+ /** Cancel a main-owned preview or run without removing its final outcome. */
+ cancelOwner(owner:number){this.active.get(owner)?.controller.abort()}
  async removeHistory(owner:number,id:unknown){
   if(typeof id!=='string'||!/^[-a-f0-9]{36}$/i.test(id))throw new Error('MIGRATION_INPUT: 迁移参数无效')
   if([...this.jobs.values()].some(jobs=>jobs.some(j=>j.id===id&&j.state==='running')))throw new Error('MIGRATION_BUSY: 当前已有迁移任务')

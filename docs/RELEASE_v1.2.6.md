@@ -1,5 +1,12 @@
 # EX DB v1.2.6 — macOS icon and database grid editing
 
+- Add the B13 automation center: ordered backup, SQL, transfer, schema-sync
+  and data-sync steps; manual/interval/Cron schedules with IANA time zones;
+  saved configuration snapshots, native revision-bound authorization,
+  encrypted histories and local notifications. Each run waits for actual
+  executor completion. Interrupted or partially committed writes pause and
+  revoke the task; missed schedules are skipped without replay. Scheduling
+  runs while the application process is open. See [B13 scope and boundaries](B13_AUTOMATION.md).
 - Group the main workspace, data browser, result-grid and DDL inspector tools
   into compact SVG controls and keyboard-accessible menus. Preserve direct
   frequent actions, engine/write guards, icon-only preferences and native

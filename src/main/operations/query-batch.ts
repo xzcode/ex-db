@@ -7,14 +7,14 @@ import {inspectClickHouseSql,clickHouseParameters} from './clickhouse-policy'
 import {boundedText,integer,resourceName,sqlRow} from './common'
 export const sessionSensitiveSql=(text:string)=>/\b(?:LAST_INSERT_ID|FOUND_ROWS|ROW_COUNT|CONNECTION_ID|GET_LOCK|RELEASE_LOCK|SHOW\s+SESSION|SHOW\s+WARNINGS)\b|@@|(?:^|[^@])@[a-z_]/i.test(text)
 interface PlannedBatchItem {operation:DatabaseOperation;write:boolean}
-function planBatch(kind:DatabaseKind,input:unknown,script:boolean,writable:boolean):PlannedBatchItem[]{
+function planBatch(kind:DatabaseKind,input:unknown,script:boolean,writable:boolean,minScriptStatements=2):PlannedBatchItem[]{
  if(!input||typeof input!=='object'||Array.isArray(input)||!['mysql','mariadb','sqlite','clickhouse'].includes(kind))throw new Error('SQL_POLICY: 不支持此批量查询')
  if(script&&kind==='clickhouse')throw new Error('SQL_POLICY: 不支持此批量查询')
  const v=input as QueryBatchRequest,database=resourceName(v.database,'数据库'),text=boundedText(v.text,'SQL',512*1024),limit=integer(v.limit,100,1,500,'每页数量')
  if(v.continueOnError!==undefined&&(typeof v.continueOnError!=='boolean'||script&&v.continueOnError))throw new Error('SQL_POLICY: 仅只读批量查询支持出错后继续')
  const spans=sqlStatements(text,kind)
  if(spans.length>100)throw new Error('LIMIT_EXCEEDED: 每批最多 100 条语句')
- if(script&&spans.length<2)throw new Error('SQL_POLICY: 批量查询至少需要两条语句')
+ if(script&&spans.length<minScriptStatements)throw new Error('SQL_POLICY: 批量查询至少需要两条语句')
  if(!spans.length)throw new Error('SQL_POLICY: SQL 不能为空')
  let params:SqlValue[]=[],named:Record<string,SqlValue>={}
  if(kind==='clickhouse')named=clickHouseParameters(v.parameters)
@@ -45,6 +45,16 @@ export function planScriptBatch(kind:DatabaseKind,input:unknown,writable:boolean
  const items=planBatch(kind,input,true,writable)
  if(!items.some(item=>item.write))throw new Error('SQL_POLICY: 只读脚本请使用批量查询')
  return items.map(item=>({operation:item.operation as Extract<MysqlOperation,{action:'mysql.query'}>,write:item.write}))
+}
+
+/** Main-owned, version-authorized automation can contain one statement. Keep
+ * the interactive script contract unchanged and preflight the entire task
+ * with the same engine policies before its first possible write. */
+export function planAutomationBatch(kind:DatabaseKind,input:unknown,write:boolean):PlannedBatchItem[]{
+ if(typeof write!=='boolean')throw new Error('SQL_POLICY: SQL 写入权限无效')
+ const items=planBatch(kind,input,write,write,1)
+ if(write&&!items.some(item=>item.write))throw new Error('SQL_POLICY: 只读脚本请使用批量查询')
+ return items
 }
 
 export function recoverableReadBatchError(message:string){

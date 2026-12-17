@@ -338,6 +338,20 @@ export interface SshImportResult { hosts: { name: string; ssh: SshOptions }[]; w
 export type ConnectionFileKind = 'certificate' | 'private-key' | 'sqlite' | 'sqlite-create'
 export interface NativeCliSnapshot {output:string;status:string;running:boolean;closed:boolean}
 export interface DbExAPI {
+  automation:{
+    list():Promise<import('./automation').AutomationTask[]>
+    save(input:import('./automation').AutomationTaskInput):Promise<import('./automation').AutomationTask>
+    remove(id:string,revision:string):Promise<void>
+    authorize(id:string,revision:string):Promise<import('./automation').AutomationTask>
+    setEnabled(id:string,revision:string,enabled:boolean):Promise<import('./automation').AutomationTask>
+    run(id:string,revision:string):Promise<import('./automation').AutomationRun>
+    cancel(runId:string):Promise<void>
+    history(taskId?:string,offset?:number,limit?:number):Promise<import('./automation').AutomationHistoryPage>
+    clearHistory(taskId?:string):Promise<void>
+    preview(schedule:import('./automation').AutomationSchedule):Promise<number[]>
+    pickDirectory():Promise<string|null>
+    queries(connectionId:string,database:string):Promise<import('./saved-query').SavedQuery[]>
+  }
   listSchemaModels():Promise<import('./schema-model').SchemaModelSummary[]>
   getSchemaModel(id:string):Promise<import('./schema-model').SchemaModelDocument>
   saveSchemaModel(document:import('./schema-model').SchemaModelDocument):Promise<import('./schema-model').SchemaModelDocument>

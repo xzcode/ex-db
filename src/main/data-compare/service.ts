@@ -185,6 +185,15 @@ export class DataCompareService{
   return {state,error,phase:'finished',endedAt:Date.now()}
  }
  list(owner:number){return structuredClone(this.owners.get(owner)?.items.map(x=>x.job)||[])}
+ /** Wait for all requested comparisons, including endpoint cleanup. */
+ async wait(owner:number):Promise<CompareJob[]>{
+  const context=this.owners.get(owner)
+  if(!context||context.closing)throw failure('比较结果不存在')
+  await context.done
+  return structuredClone(context.items.map(item=>item.job))
+ }
+ /** Main-owned automation cancellation must preserve outcomes until wait ends. */
+ cancelOwner(owner:number){this.owners.get(owner)?.controller.abort()}
  status(owner:number,id:unknown){return structuredClone(this.checked(owner,id).job)}
  page(owner:number,id:unknown,filter:CompareFilter,offset:number,limit:number){return this.completed(owner,id).ledger.page(filter,offset,limit)}
  detail(owner:number,id:unknown,recordId:number){return this.completed(owner,id).ledger.detail(recordId)}
@@ -327,6 +336,12 @@ export class DataCompareService{
   const context=this.owners.get(owner),job=context?.sync
   if(!job||job.id!==id)throw syncError('同步任务不存在')
   return structuredClone(context?.syncActive?{...job,state:'running' as const}:job)
+ }
+ async waitSync(owner:number,id:string):Promise<SyncJob>{
+  const context=this.owners.get(owner),job=context?.sync
+  if(!context||!job||job.id!==id)throw syncError('同步任务不存在')
+  await context.done
+  return structuredClone(job)
  }
  cancelSync(owner:number,id:unknown){const job=this.syncStatus(owner,id);if(job.state==='running')this.owners.get(owner)!.controller.abort()}
  syncHistory(){return this.history?.list()||[]}

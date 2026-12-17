@@ -3,6 +3,20 @@ import type { DbExAPI } from '../shared/types'
 import { windowChromeForPlatform } from '../shared/window-chrome'
 // Every bridge method is explicit. Renderer receives no filesystem, raw IPC or driver handles.
 const api: DbExAPI = {
+  automation:{
+    list:()=>ipcRenderer.invoke('automation:list'),
+    save:input=>ipcRenderer.invoke('automation:save',input),
+    remove:(id,revision)=>ipcRenderer.invoke('automation:remove',id,revision),
+    authorize:(id,revision)=>ipcRenderer.invoke('automation:authorize',id,revision),
+    setEnabled:(id,revision,enabled)=>ipcRenderer.invoke('automation:enabled',id,revision,enabled),
+    run:(id,revision)=>ipcRenderer.invoke('automation:run',id,revision),
+    cancel:runId=>ipcRenderer.invoke('automation:cancel',runId),
+    history:(taskId,offset,limit)=>ipcRenderer.invoke('automation:history',taskId,offset,limit),
+    clearHistory:taskId=>ipcRenderer.invoke('automation:clear-history',taskId),
+    preview:schedule=>ipcRenderer.invoke('automation:preview',schedule),
+    pickDirectory:()=>ipcRenderer.invoke('automation:pick-directory'),
+    queries:(connectionId,database)=>ipcRenderer.invoke('automation:queries',connectionId,database),
+  },
   listSchemaModels:()=>ipcRenderer.invoke('schema-models:list'),
   getSchemaModel:id=>ipcRenderer.invoke('schema-models:get',id),
   saveSchemaModel:document=>ipcRenderer.invoke('schema-models:save',document),
