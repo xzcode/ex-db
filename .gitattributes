@@ -1,0 +1,2 @@
+# Keep the JDBC bridge source byte-identical to its checked-in SHA-256 manifest.
+/src/main/connections/jdbc/ExDbJdbc.java text eol=lf
