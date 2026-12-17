@@ -54,6 +54,18 @@ async function approveAutomation(task,accept){
   await modal.mouse.click(bounds.x,bounds.y)
   return result
 }
+async function waitForAutomationRun(taskId,runId){
+  const deadline=Date.now()+30000
+  let last
+  do{
+    // waitForFunction treats an async predicate's Promise as truthy before
+    // its result resolves. Await IPC in the test process before checking state.
+    last=await page.evaluate(async({taskId,runId})=>(await window.dbex.automation.history(taskId)).items.find(run=>run.id===runId),{taskId,runId})
+    if(last&&last.state!=='running')return last
+    await new Promise(resolve=>setTimeout(resolve,100))
+  }while(Date.now()<deadline)
+  assert.fail('Automation did not reach a terminal state: '+JSON.stringify(last??{taskId,runId}))
+}
 try {
   application=await launch()
   page=await application.firstWindow({timeout:60000})
@@ -312,12 +324,15 @@ try {
   assert.equal(acceptedAutomation.error,undefined)
   assert.equal(acceptedAutomation.value.authorized,true)
   const automationRun=await page.evaluate(({id,revision})=>window.dbex.automation.run(id,revision),automationTask)
-  await page.waitForFunction(async({taskId,runId})=>(await window.dbex.automation.history(taskId)).items.find(run=>run.id===runId)?.state!=='running',{taskId:automationTask.id,runId:automationRun.id},{timeout:30000})
+  assert.equal(automationRun.taskId,automationTask.id)
+  const automationFinished=await waitForAutomationRun(automationTask.id,automationRun.id)
+  assert.equal(automationFinished.state,'completed',JSON.stringify(automationFinished))
   const automationResult=await page.evaluate(async({taskId,connectionId})=>{
     const history=await window.dbex.automation.history(taskId),session=await window.dbex.connectSaved(connectionId)
     try{return {history,backups:await window.dbex.listBackupHistory(session.id),rows:(await window.dbex.execute(session.id,{action:'mysql.query',sql:'SELECT id FROM confirm_smoke'})).rows}}
     finally{await window.dbex.disconnect(session.id)}
   },{taskId:automationTask.id,connectionId:restartProfile.id})
+  assert.equal(automationResult.history.items[0].id,automationRun.id)
   assert.equal(automationResult.history.items[0].state,'completed',JSON.stringify(automationResult.history.items[0]))
   assert(automationResult.history.items[0].steps.every(step=>step.state==='completed'))
   assert.equal(automationResult.backups.length,1)
