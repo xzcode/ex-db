@@ -16,6 +16,6 @@
 
 请求官方 Adoptium API 获取精确平台/版本的资产信息，下载 URL 限定至官方 Temurin 21 GitHub release 路径和 HTTPS 允许的 CDN 重定向，流式限制大小并验证 SHA-256；从不执行网络脚本。ZIP / tar.gz 的路径、解压总量与链接边界校验先于执行。暂存目录中验证 Java 主版本，通过后才发布本地运行环境并原子写入选择。用户拒绝不会创建网络请求，后台任务只复用已有环境。系统 Java 仍由用户负责升级；托管环境可通过管理入口更新，不静默联网更新。
 
-本地 Linux x64 真实测试下载了 Temurin JRE 21.0.13.1，校验、启动、再次查找及选择复用通过；假下载测试覆盖错误校验值、非法重定向、取消及越界 tar 链接。独立三平台 CI 调用真实下载测试；相应平台的最终状态以对应提交的 Actions 为准。YashanDB 服务端实际验收仍需授权实例，本测试不代表实库验收。
+本地 Linux x64 真实测试下载了 Temurin JRE 21.0.13.1，校验、启动、再次查找及选择复用通过；假下载测试覆盖错误校验值、非法重定向、取消及越界 tar 链接。首次三平台验收发现 Windows ZIP 与 macOS tar.gz 官方压缩包中的目录带 setgid 元数据（分别为 63、66 个 JRE 目录），原安全校验将其误判。修正后仅允许目录的 setgid 元数据，解压时清除特殊权限，继续拒绝普通文件的 setuid/setgid、其他危险特殊位、特殊设备与越界路径/链接。本地已用真实官方 Windows x64 和 macOS arm64 JRE 归档确认解压后没有特殊权限；Linux x64 实际 JRE、完整 JDK 下载、启动与缓存复用均通过。三平台 CI 分别执行真实 JRE 和 JDK 下载及运行测试，最终状态以对应提交的 Actions 为准。YashanDB 服务端实际验收仍需授权实例，本测试不代表实库验收。
 
 参考：https://adoptium.net/installation/archives/ 及 https://adoptium.net/installation/ci-scripts 。

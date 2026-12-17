@@ -57,6 +57,13 @@ function safeArchiveName(value: string): string {
   if (!name || name.length > 1024 || /[\x00-\x1f\x7f\\:]/.test(name) || name.startsWith('/') || name.split('/').some(part => !part || part === '.' || part === '..')) throw new Error('JAVA_ARCHIVE: Invalid archive path')
   return name
 }
+// Temurin's Windows/macOS archives preserve the build system's setgid
+// directory flag. Directory metadata is safe only when the extractor does not
+// restore it. Reject setuid/sticky and all special bits on non-directories.
+function safeArchiveMode(mode: number, directory: boolean): boolean {
+  const special = mode & 0o7000
+  return special === 0 || (directory && special === 0o2000)
+}
 async function readSelection(name = 'selection.json'): Promise<Selection | undefined> {
   if (!root) return
   try {
@@ -245,7 +252,7 @@ export async function unpackJavaArchive(file: string, directory: string, zip: bo
     await list({ file, strict: true, onReadEntry(entry) {
       try {
         const name = add(entry.path, entry.size)
-        if (!['Directory','File','OldFile','SymbolicLink','Link'].includes(entry.type) || ((entry.mode || 0) & 0o7000)) throw new Error('JAVA_ARCHIVE: Unsupported archive entry')
+        if (!['Directory','File','OldFile','SymbolicLink','Link'].includes(entry.type) || !safeArchiveMode(entry.mode || 0, entry.type === 'Directory')) throw new Error('JAVA_ARCHIVE: Unsupported archive entry')
         if (entry.type === 'SymbolicLink' || entry.type === 'Link') {
           const target = entry.linkpath
           if (!target || /[\\:\x00-\x1f]/.test(target) || target.startsWith('/')) throw new Error('JAVA_ARCHIVE: Unsafe archive link')
@@ -256,7 +263,10 @@ export async function unpackJavaArchive(file: string, directory: string, zip: bo
     } })
     if (invalid || !top) throw invalid || new Error('JAVA_ARCHIVE: Empty archive')
     signal.throwIfAborted()
-    await extract({ file, cwd: directory, strict: true, preservePaths: false, preserveOwner: false, noMtime: true })
+    // tar 8 explicitly masks entry.mode to 0777 before creating files and
+    // directories. Apply the mask here as well; archive ownership is ignored.
+    await extract({ file, cwd: directory, strict: true, preservePaths: false, preserveOwner: false, noMtime: true,
+      onReadEntry(entry) { if (typeof entry.mode === 'number') entry.mode &= 0o777 } })
     signal.throwIfAborted()
     return
   }
@@ -272,12 +282,17 @@ export async function unpackJavaArchive(file: string, directory: string, zip: bo
         processing = true
         void (async () => {
           const name = add(entry.fileName, entry.uncompressedSize, true)
-          // ZIP must not contain symlinks, devices, special modes or NTFS ADS.
+          // ZIP does not restore archive permissions: directories and files
+          // are created with our own modes. Reject mismatched types, special
+          // files and dangerous names even when a directory has setgid.
           const mode = entry.externalFileAttributes >>> 16, type = mode & 0o170000
-          if ((type && ![0o100000,0o040000].includes(type)) || mode & 0o7000 || name.split('/').some(p => /[. ]$/.test(p) || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(p))) throw new Error('JAVA_ARCHIVE: Unsupported ZIP entry')
+          const isDirectory = entry.fileName.endsWith('/')
+          if ((type && type !== (isDirectory ? 0o040000 : 0o100000)) || !safeArchiveMode(mode, isDirectory) ||
+              (isDirectory && entry.uncompressedSize !== 0) ||
+              name.split('/').some(p => /[. ]$/.test(p) || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(p))) throw new Error('JAVA_ARCHIVE: Unsupported ZIP entry')
           const target = join(directory, ...name.split('/'))
           if (!contained(directory, target)) throw new Error('JAVA_ARCHIVE: Unsafe ZIP path')
-          if (entry.fileName.endsWith('/')) await mkdir(target, { recursive: true, mode: 0o700 })
+          if (isDirectory) await mkdir(target, { recursive: true, mode: 0o700 })
           else {
             await mkdir(resolve(target, '..'), { recursive: true, mode: 0o700 })
             const stream = await new Promise<NodeJS.ReadableStream>((yes,no)=>archive.openReadStream(entry,(error,value)=>error||!value?no(error||Error('JAVA_ARCHIVE: Invalid ZIP entry')):yes(value)))
