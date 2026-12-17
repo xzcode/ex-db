@@ -1269,7 +1269,9 @@ test('database brand icons are consistent in sidebar, session tabs and connectio
  await expect.poll(()=>mongo.locator('img').evaluate((img:HTMLImageElement)=>img.complete&&img.naturalWidth>0)).toBe(true)
  await page.getByRole('button',{name:'＋ 新建连接',exact:true}).click()
  const choices=page.locator('.connection-choice:not(.uri-choice)')
- await expect(choices.locator('[data-database-icon]')).toHaveCount(6)
+ const kinds=['mysql','mariadb','mongodb','redis','sqlite','clickhouse','postgresql','oracle','sqlserver','dm','gaussdb','yashandb']
+ await expect(choices.locator('[data-database-icon]')).toHaveCount(kinds.length)
+ for(const kind of kinds)await expect(choices.locator('[data-database-icon="'+kind+'"]')).toBeVisible()
  for(const kind of ['mysql','mariadb','mongodb','redis','sqlite','clickhouse']){
   const image=choices.locator('[data-database-icon="'+kind+'"] img')
   await expect(image).toBeVisible()
