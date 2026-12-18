@@ -66,8 +66,13 @@ try{
   const caps=indexCapabilities(kind,session.serverVersion),title={...column('title','VARCHAR'),parameters:'100'}
   await run({action:'mysql.createTable',database,definition:{name:'b3_indexes',engine:'InnoDB',columns:[newTableColumn(kind,'id',true),title],mysqlOptions:{rowFormat:'DYNAMIC'},indexes:[{name:'ix_title',unique:false,nativeType:'BTREE',columns:[{name:'title',direction:caps.descending?'DESC':'ASC',prefix:20}],comment:'B3 prefix',...(caps.optimizer?{optimizer:'disabled' as const}:{})} ]},confirmed:true})
   let native=(await run({action:'mysql.tableDesign',database,entity:'b3_indexes'})).tableDesign!
-  assert.equal(native.indexes.find(i=>i.name==='ix_title')?.comment,'B3 prefix')
-  assert.match(native.indexes.find(i=>i.name==='ix_title')?.definition||'',/title\\(20\\)/)
+  const nativeIndex=native.indexes.find(i=>i.name==='ix_title')
+  assert(nativeIndex,'created index must be visible in native metadata')
+  assert.equal(nativeIndex.comment,'B3 prefix')
+  assert.deepEqual(nativeIndex.columns,['title'])
+  assert.equal(nativeIndex.prefix,true)
+  assert.match(nativeIndex.definition,/title\(20\)/)
+  if(caps.descending)assert.match(nativeIndex.definition,/title\(20\) DESC/)
   if(caps.optimizer){
    assert.equal(native.indexes.find(i=>i.name==='ix_title')?.optimizer,'disabled')
    await run({action:'mysql.alterTable',database,entity:'b3_indexes',baseline:native,changes:[{kind:'index-optimizer',name:'ix_title',optimizer:'enabled'}],confirmed:true})
