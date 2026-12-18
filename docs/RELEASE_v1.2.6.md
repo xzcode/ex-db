@@ -1,4 +1,47 @@
-# EX DB v1.2.6 — macOS icon and database grid editing
+# EX DB v1.2.6 — Database workspace, native engines and on-demand Java
+
+## Highlights
+
+- Expand EX DB to **12 database engines**. PostgreSQL, Oracle, SQL Server,
+  Dameng DM, Huawei GaussDB and YashanDB now have independent drivers,
+  native schemas, table/view browsing, SQL and parameter binding, guarded
+  record editing, transactions, compatible file and data transfer, and
+  read-only comparison. PostgreSQL, Oracle and SQL Server have real-server
+  acceptance. DM, GaussDB and YashanDB integrations are initial support:
+  authorized real-server validation remains outstanding. Advanced schema
+  design, native backup, account management and automatic comparison
+  write-back for these six engines are not part of this release.
+  See [B14 capabilities and limitations](B14_DATABASE_ENGINES.md).
+- YashanDB detects Java 8+ locally; users can choose to install Eclipse
+  Temurin OpenJDK 21 LTS JRE or JDK on demand. Windows x64, macOS arm64
+  and Linux x64 have actual download and execution acceptance. Downloads
+  require consent and SHA-256 verification, do not change system PATH,
+  and are reused from EX DB's private runtime directory. Manage the
+  runtime under Preferences / External tools. The official DM driver
+  must be installed separately under the vendor's license.
+  See [B14.9 Java runtime](B149_JAVA_RUNTIME.md).
+- Fix the object-catalog first double-click race when a DDL preview is
+  reading: keep the requested table open pending until the preview
+  finishes, discard stale requests when selection changes, and reuse
+  existing tabs. Single-click inspection remains available. Toolbar
+  geometry stays stable when selecting a table.
+- Expand native MongoDB and Redis management, data editing, accounts
+  and permissions, backup/recovery, configurable shortcuts, server
+  activity, data search and MySQL/MariaDB events/procedures across B5–B11.
+- Add relational database models and diagrams for MySQL/MariaDB/SQLite,
+  saved model documents and reviewed design handoff (B12).
+- Add local task scheduling and automation (B13). Scheduled work runs
+  only while EX DB is running.
+- Update MongoDB driver to 7.10.1 (MongoDB server 4.4+; verified on 7/8),
+  preserve SRV trust boundaries and BSON precision, maintain runtime
+  dependencies and expose accessible schemas even with a default schema.
+  See [release readiness and compatibility](B14_RELEASE_READINESS.md).
+- This distribution provides macOS ARM64 (ad-hoc signed, not notarized),
+  Windows X64 (no commercial code signature), and Linux X64. The installer
+  does not bundle Java or require Node.js on an end user's machine.
+  Check the platform SHA-256 file after downloading.
+
+## Further changes
 
 - Add the B13 automation center: ordered backup, SQL, transfer, schema-sync
   and data-sync steps; manual/interval/Cron schedules with IANA time zones;
