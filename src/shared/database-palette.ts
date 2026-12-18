@@ -1,3 +1,4 @@
+import {isExtendedSql} from './extended-sql'
 import { isMysqlFamily } from './relational-capabilities'
 import type { DatabaseKind } from './types'
 import { mysqlTypes, redisTypes } from './object-inspection'
@@ -12,12 +13,32 @@ const mysqlDefaults: Record<string, string | null> = {
 const sqliteDefaults:Record<string,string|null>={INTEGER:'#4da96b',REAL:'#32a8aa',TEXT:'#4b88d9',BLOB:'#ae477e',NULL:null}
 const clickhouseDefaults:Record<string,string|null>={Int:'#4da96b',UInt:'#956ad9',Decimal:'#d16b9e',Float:'#32a8aa',String:'#4b88d9',FixedString:'#8ab6ff',Date:'#21858d',DateTime:'#21858d',UUID:'#c99a73',IPv4:'#c99a73',IPv6:'#c99a73',Enum:'#d3b12c',Array:'#e69a38',Tuple:'#e69a38',Map:'#cc7424',JSON:'#e69a38',Bool:'#4da96b',NULL:null,Unknown:null}
 function chFamily(type:string):string{let value=type;while(/^(?:Nullable|LowCardinality)\(/.test(value)&&value.endsWith(')'))value=value.slice(value.indexOf('(')+1,-1);return Object.keys(clickhouseDefaults).sort((a,b)=>b.length-a.length).find(k=>value===k||new RegExp('^'+k+'(?:[0-9]|\\()').test(value))||'Unknown'}
+const nativeSqlDefaults:Record<string,string|null>={INTEGER:'#4da96b',BIGINT:'#956ad9',DECIMAL:'#d16b9e',FLOAT:'#32a8aa',BOOLEAN:'#4da96b',TEXT:'#4b88d9',DATE:'#21858d',TIME:'#21858d',DATETIME:'#21858d',BINARY:'#ae477e',JSON:'#e69a38',UUID:'#c99a73',ARRAY:'#cc7424',NULL:null,UNKNOWN:null}
+function nativeFamily(type:string,kind?:DatabaseKind):string{
+ const value=type.toUpperCase().replace(/\(.*/, '').trim()
+ if(kind==='sqlserver'&&/^(?:TIMESTAMP|ROWVERSION)$/.test(value))return 'BINARY'
+ if(value.endsWith('[]')||value==='ARRAY')return 'ARRAY'
+ if(/^(INT8|BIGINT|BIGSERIAL)$/.test(value))return 'BIGINT'
+ if(/^(SMALLINT|INTEGER|INT|INT2|INT4|SERIAL|SMALLSERIAL|TINYINT)$/.test(value))return 'INTEGER'
+ if(/^(DECIMAL|NUMERIC|NUMBER|MONEY|SMALLMONEY)$/.test(value))return 'DECIMAL'
+ if(/^(FLOAT|FLOAT4|FLOAT8|REAL|DOUBLE|DOUBLE PRECISION|BINARY_FLOAT|BINARY_DOUBLE)$/.test(value))return 'FLOAT'
+ if(/^(BOOLEAN|BOOL|BIT)$/.test(value))return 'BOOLEAN'
+ if(/^(BYTEA|BLOB|RAW|LONG RAW|BINARY|VARBINARY|IMAGE)$/.test(value))return 'BINARY'
+ if(/JSON/.test(value))return 'JSON'
+ if(value==='UUID'||value==='UNIQUEIDENTIFIER')return 'UUID'
+ if(value==='DATE')return 'DATE'
+ if(/^(TIMESTAMP|DATETIME|SMALLDATETIME)/.test(value))return 'DATETIME'
+ if(/^TIME/.test(value))return 'TIME'
+ if(/CHAR|TEXT|CLOB|XML|STRING|NAME/.test(value))return 'TEXT'
+ return value==='NULL'?'NULL':'UNKNOWN'
+}
 const redisDefaults: Record<string, string | null> = { string:'#4b88d9', hash:'#4da96b', list:'#e69a38', set:'#32a8aa', zset:'#956ad9', stream:'#d16b9e', none:null, unknown:null }
 export function newDatabasePalette(): DatabasePalette { return { enabled: true, showLabels: false, overrides: Object.create(null) } }
-export function databaseTypes(kind: Exclude<DatabaseKind, 'mongodb'>): readonly string[] { return kind==='clickhouse'?Object.keys(clickhouseDefaults):kind==='sqlite'?Object.keys(sqliteDefaults):isMysqlFamily(kind) ? mysqlTypes : redisTypes }
+export function databaseTypes(kind: Exclude<DatabaseKind, 'mongodb'>): readonly string[] { return isExtendedSql(kind)?Object.keys(nativeSqlDefaults):kind==='clickhouse'?Object.keys(clickhouseDefaults):kind==='sqlite'?Object.keys(sqliteDefaults):isMysqlFamily(kind) ? mysqlTypes : redisTypes }
 export function defaultDatabaseColor(kind: Exclude<DatabaseKind, 'mongodb'>, type: string): string | undefined {
   if(kind==='clickhouse')type=chFamily(type)
-  const defaults = kind==='clickhouse'?clickhouseDefaults:kind==='sqlite'?sqliteDefaults:isMysqlFamily(kind) ? mysqlDefaults : redisDefaults
+  if(isExtendedSql(kind))type=nativeFamily(type,kind)
+  const defaults = isExtendedSql(kind)?nativeSqlDefaults:kind==='clickhouse'?clickhouseDefaults:kind==='sqlite'?sqliteDefaults:isMysqlFamily(kind) ? mysqlDefaults : redisDefaults
   return Object.hasOwn(defaults, type) ? defaults[type] || undefined : undefined
 }
 export function normalizeDatabasePalette(kind: Exclude<DatabaseKind, 'mongodb'>, value: unknown): DatabasePalette {
@@ -35,6 +56,7 @@ export function normalizeDatabasePalette(kind: Exclude<DatabaseKind, 'mongodb'>,
 }
 export function databaseTypeColor(kind: Exclude<DatabaseKind, 'mongodb'>, palette: DatabasePalette, type: string): string | undefined {
   if(kind==='clickhouse')type=chFamily(type)
+  if(isExtendedSql(kind))type=nativeFamily(type,kind)
   if (!databaseTypes(kind).includes(type)) return undefined
   return Object.hasOwn(palette.overrides, type) ? palette.overrides[type] || undefined : defaultDatabaseColor(kind, type)
 }

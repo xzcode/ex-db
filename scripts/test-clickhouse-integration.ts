@@ -131,7 +131,13 @@ try{
  const backupTarget={database,entity:'copy_table'},file='m10_'+randomUUID()+'.zip'
  const backup=await manager.execute(session.id,{action:'clickhouse.change',...backupTarget,change:{kind:'backup',disk:'dbex_backups',file},confirmed:true})
  assert(backup.backupId)
+ const diskList=await manager.execute(session.id,{action:'clickhouse.backupCatalog',view:'disks'})
+ assert(diskList.rows.some(r=>r.name==='dbex_backups'))
  await poll(async()=>{const r=await manager.execute(session.id,{action:'clickhouse.backupStatus',...backupTarget,backupId:backup.backupId!});if(r.rows[0]?.status?.includes('FAILED'))throw new Error(r.rows[0]?.error||'Backup failed');return r.rows[0]?.status==='BACKUP_CREATED'?true:undefined})
+ const backupJobs=await manager.execute(session.id,{action:'clickhouse.backupCatalog',view:'jobs'})
+ assert(backupJobs.rows.some(r=>r.id===backup.backupId&&r.status==='BACKUP_CREATED'))
+ // Recover even when the table named in the backup no longer exists.
+ await manager.execute(session.id,{action:'clickhouse.query',database,sql:'DROP TABLE copy_table',confirmed:true})
  const restore=await manager.execute(session.id,{action:'clickhouse.change',...backupTarget,change:{kind:'restore',disk:'dbex_backups',file,newTable:'restored_m10'},confirmed:true})
  assert(restore.backupId)
  await poll(async()=>{const r=await manager.execute(session.id,{action:'clickhouse.backupStatus',...backupTarget,backupId:restore.backupId!});if(r.rows[0]?.status?.includes('FAILED'))throw new Error(r.rows[0]?.error||'Restore failed');return r.rows[0]?.status==='RESTORED'?true:undefined})

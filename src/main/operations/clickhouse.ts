@@ -1,3 +1,5 @@
+import {executeClickHouseActivity} from './server-activity'
+import {executeChAccount} from './clickhouse-account-admin'
 import {executeServerProgram} from './program-design'
 import {clickHouseColumnDraft,clickHouseEngines} from '../../shared/clickhouse-design'
 import {createDesignStatements,editableColumn,designError,type ExistingColumn} from '../../shared/object-design'
@@ -147,6 +149,8 @@ export class ClickHouseOperations{
   return sealDesign({kind:'clickhouse',database,entity,engine:info.engine!,definition:info.create_table_query!,columns,indexes:indexes.rows.map(r=>({name:r.name!,definition:r.type+' ('+r.expr+') GRANULARITY '+r.granularity,droppable:true,columns:columns.filter(c=>r.expr===c.name).map(c=>c.name)})),constraints:nativeCheckMetadata(info.create_table_query!),options:{commentSupported:String(commentSupported),sortingKey:info.sorting_key||'',partitionKey:info.partition_key||'',primaryKey:info.primary_key||'',samplingKey:info.sampling_key||'',comment:info.comment||''},writable:clickHouseEngines.includes(info.engine!)&&!['system','information_schema'].includes(database.toLowerCase())})
  }
  async execute(op:ClickHouseOperation,context:OperationContext):Promise<OperationResult>{
+  if(op.action==='server.activityList'||op.action==='server.activityTerminate')return executeClickHouseActivity(op,context,{query:(sql,params,limit)=>this.select(sql,params,context,limit),command:(sql,params)=>this.client.command({query:sql,query_params:params,query_id:randomUUID(),abort_signal:context.signal,clickhouse_settings:WRITE_SETTINGS})})
+  if(op.action==='clickhouse.accountCatalog'||op.action==='clickhouse.accountDetail'||op.action==='clickhouse.changeAccount')return executeChAccount(op,context,{query:(sql,params,limit)=>this.select(sql,params,context,limit),command:sql=>this.client.command({query:sql,query_id:randomUUID(),abort_signal:context.signal,clickhouse_settings:WRITE_SETTINGS})})
   if(op.action==='program.list'||op.action==='program.load'||op.action==='program.save'||op.action==='program.drop')return executeServerProgram('clickhouse',op,context,{
    transactionActive:false,
    query:async(sql,limit)=>{const result=await this.select(sql,{},context,limit,op.database);if(result.truncated)throw Error('PROGRAM_DESIGN: 对象定义过大，无法完整读取');return result.rawRows||result.rows},
@@ -183,6 +187,13 @@ export class ClickHouseOperations{
    // or pretend that the first 500 rows represent the complete result set.
    return {...await this.select(query.sql,params,context,page(op).limit,db),queryReadOnly:true}
   }
+  if(op.action==='clickhouse.backupCatalog'){
+   if(op.view!=='disks'&&op.view!=='jobs')throw Error('INVALID_OPERATION: 不支持的操作')
+   const {limit,offset}=page({...op,limit:op.limit??100})
+   const sql=op.view==='disks'?'SELECT name FROM system.disks ORDER BY name':'SELECT id,status,start_time,end_time,num_files,total_size FROM system.backups ORDER BY start_time DESC,id'
+   const result=await this.select(sql+' LIMIT '+(limit+1)+' OFFSET '+offset,{},context,limit)
+   return {...result,queryReadOnly:true,nextOffset:result.truncated?offset+result.rows.length:undefined}
+  }
   const database=resourceName(op.database,'数据库'),entity=resourceName(op.entity,'表')
   const qualified=clickHouseIdentifier(database)+'.'+clickHouseIdentifier(entity)
   if(op.action==='clickhouse.backupStatus'){
@@ -194,7 +205,7 @@ export class ClickHouseOperations{
    userDatabase(database)
    if(op.action==='clickhouse.change')requireWrite(context)
    const change=plainObject(op.change,'ClickHouse change') as unknown as typeof op.change
-   if(!mergeTreeEngine(await this.engine(database,entity,context)))throw new Error('INVALID_OPERATION: ClickHouse administration supports MergeTree tables')
+   if(change.kind!=='restore'&&!mergeTreeEngine(await this.engine(database,entity,context)))throw new Error('INVALID_OPERATION: ClickHouse administration supports MergeTree tables')
    const params={db:database,table:entity}
    let sql:string,parameters:Record<string,unknown>={},backupId:string|undefined,lightweight=false
    if(change.kind==='update'||change.kind==='delete'){

@@ -40,3 +40,7 @@ done
 DBEX_CH_PORT="$port" DBEX_CH_PASSWORD="$password" node --import tsx scripts/test-clickhouse-integration.ts
 
 DBEX_CH_PORT="$port" DBEX_CH_PASSWORD="$password" DBEX_CH_REPLICATION=1 node --import tsx scripts/test-clickhouse-m10-advanced.ts
+
+# Exercise the local SQL RBAC implementation on the existing disposable server.
+DB_EX_ACCOUNT_CH=1 DBEX_CH_PORT="$port" DBEX_CH_PASSWORD="$password" \
+ node --import tsx --test --test-name-pattern='B8 real ClickHouse' tests/clickhouse-account-admin.test.ts

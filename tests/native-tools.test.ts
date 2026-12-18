@@ -2,7 +2,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {join} from 'node:path'
 import { newConnectionConfig } from '../src/shared/connection-form'
-import { nativeToolCommand, nativeToolEnvironment, toolVersion } from '../src/main/operations/native-tools'
+import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {createHash} from 'node:crypto'
+import {normalizeNativeBackup} from '../src/shared/native-backup'
+import { nativeToolCommand, nativeToolEnvironment, toolVersion,reviewNativeInput } from '../src/main/operations/native-tools'
 test('native tools use structured args and private credential files rather than argv secrets',()=>{
  const cfg={...newConnectionConfig('mysql'),name:'local',password:'secret"\\pw'}
  const cmd=nativeToolCommand('mysql-backup',cfg,'app',undefined,'/tmp/private.cnf','/tmp/dump.sql')
@@ -50,4 +54,49 @@ test('MySQL 8.0 and 8.4 native tools isolate login paths and ambient client over
   assert.equal(env?.mysql_host,undefined)
  }
  assert.equal(nativeToolEnvironment(['--version'],{}),undefined)
+})
+
+test('B9 backup options use exact object argv, separate structure/data, and reject unsafe combinations',()=>{
+ const cfg=newConnectionConfig('mysql'),defaults={kind:'sql' as const,mode:'schema' as const,tables:['items','view with space'],triggers:true,routines:false,events:false,dropTable:false,gzip:true}
+ const cmd=nativeToolCommand('mysql-backup',cfg,'app',undefined,'/tmp/private.cnf','/tmp/dump.sql.gz',undefined,defaults)
+ assert(cmd.args.includes('--no-data'))
+ assert(cmd.args.includes('--skip-add-drop-table'))
+ assert(cmd.args.includes('--set-gtid-purged=OFF'))
+ assert.deepEqual(cmd.args.slice(-4),['--','app','items','view with space'])
+ assert.throws(()=>normalizeNativeBackup('mysql-backup',{...defaults,tables:['--all-databases']}),/NATIVE_BACKUP/)
+ assert.throws(()=>normalizeNativeBackup('mysql-backup',{...defaults,events:true}),/NATIVE_BACKUP/)
+ assert.throws(()=>normalizeNativeBackup('mysql-backup',{...defaults,mode:'data'}),/NATIVE_BACKUP/)
+ assert.throws(()=>normalizeNativeBackup('mysql-restore',defaults),/NATIVE_BACKUP/)
+ const mongo=newConnectionConfig('mongodb')
+ assert(nativeToolCommand('mongo-backup',mongo,'app','items','/tmp/private.yml','/tmp/dump.archive.gz',undefined,{kind:'mongo',gzip:true}).args.includes('--gzip'))
+ const restore=nativeToolCommand('mongo-restore',mongo,'app','items','/tmp/private.yml','/tmp/input.gz',undefined,undefined,true)
+ assert(restore.args.includes('--gzip'))
+ assert(!restore.args.includes('--drop'))
+})
+test('B9 input review hashes exact bytes, recognizes compression and copies privately',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'dbex-review-test-'))
+ try{
+  const path=join(dir,'backup.gz'),copy=join(dir,'copy')
+  const bytes=Buffer.concat([Buffer.from([0x1f,0x8b]),Buffer.alloc(2*1024*1024+17,42)])
+  await writeFile(path,bytes)
+  const review=await reviewNativeInput(path,undefined,copy)
+  assert.equal(review.bytes,bytes.length)
+  assert.equal(review.sha256,createHash('sha256').update(bytes).digest('hex'))
+  assert.equal(review.gzip,true)
+  assert.deepEqual(await readFile(copy),bytes)
+  await writeFile(path,'different')
+  assert.notEqual((await reviewNativeInput(path)).sha256,review.sha256)
+  const controller=new AbortController();controller.abort()
+  await assert.rejects(reviewNativeInput(path,controller.signal),/CANCELLED/)
+ }finally{await rm(dir,{recursive:true,force:true})}
+})
+
+test('B9 MongoDB native dry-run and exact namespace remapping',()=>{
+ const cfg=newConnectionConfig('mongodb')
+ const plan={sourceDatabase:'original',sourceEntity:'items',mode:'check' as const}
+ const cmd=nativeToolCommand('mongo-restore',cfg,'recovery','items_copy','/tmp/private.yml','/tmp/input.gz',undefined,undefined,true,plan)
+ assert(cmd.args.includes('--dryRun'));assert(cmd.args.includes('--gzip'));assert(cmd.args.includes('--nsInclude=original.items'))
+ assert(cmd.args.includes('--nsFrom=original.items'));assert(cmd.args.includes('--nsTo=recovery.items_copy'));assert(!cmd.args.includes('--drop'))
+ assert.throws(()=>nativeToolCommand('mongo-restore',cfg,'admin','items_copy','/tmp/private.yml','/tmp/input.gz',undefined,undefined,true,plan),/命名空间/)
+ assert.throws(()=>nativeToolCommand('mongo-restore',cfg,'recovery','items_copy','/tmp/private.yml','/tmp/input.gz',undefined,undefined,true,{...plan,sourceEntity:'$variable$'}),/命名空间/)
 })

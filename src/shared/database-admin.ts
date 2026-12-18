@@ -1,8 +1,13 @@
+import {isExtendedSql} from './extended-sql'
 import { isMysqlFamily } from './relational-capabilities'
 import type { DatabaseKind } from './types'
 const mysqlSystem = new Set(['information_schema','performance_schema','mysql','sys'])
 const mongoSystem = new Set(['admin','config','local'])
 export function protectedDatabase(kind:DatabaseKind,name:string):boolean {
+  if(kind==='postgresql'||kind==='gaussdb')return /^(?:pg_catalog|information_schema|pg_toast|pg_temp(?:_\d+)?|pg_toast_temp(?:_\d+)?)$/i.test(name)
+  if(kind==='sqlserver')return /^(?:sys|information_schema)$/i.test(name)
+  if(kind==='oracle'||kind==='yashandb')return /^(?:sys|system)$/i.test(name)
+  if(kind==='dm')return /^sys$/i.test(name)
   return (kind==='mongodb'?mongoSystem:isMysqlFamily(kind)?mysqlSystem:new Set<string>()).has(name.toLowerCase())
 }
 /** A conservative, portable naming subset for creating user databases.
@@ -34,6 +39,8 @@ export interface DatabaseCreationOptions {
  defaultCharset:string
  defaultCollation:string
  engines:string[]
+ defaultEngine?:string
+ serverVersion?:string
 }
 export function encodingToken(value:unknown):string{
  if(typeof value!=='string'||! /^[A-Za-z0-9_]{1,128}$/.test(value))throw Error('INVALID_DATABASE: 字符集或排序规则无效')
@@ -52,6 +59,7 @@ export function databaseEncodingClause(value:unknown,metadata?:DatabaseCreationO
  return (charset?' DEFAULT CHARACTER SET '+charset:'')+(collation?' COLLATE '+collation:'')
 }
 export function canCreateObject(kind:DatabaseKind,node?:import('./types').ExplorerNode){
+ if(isExtendedSql(kind))return false
  if(!node?.database||protectedDatabase(kind,node.database)||kind==='redis'||kind==='clickhouse'&&['system','information_schema'].includes(node.database.toLowerCase()))return false
  if(kind==='mongodb')return node.kind==='database'||node.kind==='collection'||node.kind==='mongo-category'&&node.category==='collections'
  return node.kind==='database'||node.kind==='table'||node.kind==='view'||isMysqlFamily(kind)&&node.kind==='sql-category'&&node.sqlCategory==='tables'

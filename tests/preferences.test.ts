@@ -16,3 +16,28 @@ test('recovery scope is isolated by connection, database, object and editor mode
  assert.throws(()=>normalizeRecoveryDraft({...v,connectionId:'../bad'}),/INVALID_RECOVERY/)
  assert.throws(()=>normalizeRecoveryDraft({...v,text:'x'.repeat(100001)}),/INVALID_RECOVERY/)
 })
+
+import {defaultShortcuts,normalizeShortcuts,shortcutConflicts,canonicalShortcut,eventShortcut} from '../src/shared/shortcuts'
+test('B10 shortcut migration preserves defaults, disables bindings, rejects conflicts and reserved chords',()=>{
+ const d=defaultShortcuts()
+ assert.equal(shortcutConflicts(d).length,0)
+ assert.equal(normalizePreferences({}).shortcuts.preferences,d.preferences)
+ assert.equal(normalizeShortcuts({preferences:''}).preferences,'')
+ assert.equal(canonicalShortcut('Shift+Primary+KeyM'),'Primary+Shift+KeyM')
+ assert.equal(canonicalShortcut('Primary+KeyC'),undefined)
+ assert.equal(canonicalShortcut('KeyA'),undefined)
+ assert.deepEqual(normalizeShortcuts({newConnection:d.preferences}),d)
+ assert(shortcutConflicts({...d,newConnection:d.preferences}).includes('preferences'))
+ const event={code:'KeyP',ctrlKey:true,metaKey:false,altKey:false,shiftKey:true}
+ assert.equal(eventShortcut(event,false),'Primary+Shift+KeyP')
+ assert.equal(eventShortcut({...event,repeat:true},false),undefined)
+ assert.equal(eventShortcut({...event,ctrlKey:false,metaKey:true},true),'Primary+Shift+KeyP')
+ assert.equal(eventShortcut(event,true),undefined)
+})
+
+test('B10 appearance preferences are independent of editor and data grid fonts',()=>{
+ const p=normalizePreferences({layout:{density:'compact',fontFamily:'Arial',fontSize:15,sidebarVisible:false,showToolbarLabels:false},editor:{fontSize:18},records:{fontSize:11}})
+ assert.deepEqual(p.layout,{density:'compact',fontFamily:'Arial',fontSize:15,sidebarVisible:false,showToolbarLabels:false})
+ assert.equal(p.editor.fontSize,18);assert.equal(p.records.fontSize,11)
+ assert.deepEqual(normalizePreferences({layout:{density:'giant',fontFamily:'url(evil)',fontSize:99,sidebarVisible:1}}).layout,defaultPreferences().layout)
+})

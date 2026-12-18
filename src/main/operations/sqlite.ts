@@ -1,3 +1,7 @@
+import {maintenanceWrites} from '../../shared/database-maintenance'
+import {schemaModelCatalogInput,schemaModelReadInput,schemaModelEnsureIdle,finishSchemaModelRead,sqliteModelForeignKeys,attachSqliteForeignNames} from './schema-model'
+import {schemaModelError,SCHEMA_MODEL_MAX_BYTES,SCHEMA_MODEL_MAX_COLUMNS,type SchemaModelForeignKey} from '../../shared/schema-model'
+import {executeSqliteMaintenance} from './database-maintenance'
 import {executeSqliteProgram} from './program-design'
 import {sqliteRebuildInfo,compileSqliteRebuild,needsSqliteRebuild} from '../../shared/sqlite-rebuild'
 import {createDesignStatements,designError,type ExistingColumn,type ExistingConstraint} from '../../shared/object-design'
@@ -160,10 +164,12 @@ export class SqliteOperations {
     const indexRows=this.statement('SELECT name,"unique" AS unique_index,origin,partial FROM pragma_index_list(?,?) ORDER BY name LIMIT 501').all(entity,database)
     const foreign=this.statement('SELECT id,seq,"table","from","to",on_update,on_delete FROM pragma_foreign_key_list(?) ORDER BY id,seq LIMIT 501').all(entity)
     if(fields.length>500||metadata.length>500||indexRows.length>500||foreign.length>500||typeof row.sql!=='string')throw designError('无法完整读取对象结构')
+    const indexKeyMetadata=new Map<string,{name:string|null;collation:string}[]>()
     const indexes=indexRows.map(r=>{
-      const names=this.statement('SELECT name,desc FROM pragma_index_xinfo(?,?) WHERE "key"=1 ORDER BY seqno LIMIT 501').all(String(r.name),database)
+      const names=this.statement('SELECT name,desc,coll FROM pragma_index_xinfo(?,?) WHERE "key"=1 ORDER BY seqno LIMIT 501').all(String(r.name),database)
       if(names.length>500)throw designError('无法完整读取对象结构')
-      return {name:String(r.name),definition:String(metadata.find(m=>m.name===r.name)?.sql||((r.origin==='pk'?'PRIMARY KEY':r.unique_index?'UNIQUE':'INDEX')+' ('+names.map(n=>String(n.name)).join(', ')+')')),primary:r.origin==='pk',columns:names.filter(n=>typeof n.name==='string').map(n=>String(n.name)),droppable:r.origin==='c'}
+      indexKeyMetadata.set(String(r.name),names.map(n=>({name:typeof n.name==='string'?n.name:null,collation:String(n.coll||'')})))
+      return {name:String(r.name),definition:String(metadata.find(m=>m.name===r.name)?.sql||((r.origin==='pk'?'PRIMARY KEY':r.unique_index?'UNIQUE':'INDEX')+' ('+names.map(n=>String(n.name)).join(', ')+')')),primary:r.origin==='pk',columns:names.filter(n=>typeof n.name==='string').map(n=>String(n.name)),droppable:r.origin==='c',unique:r.unique_index===1n,partial:r.partial===1n,expression:names.some(n=>typeof n.name!=='string'),foreignCompatible:false}
     })
     const constraints:ExistingConstraint[]=metadata.filter(m=>m.type==='trigger').map(m=>({name:String(m.name),kind:'trigger',definition:String(m.sql||'')}))
     for(const id of [...new Set(foreign.map(r=>String(r.id)))]){
@@ -184,16 +190,65 @@ export class SqliteOperations {
         for(let i=constraints.length-1;i>=0;i--)if(constraints[i]!.kind==='foreign'&&!constraints[i]!.droppable&&constraints[i]!.name.startsWith('FK '))constraints.splice(i,1)
       }
     }
+    // SQLite requires a parent unique key's collations to match its columns.
+    // The ordinary column parser proves the absence of a COLLATE clause;
+    // only BINARY index keys over those fields are safe to propose as new FK
+    // targets. Complex/unproven cases keep their exact DDL for inspection.
+    // This also covers indexed primary keys; INTEGER rowid PKs have no index.
+    for(const index of indexes){
+      const keys=indexKeyMetadata.get(index.name)||[]
+      index.foreignCompatible=index.unique&&!index.partial&&!index.expression&&keys.length>0&&keys.every(key=>key.name!==null&&key.collation==='BINARY'&&!!columns.find(column=>column.name===key.name)?.draft)
+    }
     return sealDesign({kind:'sqlite',database,entity,engine:'SQLite',definition,columns,indexes,constraints,options:{strict:String(tableInfo?.strict===1n),withoutRowid:String(tableInfo?.wr===1n),schemaVersion:String(this.statement('PRAGMA main.schema_version').get()?.schema_version)},writable,primaryKeys,sqliteRebuild})
   }
   execute(op:MysqlOperation,ctx:OperationContext):OperationResult{
     checkAborted(ctx.signal)
     const policy=op.action==='mysql.query'?inspectSqliteSql(op.sql):undefined
-    const writing=policy?.mode==='write'||['program.save','program.drop','mysql.alterTable','mysql.createTable','mysql.begin','mysql.commit','mysql.insert','mysql.update','mysql.updateBatch','mysql.delete','mysql.import'].includes(op.action)
+    const writing=op.action==='sqlite.maintenance'?maintenanceWrites(op):policy?.mode==='write'||['program.save','program.drop','mysql.alterTable','mysql.createTable','mysql.begin','mysql.commit','mysql.insert','mysql.insertBatch','mysql.update','mysql.updateBatch','mysql.delete','mysql.deleteBatch','mysql.import'].includes(op.action)
+    if(op.action==='sqlite.maintenance'&&this.transaction)throw Error('TRANSACTION_ACTIVE: 当前已有未完成事务')
     if(writing){requireWrite(ctx);this.writable();this.db.exec('PRAGMA query_only=OFF')}
     try{
       switch(op.action){
+        case 'schemaModel.catalog':{
+          schemaModelEnsureIdle(this.transaction)
+          const {limit,offset,search}=schemaModelCatalogInput('sqlite',op)
+          // Virtual tables, their shadow tables, views and sqlite_* internals
+          // have separate native semantics and are not editable model tables.
+          const rows=this.statement("SELECT s.name FROM main.sqlite_schema s JOIN pragma_table_list t ON t.name=s.name AND t.schema='main' WHERE s.type='table' AND t.type='table' AND s.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND instr(s.name,?)>0 ORDER BY s.name COLLATE BINARY LIMIT ? OFFSET ?").all(search,limit+1,offset)
+          return {...emptyResult(''),schemaModelCatalog:{tables:rows.slice(0,limit).map(row=>({name:String(row.name),engine:'SQLite'})),limit,offset,hasMore:rows.length>limit}}
+        }
+        case 'schemaModel.read':{
+          schemaModelEnsureIdle(this.transaction)
+          const {database,entities,name}=schemaModelReadInput('sqlite',op),snapshots:NonNullable<OperationResult['tableDesign']>[]=[],foreignKeys:Record<string,SchemaModelForeignKey[]>=Object.create(null)
+          let bytes=0,columns=0
+          // One read transaction gives all table/foreign-key snapshots the same
+          // schema view. The user's original connection/transaction is untouched
+          // when this runs on the manager's disposable read connection.
+          this.db.exec('BEGIN')
+          try{
+            for(const entity of entities){
+              checkAborted(ctx.signal)
+              const type=this.statement('SELECT type FROM pragma_table_list WHERE schema=? AND name=? COLLATE BINARY').get(database,entity)
+              if(type?.type!=='table'||entity.toLowerCase().startsWith('sqlite_'))throw schemaModelError('选择的表不存在或不支持逆向建模')
+              const snapshot=this.tableDesign(database,entity)
+              bytes+=Buffer.byteLength(JSON.stringify(snapshot));columns+=snapshot.columns.length
+              if(bytes>SCHEMA_MODEL_MAX_BYTES||columns>SCHEMA_MODEL_MAX_COLUMNS)throw schemaModelError('完整模型超过读取上限，请减少选择的表')
+              snapshots.push(snapshot)
+              const rows=this.statement('SELECT id,seq,"table","from","to",on_update,on_delete FROM pragma_foreign_key_list(?,?) ORDER BY id,seq LIMIT 501').all(entity,database)
+              foreignKeys[entity]=attachSqliteForeignNames(sqliteModelForeignKeys(rows as Parameters<typeof sqliteModelForeignKeys>[0],snapshot.columns.map(column=>column.name),parent=>{
+                const target=this.statement("SELECT name FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE").get(parent)
+                if(typeof target?.name!=='string')return
+                const fields=this.fields(database,target.name)
+                if(fields.length>500)throw schemaModelError('父表字段元数据超过完整读取上限')
+                return {name:target.name,columns:fields.map(field=>field.name),primaryKeys:this.keys(fields)}
+              }),snapshot)
+            }
+            checkAborted(ctx.signal)
+            return {...emptyResult(''),schemaModel:finishSchemaModelRead('sqlite',database,snapshots,name,foreignKeys)}
+          }finally{this.db.exec('ROLLBACK')}
+        }
         case 'program.list':case 'program.load':case 'program.save':case 'program.drop':return executeSqliteProgram(this.db,op,ctx,this.transaction)
+        case 'sqlite.maintenance':return executeSqliteMaintenance(op,ctx,{transactionActive:this.transaction,read:sql=>this.result(sql,[],500),write:sql=>this.db.exec(sql)})
         case 'mysql.tableDesign':return {...emptyResult(''),tableDesign:this.tableDesign(op.database,op.entity)}
         case 'mysql.alterTable':{
           if(this.transaction)throw Error('TRANSACTION_ACTIVE: 当前已有未完成事务')
@@ -238,7 +293,7 @@ export class SqliteOperations {
               const list=indexFields.get(column.name)||[];list.push(indexName+(index.unique_index?' (unique)':''));indexFields.set(column.name,list)
             }
           }
-          return {columns:['name','type','nullable','key','extra','default','indexes'],rows:fields.slice(0,500).map(f=>({name:f.name,type:f.type,nullable:f.notnull?'NO':'YES',key:f.pk?'PRI':'',extra:f.hidden?'GENERATED/HIDDEN':'',default:displayCell(f.dflt_value),indexes:displayCell((indexFields.get(f.name)||[]).join(', '))})),primaryKeys:this.keys(fields),objectCapabilities:(()=>{const row=this.statement('SELECT type FROM pragma_table_list WHERE schema=? AND name=?').get(op.database,op.entity);const table=row?.type==='table',key=this.keys(fields).length>0;return {insert:table,update:table&&key,delete:table&&key,import:table,transactional:table}})(),truncated:fields.length>500||indexes.length>500}
+          return {columns:['name','type','nullable','key','extra','default','indexes'],rows:fields.slice(0,500).map(f=>({name:f.name,type:f.type,nullable:f.notnull?'NO':'YES',key:f.pk?'PRI':'',extra:f.hidden?'GENERATED/HIDDEN':'',default:displayCell(f.dflt_value),hasDefault:String(f.dflt_value!==null),indexes:displayCell((indexFields.get(f.name)||[]).join(', '))})),primaryKeys:this.keys(fields),objectCapabilities:(()=>{const row=this.statement('SELECT type FROM pragma_table_list WHERE schema=? AND name=?').get(op.database,op.entity);const table=row?.type==='table',key=this.keys(fields).length>0;return {insert:table,update:table&&key,delete:table&&key,import:table,transactional:table}})(),truncated:fields.length>500||indexes.length>500}
         }
         case 'mysql.inspect':{
           const row=this.object(op.database,op.entity),fields=this.fields(op.database,op.entity)
@@ -256,29 +311,38 @@ export class SqliteOperations {
         case 'mysql.insert':{
           const n=this.insert(op.database,op.entity,op.values,this.writableFields(op.database,op.entity));return {...emptyResult('语句已执行',n),transaction:this.transaction}
         }
+        case 'mysql.insertBatch':{
+          if(!Array.isArray(op.rows)||!op.rows.length||op.rows.length>100||Buffer.byteLength(JSON.stringify(op.rows))>MAX_BYTES)throw Error('GRID_INSERT: 新增批次超过 2 MiB')
+          const fields=this.writableFields(op.database,op.entity)
+          const rows=op.rows.map(row=>{if(!row.binaryValues||Object.keys(row.binaryValues).length)throw Error('INVALID_INPUT: 无法安全修改二进制字段');return sqlRow(row.values,'新增记录')})
+          const count=this.atomic(()=>rows.reduce((n,row)=>{checkAborted(ctx.signal);if(Object.keys(row).length)return n+this.insert(op.database,op.entity,row,fields);const reply=this.statement('INSERT INTO '+target(op.database,op.entity)+' DEFAULT VALUES').run();return n+Number(reply.changes)},0))
+          return {...emptyResult('操作已完成',count),transaction:this.transaction,gridBatch:{total:rows.length,completed:count,atomic:true}}
+        }
         case 'mysql.import':{
           if(!Array.isArray(op.rows)||!op.rows.length||op.rows.length>500)throw new Error('INVALID_INPUT: 每批导入 1–500 条 EJSON 文档')
           const fields=this.writableFields(op.database,op.entity),n=this.atomic(()=>op.rows.reduce((sum,row)=>sum+this.insert(op.database,op.entity,row,fields),0))
           return {...emptyResult('导入完成',n),transaction:this.transaction}
         }
         case 'mysql.update':case 'mysql.delete':return this.change(op)
+        case 'mysql.deleteBatch':
         case 'mysql.updateBatch':{
-          if(!Array.isArray(op.edits)||!op.edits.length||op.edits.length>500||Buffer.byteLength(JSON.stringify(op.edits))>MAX_BYTES)throw new Error('LIMIT_EXCEEDED: 单批编辑最多 500 行和 2 MiB')
+          const deleting=op.action==='mysql.deleteBatch'
+          if(!Array.isArray(op.edits)||!op.edits.length||op.edits.length>(deleting?100:500)||Buffer.byteLength(JSON.stringify(op.edits))>MAX_BYTES)throw new Error(deleting?'GRID_DELETE: 单批删除最多 100 条记录及 2 MiB 原始值':'LIMIT_EXCEEDED: 单批编辑最多 500 行和 2 MiB')
           const fields=this.writableFields(op.database,op.entity),keys=this.keys(fields),seen=new Set<string>()
-          if(op.queryResult===true){
+          if(op.action==='mysql.updateBatch'&&op.queryResult===true){
             const row=this.statement('SELECT type FROM pragma_table_list WHERE schema=? AND name=?').get(op.database,op.entity)
             if(this.transaction||row?.type!=='table'||/^sqlite_/i.test(op.entity))throw new Error('QUERY_EDIT: 查询结果无法安全编辑')
           }
           const edits=op.edits.map(item=>{
-            const key=sqlRow(item.key,'主键'),original=sqlRow(item.original,'原始记录'),changes=sqlRow(item.changes,'修改记录')
-            if(!Object.keys(changes).length||Object.keys(changes).some(k=>keys.includes(k)))throw new Error('INVALID_INPUT: 批量编辑不能修改主键')
+            const key=sqlRow(item.key,'主键'),original=sqlRow(item.original,'原始记录'),changes=deleting?{}:sqlRow('changes'in item?item.changes:undefined,'修改记录')
+            if(!deleting&&(!Object.keys(changes).length||Object.keys(changes).some(k=>keys.includes(k))))throw new Error('INVALID_INPUT: 批量编辑不能修改主键')
             const identity=JSON.stringify(keys.map(k=>key[k]))
             if(seen.has(identity))throw new Error('INVALID_INPUT: 重复记录')
             seen.add(identity);return {key,original,changes}
           })
           this.db.exec('SAVEPOINT dbex_grid_batch')
           try{
-            for(const item of edits){checkAborted(ctx.signal);this.change({action:'mysql.update',database:op.database,entity:op.entity,...item,confirmed:true},fields)}
+            for(const item of edits){checkAborted(ctx.signal);const base={database:op.database,entity:op.entity,key:item.key,original:item.original,confirmed:true as const};this.change(deleting?{action:'mysql.delete',...base}:{action:'mysql.update',...base,changes:item.changes},fields)}
             this.db.exec('RELEASE dbex_grid_batch')
             return {...emptyResult('操作已完成',edits.length),transaction:this.transaction,gridBatch:{total:edits.length,completed:edits.length,atomic:true}}
           }catch(error){this.db.exec('ROLLBACK TO dbex_grid_batch; RELEASE dbex_grid_batch');throw error}

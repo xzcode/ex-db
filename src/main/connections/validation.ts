@@ -1,4 +1,5 @@
 import { isMysqlFamily } from '../../shared/relational-capabilities'
+import { isExtendedSql, type ExtendedSqlOptions } from '../../shared/extended-sql'
 import { isIP } from 'node:net'
 import { isAbsolute } from 'node:path'
 import { normalizeAppearance } from '../../shared/connection-appearance'
@@ -80,7 +81,7 @@ function proxy(value: unknown): ProxyOptions | undefined {
 export function validateConnection(value: unknown, allowMissingSecrets = false): ConnectionConfig {
   const v = object(value, '连接')
   const name = text(v.name, '连接名称', 100, true)!
-  if (!['mysql', 'mongodb', 'redis', 'sqlite','mariadb','clickhouse'].includes(String(v.kind))) throw new Error('INVALID_CONNECTION: 数据库类型错误')
+  if (!['mysql', 'mongodb', 'redis', 'sqlite','mariadb','clickhouse'].includes(String(v.kind)) && !isExtendedSql(v.kind)) throw new Error('INVALID_CONNECTION: 数据库类型错误')
   // Legacy profiles may contain an environment field; it is no longer used.
   const kind = v.kind as ConnectionConfig['kind']
   if(kind==='sqlite'){
@@ -94,7 +95,9 @@ export function validateConnection(value: unknown, allowMissingSecrets = false):
     const query = new URLSearchParams(uri.includes('?') ? uri.slice(uri.indexOf('?') + 1) : '')
     for (const [key, val] of query) {
       const k = key.toLowerCase()
-      if ((['tlsinsecure', 'tlsallowinvalidcertificates', 'tlsallowinvalidhostnames'].includes(k) && val.toLowerCase() !== 'false') || k.startsWith('proxy')) throw new Error('INVALID_CONNECTION: URI 不允许跳过 TLS 校验或覆盖代理配置')
+      // Driver 7.8 added SRV overrides. Keep the driver's default domain
+      // boundary for saved/imported URIs as well as interactive profiles.
+      if ((['tlsinsecure', 'tlsallowinvalidcertificates', 'tlsallowinvalidhostnames'].includes(k) && val.toLowerCase() !== 'false') || k.startsWith('proxy') || ['srvallowedhostssuffix', 'srvhostvalidator'].includes(k)) throw new Error('INVALID_CONNECTION: URI 不允许跳过 TLS/SRV 校验或覆盖代理配置')
       if (['tlscafile', 'tlscertificatekeyfile', 'tlscrlfile'].includes(k)) throw new Error('INVALID_CONNECTION: 请在 TLS 页配置证书路径')
       if (v.tls && (v.tls as TlsOptions).enabled && ['ssl', 'tls'].includes(k) && val.toLowerCase() === 'false') throw new Error('INVALID_CONNECTION: URI 与 TLS 配置冲突')
     }
@@ -135,6 +138,31 @@ export function validateConnection(value: unknown, allowMissingSecrets = false):
   if (kind === 'redis' && redisMode === 'sentinel' && !sentinelMaster) throw new Error('INVALID_CONNECTION: 请填写 Sentinel master 名称')
   const id = text(v.id, '连接 ID', 128)
   const tlsOptions = tls(v.tls)
+  let sqlOptions: ExtendedSqlOptions | undefined
+  if (isExtendedSql(kind)) {
+    const input = v.sqlOptions === undefined ? {} : object(v.sqlOptions, 'SQL 连接选项')
+    const schema = text(input.schema, 'Schema', 200)
+    if (schema && /[\u0000-\u001f\u007f]/.test(schema)) throw new Error('INVALID_CONNECTION: Schema 格式错误')
+    sqlOptions = { schema }
+    if (kind === 'oracle') {
+      const serviceName = text(input.serviceName ?? v.database, 'Oracle Service / SID', 200, true)!
+      if (!/^[A-Za-z0-9_.-]+$/.test(serviceName)) throw new Error('INVALID_CONNECTION: Oracle Service / SID 格式错误')
+      Object.assign(sqlOptions, { serviceName, oracleSid: bool(input.oracleSid, 'Oracle SID') })
+    }
+    if (kind === 'yashandb') {
+      for (const key of ['javaPath', 'jdbcJarPath'] as const) {
+        const path = text(input[key], key === 'javaPath' ? 'Java 路径' : 'JDBC 驱动路径', 4096)
+        if (path && (/[\u0000-\u001f\u007f]/.test(path) || !isAbsolute(path) && !(key === 'javaPath' && path === 'java'))) throw new Error('INVALID_CONNECTION: 驱动路径必须是绝对路径')
+        if (path && key === 'jdbcJarPath' && !/\.jar$/i.test(path)) throw new Error('INVALID_CONNECTION: JDBC 驱动必须是 JAR 文件')
+        if (path) sqlOptions[key] = path
+      }
+    }
+    if (kind === 'dm') {
+      const path = text(input.dmDriverPath, 'DM 驱动目录', 4096)
+      if (path && (!isAbsolute(path) || /[\u0000-\u001f\u007f]/.test(path))) throw new Error('INVALID_CONNECTION: DM 驱动目录必须是绝对路径')
+      if (path) sqlOptions.dmDriverPath = path
+    }
+  }
   if (!allowMissingSecrets && isMysqlFamily(kind) && tlsOptions.enabled && isIP(tlsOptions.servername || target.host)) {
     throw new Error('TLS_IDENTITY_REQUIRED: MySQL TLS 连接请填写证书中的 DNS 名称（TLS / SSL → 证书主机名）；当前驱动不支持可靠校验仅有 IP 身份的证书')
   }
@@ -144,6 +172,6 @@ export function validateConnection(value: unknown, allowMissingSecrets = false):
     ssh: ssh(v.ssh, false, allowMissingSecrets), tls: tlsOptions, proxy: proxy(v.proxy), redisMode: redisMode as ConnectionConfig['redisMode'], nodes,
     sentinelMaster, sentinelUsername: text(v.sentinelUsername, 'Sentinel 用户名', 512), sentinelPassword: text(v.sentinelPassword, 'Sentinel 密码', 8192),
     sentinelTls: bool(v.sentinelTls, 'Sentinel TLS'), mongoReplicaSet: text(v.mongoReplicaSet, '副本集名称', 200), mongoDirect: bool(v.mongoDirect, 'MongoDB 直连'), mongoTopology: mongoTopology as ConnectionConfig['mongoTopology'],
-    connectTimeoutMs: integer(v.connectTimeoutMs, '连接超时毫秒', 1000, 60000, 12000) }
+    connectTimeoutMs: integer(v.connectTimeoutMs, '连接超时毫秒', 1000, 60000, 12000), ...(sqlOptions ? {sqlOptions} : {}) }
 }
 export function validateId(value: unknown): asserts value is string { text(value, 'ID', 128, true) }

@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import {displayOperationError} from "../../shared/confirmation-cancel"
-import {computed,onMounted,ref} from 'vue'
+import {computed,onMounted,ref,watch,nextTick} from 'vue'
 import {t,localize} from '../i18n'
 import type {OperationResult,SessionInfo,RedisValueType,DatabaseOperation} from '../../shared/types'
 import {redisKeyDefinition,redisRenameDefinition,redisMemberDefinition,redisTypes,type RedisDesignRow,type RedisMemberEdit} from '../../shared/redis-design'
 import {redisTranscode,redisStringChange,type RedisByteEncoding} from '../../shared/redis-binary'
+import {editableRedisMember,redisMemberRow,redisNativeMemberEdit,redisStreamFields,emptyRedisMember} from '../../shared/redis-member-editor'
 import {vDesignerDialog} from '../designer-dialog'
 import DesignerWindowControls from './DesignerWindowControls.vue'
-const props=defineProps<{session:SessionInfo;initialKey?:string}>()
-const emit=defineEmits<{close:[];session:[session:SessionInfo];created:[key:string]}>()
-const tab=ref('properties'),name=ref(props.initialKey||''),kind=ref<RedisValueType>('string'),ttl=ref(-1),changeTtl=ref(false),value=ref('')
+const props=defineProps<{session:SessionInfo;initialKey?:string;initialTab?:'properties'|'values';active?:boolean}>()
+const emit=defineEmits<{close:[];session:[session:SessionInfo];created:[key:string];changed:[key:string];busyChange:[busy:boolean];dirtyChange:[dirty:boolean]}>()
+const tab=ref<string>(props.initialTab||'properties'),name=ref(props.initialKey||''),kind=ref<RedisValueType>('string'),ttl=ref(-1),changeTtl=ref(false),value=ref('')
 const encoding=ref<RedisByteEncoding>('utf8'),pattern=ref(''),position=ref<RedisMemberEdit['position']>('append')
 const rows=ref<RedisDesignRow[]>([{field:'',value:'',score:'0'}]),detail=ref<OperationResult>(),busy=ref(false),writable=ref(props.session.writable),error=ref('')
 const adding=computed(()=>!props.initialKey),loaded=computed(()=>adding.value||!!detail.value&&redisTypes.includes(detail.value.redisType as RedisValueType))
@@ -18,8 +19,9 @@ const preview=computed(()=>{
  try{return adding.value?redisKeyDefinition({key:name.value,type:kind.value,ttl:ttl.value,value:value.value,rows:rows.value,encoding:encoding.value}):redisRenameDefinition(props.initialKey,name.value,detail.value?.redisType,changeTtl.value?ttl.value:undefined)}catch{return undefined}
 })
 const editRow=ref<RedisDesignRow>({field:'',value:'',score:'0'}),streamRows=ref<RedisDesignRow[]>([{field:'',value:'',score:'0'}])
-const selected=ref(-1)
-const selectedComplete=computed(()=>selected.value>=0&&!detail.value?.redisBinary?.rowTruncated.includes(selected.value))
+const selected=ref(-1),inlineEdit=ref(false),inlineInput=ref<HTMLInputElement|HTMLInputElement[]>(),appliedPattern=ref(''),writeUncertain=ref(false)
+const selectedStreamFields=computed(()=>{try{return detail.value&&kind.value==='stream'?redisStreamFields(detail.value,selected.value,encoding.value):[]}catch{return []}})
+const selectedComplete=computed(()=>editableRedisMember(detail.value,selected.value))
 const selectedOriginal=computed(()=>detail.value?.redisBinary?.rows[selected.value])
 const pageHistory=ref<Array<{cursor?:string;offset?:number}>>([]),pagePosition=ref<{cursor?:string;offset?:number}>({})
 const base64To=(content:string,to=encoding.value)=>redisTranscode(content,'base64',to)
@@ -39,15 +41,17 @@ const stringDirty=computed(()=>!adding.value&&kind.value==='string'&&!!detail.va
 const valuesDirty=computed(()=>memberDirty.value||stringDirty.value)
 const creationKey=()=>JSON.stringify({name:name.value,kind:kind.value,ttl:ttl.value,value:byteKey(value.value),rows:rows.value.map(row=>({field:byteKey(row.field),value:byteKey(row.value),score:row.score}))})
 const initialCreation=creationKey()
-const dirty=computed(()=>adding.value?creationKey()!==initialCreation:name.value!==props.initialKey||changeTtl.value||valuesDirty.value)
-const canSave=computed(()=>writable.value&&!busy.value&&loaded.value&&!!preview.value&&!valuesDirty.value)
+const dirty=computed(()=>adding.value?creationKey()!==initialCreation:name.value!==props.initialKey||changeTtl.value||valuesDirty.value||writeUncertain.value)
+watch(dirty,v=>emit('dirtyChange',v),{flush:'sync',immediate:true})
+watch(busy,v=>emit('busyChange',v),{flush:'sync',immediate:true})
+const canSave=computed(()=>writable.value&&!busy.value&&loaded.value&&!!preview.value&&!valuesDirty.value&&!writeUncertain.value)
 function close(){if(!busy.value&&(!dirty.value||window.confirm(t('关闭将放弃未提交的 Key、值或成员修改。'))))emit('close')}
 function mayReloadValues(){return !valuesDirty.value||window.confirm(t('切换或刷新将放弃尚未提交的值与成员修改。'))}
 function resetStringDraft(){if(detail.value?.redisBinary){value.value=base64To(detail.value.redisBinary.value||'');error.value=''}}
 function resetMemberDraft(){
- editRow.value={field:'',value:'',score:'0'};streamRows.value=[{field:'',value:'',score:'0'}];position.value='append'
+ inlineEdit.value=false;editRow.value=emptyRedisMember();streamRows.value=[emptyRedisMember()];position.value='append'
  const row=selectedOriginal.value
- if(row&&selectedComplete.value&&kind.value!=='stream')editRow.value={field:row.field!==undefined?base64To(row.field):row.index||'',value:base64To(row.value??row.member??''),score:row.score??'0'}
+ if(row&&selectedComplete.value&&kind.value!=='stream'&&detail.value)editRow.value=redisMemberRow(detail.value,selected.value,encoding.value)
  memberBaseline.value=memberKey();error.value=''
 }
 async function work(fn:()=>Promise<void>){if(busy.value)return;busy.value=true;error.value='';try{await fn()}catch(e){error.value=displayOperationError(e)}finally{busy.value=false}}
@@ -64,10 +68,10 @@ function changeEncoding(event:Event){
   value.value=convertedValue;rows.value=convertedRows;editRow.value=convertedEdit;streamRows.value=convertedStream;encoding.value=to;error.value=''
  }catch(e){element.value=from;error.value=displayOperationError(e)}
 }
-async function load(cursor?:string,offset?:number){
+async function load(cursor?:string,offset?:number,match=appliedPattern.value){
  if(!props.initialKey)return
  const preserveTtl=changeTtl.value,draftTtl=ttl.value
- const result=await window.dbex.execute(props.session.id,{action:'redis.getBinary',key:props.initialKey,cursor,offset,pattern:pattern.value})
+ const result=await window.dbex.execute(props.session.id,{action:'redis.getBinary',key:props.initialKey,cursor,offset,pattern:match})
  detail.value=result;kind.value=result.redisType as RedisValueType
  if(!redisTypes.includes(kind.value))throw Error('OBJECT_DESIGN: Key 定义无效')
  let format=encoding.value
@@ -79,12 +83,12 @@ async function load(cursor?:string,offset?:number){
   }
  }catch{format='hex'}
  encoding.value=format;value.value=result.redisBinary?.value!==undefined?base64To(result.redisBinary.value,format):''
- ttl.value=preserveTtl?draftTtl:result.ttl??-1;changeTtl.value=preserveTtl;selected.value=-1;pagePosition.value={cursor,offset}
- resetMemberDraft()
+ ttl.value=preserveTtl?draftTtl:result.ttl??-1;changeTtl.value=preserveTtl;selected.value=-1;pagePosition.value={cursor,offset};appliedPattern.value=match
+ resetMemberDraft();writeUncertain.value=false
 }
 async function nextPage(){if(!mayReloadValues())return;await work(async()=>{const previous={...pagePosition.value};await load(detail.value?.nextCursor,detail.value?.nextOffset);pageHistory.value.push(previous)})}
 async function previousPage(){if(!mayReloadValues())return;await work(async()=>{const previous=pageHistory.value.at(-1);if(!previous)return;await load(previous.cursor,previous.offset);pageHistory.value.pop()})}
-async function refresh(){if(!mayReloadValues())return;await work(async()=>{await load();pageHistory.value=[]})}
+async function refresh(){if(!mayReloadValues())return;await work(async()=>{await load(undefined,undefined,pattern.value);pageHistory.value=[]})}
 async function unlock(){await work(async()=>{const session=await window.dbex.setWriteAccess(props.session.id,true);writable.value=session.writable;emit('session',session)})}
 async function save(){
  if(!canSave.value)return
@@ -94,27 +98,49 @@ async function save(){
  })
 }
 async function saveString(){
- if(!props.initialKey||!detail.value?.redisBinary||!writable.value||!stringChange.value||!stringDirty.value)return
- await work(async()=>{await window.dbex.execute(props.session.id,{action:'redis.setBinary',key:props.initialKey!,value:{encoding:encoding.value,value:value.value},expected:{value:{encoding:'base64',value:detail.value!.redisBinary!.value||''},offset:detail.value!.redisBinary!.offset||0,length:detail.value!.length||0},confirmed:true});await load(undefined,pagePosition.value.offset)})
+ if(busy.value||!props.initialKey||!detail.value?.redisBinary||!writable.value||!stringChange.value||!stringDirty.value||writeUncertain.value)return
+ await work(async()=>{await window.dbex.execute(props.session.id,{action:'redis.setBinary',key:props.initialKey!,value:{encoding:encoding.value,value:value.value},expected:{value:{encoding:'base64',value:detail.value!.redisBinary!.value||''},offset:detail.value!.redisBinary!.offset||0,length:detail.value!.length||0},confirmed:true});emit('changed',props.initialKey!);writeUncertain.value=true;await load(undefined,pagePosition.value.offset)})
 }
 function selectRow(i:number){
- if(memberDirty.value&&!window.confirm(t('切换或刷新将放弃尚未提交的值与成员修改。')))return
- selected.value=i
- resetMemberDraft()
+ if(busy.value||i===selected.value)return true
+ if(memberDirty.value&&!window.confirm(t('切换或刷新将放弃尚未提交的值与成员修改。')))return false
+ selected.value=i;resetMemberDraft();return true
 }
+function beginInline(i:number){
+ if(busy.value||!writable.value||writeUncertain.value||kind.value==='stream'||!editableRedisMember(detail.value,i))return
+ if(!selectRow(i))return
+ inlineEdit.value=true
+ void nextTick(()=>{const el=Array.isArray(inlineInput.value)?inlineInput.value[0]:inlineInput.value;el?.focus();el?.select()})
+}
+function beginAdd(){
+ if(busy.value||!writable.value||writeUncertain.value||!mayReloadValues())return
+ selected.value=-1;resetMemberDraft()
+}
+const preparedMember=(action:RedisMemberEdit['mode'])=>{
+ if(!props.initialKey||!detail.value||kind.value==='string'||writeUncertain.value)return undefined
+ try{return redisNativeMemberEdit(props.initialKey,detail.value,kind.value,action,editRow.value,encoding.value,selected.value,position.value,streamRows.value)}catch{return undefined}
+}
+const canUpdateMember=computed(()=>kind.value!=='stream'&&memberDirty.value&&!!preparedMember('update'))
 async function member(action:'add'|'update'|'delete'){
- if(!props.initialKey||!detail.value||!writable.value||kind.value==='string'||action!=='add'&&!selectedComplete.value||action==='delete'&&memberDirty.value)return
- const original=selectedOriginal.value
- const edit:RedisMemberEdit={key:props.initialKey,type:kind.value,mode:action,row:JSON.parse(JSON.stringify(editRow.value)),encoding:encoding.value,originalEncoding:'base64',rename:kind.value==='hash'||kind.value==='zset',position:position.value,...(kind.value==='list'?{expectedLength:detail.value.length}:{}),...(kind.value==='stream'&&action==='add'?{rows:JSON.parse(JSON.stringify(streamRows.value))}:{}),...(original?{original:JSON.parse(JSON.stringify(original))}:{})}
- await work(async()=>{redisMemberDefinition(edit);await window.dbex.execute(props.session.id,{action:'redis.editMember',edit,confirmed:true});await load(pagePosition.value.cursor,pagePosition.value.offset)})
+ if(busy.value||!writable.value||writeUncertain.value||action==='delete'&&memberDirty.value)return
+ const edit=preparedMember(action)
+ if(!edit){error.value='REDIS_MEMBER_EDITOR: 成员原值不可用，请刷新后重试';return}
+ await work(async()=>{
+  await window.dbex.execute(props.session.id,{action:'redis.editMember',edit,confirmed:true})
+  emit('changed',props.initialKey!)
+  // Never re-submit a committed write if the follow-up refresh fails.
+  writeUncertain.value=true
+  await load(pagePosition.value.cursor,pagePosition.value.offset)
+ })
 }
 onMounted(()=>{if(!adding.value)void work(()=>load())})
 </script>
 <template>
- <Teleport to="body"><div class="modal-backdrop" @keydown.esc.stop="close"><section v-designer-dialog class="dialog object-designer-dialog" role="dialog" aria-modal="true" :aria-label="t(initialKey?'设计 Key':'新建 Key')">
+ <Teleport to="body"><div v-show="active!==false" class="modal-backdrop" @keydown.esc.stop="close"><section v-designer-dialog class="dialog object-designer-dialog" role="dialog" aria-modal="true" :aria-label="t(initialKey?'设计 Key':'新建 Key')">
   <header class="dialog-header"><div><span class="eyebrow">{{session.name}} · Redis</span><h2>{{t(initialKey?'设计 Key':'新建 Key')}}</h2></div><DesignerWindowControls/><button class="icon-button" :disabled="busy" :aria-label="t('关闭')" @click="close">×</button></header>
   <div class="object-designer-tabs"><button v-for="item in [{key:'properties',label:'Key 属性'},{key:'values',label:'值与成员'},{key:'preview',label:'命令预览'}]" :key="item.key" :class="{active:tab===item.key}" @click="tab=item.key">{{t(item.label)}}</button></div>
   <div class="object-designer-body">
+   <p v-if="writeUncertain" class="inline-message error">{{t('成员已提交但刷新失败，请重新读取后再修改。')}}</p>
    <p v-if="error" role="alert" class="inline-message error">{{localize(error)}}</p>
    <div v-if="!writable" class="design-toolbar"><span>{{t('当前会话只读，请先点击右上角“启用写入”。')}}</span><button class="btn secondary small" :disabled="busy" @click="unlock">{{t('启用写入')}}</button></div>
    <template v-if="tab==='properties'">
@@ -127,7 +153,7 @@ onMounted(()=>{if(!adding.value)void work(()=>load())})
     <div class="design-toolbar"><label class="field redis-encoding">{{t('字节编码')}}<select :value="encoding" :aria-label="t('字节编码')" :disabled="busy" @change="changeEncoding"><option value="utf8">UTF-8</option><option value="hex">Hex</option><option value="base64">Base64</option></select></label><span class="helper">{{t('切换编码保留原始字节；无法解码为文本时使用 Hex 或 Base64。')}}</span></div>
     <template v-if="kind==='string'">
      <label class="field">{{t('值')}}<textarea v-model="value" class="design-json" :aria-label="t('值')" :disabled="busy||!adding&&!detail" spellcheck="false"/></label>
-     <div v-if="!adding" class="design-toolbar"><button class="btn primary" :disabled="busy||!writable||!stringChange||!stringDirty" @click="saveString">{{t('保存 String')}}</button><button v-if="stringDirty" class="btn secondary" :disabled="busy" @click="resetStringDraft">{{t('撤销值修改')}}</button><span class="helper">{{t('字节范围')}} {{detail?.redisBinary?.offset||0}} · {{t('总字节数')}} {{detail?.length??'—'}}</span></div>
+     <div v-if="!adding" class="design-toolbar"><button class="btn primary" :disabled="busy||!writable||!stringChange||!stringDirty||writeUncertain" @click="saveString">{{t('保存 String')}}</button><button v-if="stringDirty" class="btn secondary" :disabled="busy" @click="resetStringDraft">{{t('撤销值修改')}}</button><span class="helper">{{t('字节范围')}} {{detail?.redisBinary?.offset||0}} · {{t('总字节数')}} {{detail?.length??'—'}}</span></div>
      <p v-if="!adding&&(detail?.nextOffset!==undefined||(detail?.redisBinary?.offset||0)>0)" class="helper">{{t('大值按 64 KiB 分页；分页修改保持页长度并保留其他字节与 TTL。')}}</p>
     </template>
     <template v-else-if="adding">
@@ -136,11 +162,13 @@ onMounted(()=>{if(!adding.value)void work(()=>load())})
     </template>
     <template v-else-if="detail">
      <div v-if="['hash','set','zset'].includes(kind)" class="design-toolbar"><label class="field redis-filter">{{t('成员匹配（MATCH）')}}<input v-model="pattern" :aria-label="t('成员匹配（MATCH）')" placeholder="*" :disabled="busy" @keydown.enter="refresh"/></label><button class="btn secondary small" :disabled="busy" @click="refresh">{{t('筛选')}}</button></div>
-     <div class="design-record-grid"><table><thead><tr><th v-for="c in detail.columns" :key="c">{{c}}</th><th>{{t('状态')}}</th></tr></thead><tbody><tr v-for="(r,i) in displayedRows" :key="i" tabindex="0" :class="{selected:selected===i}" :aria-selected="selected===i" @click="selectRow(i)" @keydown.enter="selectRow(i)" @keydown.space.prevent="selectRow(i)"><td v-for="c in detail.columns" :key="c">{{r[c]}}</td><td>{{detail.redisBinary?.rowTruncated.includes(i)?t('预览不完整'):''}}</td></tr></tbody></table></div>
+     <div class="design-toolbar"><button class="btn secondary small" :disabled="busy||!writable||writeUncertain" @click="beginAdd">＋ {{t(kind==='stream'?'准备追加消息':'准备新增成员')}}</button><span class="helper">{{t(kind==='stream'?'选择消息查看完整字段；Stream 仅支持追加和删除。':'双击成员进入行内编辑；保存前不会修改数据库。')}}</span><span v-if="['hash','set','zset'].includes(kind)" class="helper">{{t('当前成员匹配')}}: {{appliedPattern||'*'}}</span></div>
+     <div class="design-record-grid"><table><thead><tr><th v-for="c in detail.columns" :key="c">{{c}}</th><th>{{t('状态')}}</th></tr></thead><tbody><tr v-for="(r,i) in displayedRows" :key="i" tabindex="0" :class="{selected:selected===i}" :aria-selected="selected===i" @click="selectRow(i)" @dblclick="beginInline(i)" @keydown.enter.self="selectRow(i)" @keydown.space.self.prevent="selectRow(i)"><td v-for="c in detail.columns" :key="c"><template v-if="inlineEdit&&selected===i&&['field','value','member','score'].includes(c)"><input v-if="c==='field'" v-model="editRow.field" :aria-label="t('行内字段')" :disabled="busy||writeUncertain" @click.stop @keydown.enter.stop.prevent="canUpdateMember&&member('update')" @keydown.esc.stop="resetMemberDraft"/><input v-else-if="c==='score'" v-model="editRow.score" :aria-label="t('行内分数')" :disabled="busy||writeUncertain" @click.stop @keydown.enter.stop.prevent="canUpdateMember&&member('update')" @keydown.esc.stop="resetMemberDraft"/><input v-else ref="inlineInput" v-model="editRow.value" :aria-label="t('行内成员值')" :disabled="busy||writeUncertain" @click.stop @keydown.enter.stop.prevent="canUpdateMember&&member('update')" @keydown.esc.stop="resetMemberDraft"/></template><template v-else>{{r[c]}}</template></td><td><template v-if="detail.redisBinary?.rowTruncated.includes(i)">{{t('预览不完整')}}</template><template v-else-if="inlineEdit&&selected===i"><button class="btn primary small" :disabled="busy||!canUpdateMember" @click.stop="member('update')">{{t('保存')}}</button><button class="btn secondary small" :disabled="busy" @click.stop="resetMemberDraft">{{t('取消')}}</button></template><button v-else-if="kind!=='stream'" class="btn secondary small" :disabled="busy||!writable||writeUncertain" :aria-label="t('行内编辑第 {0} 行',[i+1])" @click.stop="beginInline(i)">{{t('编辑')}}</button></td></tr></tbody></table></div>
      <p v-if="detail.truncated" class="helper">{{t('本次 SCAN 返回超出预览预算，请缩小 MATCH 后读取。')}}</p>
+     <div v-if="kind==='stream'&&selectedStreamFields.length" class="design-record-grid stream-inspect"><div class="design-toolbar"><strong>{{t('选中消息的字段')}} · {{selectedOriginal?.id}}</strong></div><table><thead><tr><th>{{t('字段名称')}}</th><th>{{t('值')}}</th></tr></thead><tbody><tr v-for="(field,i) in selectedStreamFields" :key="i"><td>{{field.field}}</td><td>{{field.value}}</td></tr></tbody></table></div>
      <div v-if="kind==='stream'" class="design-record-grid"><table><thead><tr><th>{{t('字段名称')}}</th><th>{{t('值')}}</th><th>{{t('操作')}}</th></tr></thead><tbody><tr v-for="(r,i) in streamRows" :key="i"><td><input v-model="r.field" :aria-label="t('字段名称')+' '+(i+1)" :disabled="busy"/></td><td><input v-model="r.value" :aria-label="t('值')+' '+(i+1)" :disabled="busy"/></td><td><button class="ghost-icon" :disabled="busy||streamRows.length===1" :aria-label="t('删除选中成员')+' '+(i+1)" @click="streamRows.splice(i,1)">×</button></td></tr></tbody></table><button class="btn secondary small" :disabled="busy" @click="streamRows.push({field:'',value:'',score:'0'})">＋ {{t('字段名称')}}</button></div>
-     <div v-else class="design-property-grid"><label v-if="kind==='hash'" class="field">{{t('字段名称')}}<input v-model="editRow.field" :aria-label="t('字段名称')" :disabled="busy"/></label><label class="field">{{t('值')}}<input v-model="editRow.value" :aria-label="t('值')" :disabled="busy"/></label><label v-if="scored" class="field">Score<input v-model="editRow.score" aria-label="Score" :disabled="busy"/></label><label v-if="kind==='list'" class="field">{{t('插入位置')}}<select v-model="position" :aria-label="t('插入位置')" :disabled="busy"><option value="append">{{t('列表末尾')}}</option><option value="prepend">{{t('列表开头')}}</option><option value="before">{{t('选中项之前')}}</option><option value="after">{{t('选中项之后')}}</option></select></label></div>
-     <div class="design-toolbar"><button class="btn secondary" :disabled="busy||!writable||kind==='list'&&['before','after'].includes(position||'')&&!selectedComplete" @click="member('add')">{{t('添加成员')}}</button><button v-if="kind!=='stream'" class="btn secondary" :disabled="busy||!writable||!selectedComplete" @click="member('update')">{{t('修改选中成员')}}</button><button class="btn danger-text" :disabled="busy||!writable||!selectedComplete||memberDirty" @click="member('delete')">{{t('删除选中成员')}}</button><button v-if="memberDirty" class="btn secondary" :disabled="busy" @click="resetMemberDraft">{{t('撤销成员修改')}}</button></div>
+     <div v-else-if="!inlineEdit" class="design-property-grid"><label v-if="kind==='hash'" class="field">{{t('字段名称')}}<input v-model="editRow.field" :aria-label="t('字段名称')" :disabled="busy"/></label><label class="field">{{t('值')}}<input v-model="editRow.value" :aria-label="t('值')" :disabled="busy"/></label><label v-if="scored" class="field">Score<input v-model="editRow.score" aria-label="Score" :disabled="busy"/></label><label v-if="kind==='list'" class="field">{{t('插入位置')}}<select v-model="position" :aria-label="t('插入位置')" :disabled="busy"><option value="append">{{t('列表末尾')}}</option><option value="prepend">{{t('列表开头')}}</option><option value="before">{{t('选中项之前')}}</option><option value="after">{{t('选中项之后')}}</option></select></label></div>
+     <div v-if="!inlineEdit" class="design-toolbar"><button class="btn secondary" :disabled="busy||!writable||writeUncertain||kind==='list'&&['before','after'].includes(position||'')&&!selectedComplete" @click="member('add')">{{t('添加成员')}}</button><button v-if="kind!=='stream'" class="btn secondary" :disabled="busy||!writable||!canUpdateMember" @click="member('update')">{{t('修改选中成员')}}</button><button class="btn danger-text" :disabled="busy||!writable||writeUncertain||!selectedComplete||memberDirty" @click="member('delete')">{{t('删除选中成员')}}</button><button v-if="memberDirty" class="btn secondary" :disabled="busy" @click="resetMemberDraft">{{t('撤销成员修改')}}</button></div>
      <p class="helper">{{t('成员操作单独确认并立即提交；Stream 消息只能追加或删除。')}}</p>
      <p v-if="kind==='list'" class="helper">{{t('按索引插入和删除会校验列表长度与原值；重复成员不会误删。')}}</p>
     </template>

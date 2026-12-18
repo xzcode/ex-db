@@ -1,0 +1,54 @@
+name: B14 native SQL engines
+on:
+  push:
+    branches: [master, 'work/b14-database-engines-*']
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: b14-native-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  native:
+    name: B14 native ${{ matrix.engine }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [postgresql, oracle, sqlserver]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      - run: npm run build:main
+      - name: Native database acceptance on an isolated container
+        run: node scripts/test-b14-docker.mjs ${{ matrix.engine }}
+  jdbc:
+    name: B14 Java 8 bridge and official Yashan driver
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      - name: Compile bridge against Java 8 APIs and verify the official pinned driver
+        run: npm run build:jdbc -- --refresh
+      - name: Real JVM protocol, driver load and cancellation (not a Yashan server test)
+        run: node --test scripts/test-b14-jdbc.mjs

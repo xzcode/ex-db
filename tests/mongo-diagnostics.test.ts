@@ -11,7 +11,11 @@ test('MongoDB connection failures expose safe, actionable categories', () => {
     [{ name: 'MongoServerSelectionError', cause: { name: 'MongoNetworkTimeoutError', message: 'connection timed out' } }, 'MONGO_TIMEOUT'],
     [{ name: 'MongoServerSelectionError', message: 'ReplicaSetNoPrimary' }, 'MONGO_TOPOLOGY_FAILED'],
     [{ name: 'MongoNetworkError', cause: { code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' } }, 'MONGO_TLS_FAILED'],
-    [{ name: 'MongoCompatibilityError', message: 'Server at 198.51.100.17 reports maximum wire version 7, but this version of the Node.js Driver requires at least 8' }, 'MONGO_VERSION_UNSUPPORTED'],
+    [{ name: 'MongoCompatibilityError', message: 'Server at 198.51.100.17 reports maximum wire version 8, but this version of the Node.js Driver requires at least 9' }, 'MONGO_VERSION_UNSUPPORTED'],
+    [{ name: 'MongoAPIError', message: 'Server record does not share hostname with parent URI' }, 'MONGO_DNS_FAILED'],
+    [{ name: 'MongoAPIError', message: 'Server record does not have at least one more domain level than parent URI' }, 'MONGO_DNS_FAILED'],
+    [{ name: 'MongoAPIError', message: 'Invalid DNS host name' }, 'MONGO_DNS_FAILED'],
+    [new DOMException('The operation was aborted due to timeout', 'TimeoutError'), 'MONGO_TIMEOUT'],
     [{ name: 'MongoParseError', message: 'Invalid scheme' }, 'MONGO_URI_INVALID'],
     [{ name: 'MongoServerError', code: 13, codeName: 'Unauthorized', message: 'not authorized' }, 'MONGO_PERMISSION_DENIED'],
   ]
@@ -20,6 +24,7 @@ test('MongoDB connection failures expose safe, actionable categories', () => {
     assert.match(result || '', new RegExp('^' + expected + ':'))
     assert(!result?.includes('super-secret'), 'never expose connection details in the UI')
     assert(!result?.includes('db.internal'), 'never expose endpoint details in the UI')
+    if (expected === 'MONGO_VERSION_UNSUPPORTED') assert.match(result!, /MongoDB 4\.4/)
   }
   assert.equal(describeMongoConnectionError({ name: 'Error', message: 'unclassified failure: ' + credentials }), undefined)
   assert.equal(describeMongoConnectionError(null), undefined)

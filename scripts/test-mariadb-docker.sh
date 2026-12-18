@@ -30,3 +30,11 @@ WRAPPER
  chmod 700 "$fixture/bin/$tool"
 done
 TMPDIR="$fixture" DBEX_MARIA_PORT="$port" DBEX_MARIA_PASSWORD="$password" node --import tsx scripts/test-mariadb-integration.ts
+
+# Reuse the existing disposable server for B8, including real authentication,
+# role graph direction and default-role behavior on both supported versions.
+DB_EX_ACCOUNT_MARIADB=1 MARIADB_URL="mysql://root:$password@127.0.0.1:$port" \
+ node --import tsx --test --test-name-pattern='B8 real mariadb' tests/mysql-account-admin.test.ts
+
+DB_EX_ACCOUNT_MARIADB=1 MARIADB_URL="mysql://root:$password@127.0.0.1:$port" \
+ node --import tsx --test --test-name-pattern='B9 real mariadb maintenance' tests/database-maintenance.test.ts

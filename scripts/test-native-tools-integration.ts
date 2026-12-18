@@ -5,7 +5,9 @@ import mysql from 'mysql2/promise'
 import { MongoClient, ObjectId, Long } from 'mongodb'
 import { createTransport } from '../src/main/connections/transport'
 import { SessionManager } from '../src/main/connections/manager'
-import { runNativeTool } from '../src/main/operations/native-tools'
+import {gunzipSync} from 'node:zlib'
+import type {NativeBackupOptions} from '../src/shared/native-backup'
+import { runNativeTool,reviewNativeInput } from '../src/main/operations/native-tools'
 import { newConnectionConfig } from '../src/shared/connection-form'
 import type { NativeToolTask, ToolName } from '../src/shared/preferences'
 
@@ -17,7 +19,7 @@ const mongoConfig={...newConnectionConfig('mongodb'),name:'isolated MongoDB',hos
 const mysqlClient=await mysql.createConnection({host,port:mysqlConfig.port,user:mysqlConfig.username,password:mysqlConfig.password})
 const mongoClient=await new MongoClient('mongodb://'+host+':'+mongoConfig.port,{auth:{username:mongoConfig.username,password:mongoConfig.password},authSource:'admin',directConnection:true}).connect()
 const signal=new AbortController().signal
-const run=(tool:ToolName,task:NativeToolTask,file:string,entity?:string)=>runNativeTool(join(fixture,'bin',tool),task,task.startsWith('mysql-')?mysqlConfig:mongoConfig,database,entity,file,signal)
+const run=(tool:ToolName,task:NativeToolTask,file:string,entity?:string,options?:NativeBackupOptions)=>runNativeTool(join(fixture,'bin',tool),task,task.startsWith('mysql-')?mysqlConfig:mongoConfig,database,entity,file,signal,undefined,options)
 try{
   await mysqlClient.query('CREATE DATABASE dbex_native_fixture')
   await mysqlClient.query('CREATE TABLE dbex_native_fixture.items (id INT PRIMARY KEY, name VARCHAR(100), score DECIMAL(20,4))')
@@ -33,6 +35,26 @@ try{
   const [sqlRows]=await mysqlClient.query('SELECT id,name,score FROM dbex_native_fixture.items') as [any[],unknown]
   assert.equal(sqlRows[0].id,7);assert.equal(sqlRows[0].name,'fixture SQL');assert.equal(sqlRows[0].score,'1234567890123456.7890')
   console.log('MySQL authenticated backup, non-overwrite, and SQL restore passed')
+  await mysqlClient.query('CREATE TABLE dbex_native_fixture.excluded (id INT PRIMARY KEY)')
+  const selected=join(fixture,'selected.sql.gz')
+  await run('mysqldump','mysql-backup',selected,undefined,{kind:'sql',mode:'full',tables:['items'],triggers:true,routines:false,events:false,dropTable:false,gzip:true})
+  const selectedSql=gunzipSync(await readFile(selected)).toString('utf8')
+  assert.match(selectedSql,/CREATE TABLE.*items/)
+  assert(!selectedSql.includes('excluded'))
+  const selectedReview=await reviewNativeInput(selected)
+  assert(selectedReview.gzip)
+  await mysqlClient.query('DROP TABLE dbex_native_fixture.items')
+  await runNativeTool(join(fixture,'bin','mysql'),'mysql-restore',mysqlConfig,database,undefined,selected,signal,undefined,undefined,selectedReview)
+  const [selectedRows]=await mysqlClient.query('SELECT id FROM dbex_native_fixture.items') as [any[],unknown]
+  assert.equal(selectedRows[0].id,7)
+  const schema=join(fixture,'schema.sql')
+  await run('mysqldump','mysql-backup',schema,undefined,{kind:'sql',mode:'schema',tables:['items'],triggers:true,routines:false,events:false,dropTable:false,gzip:false})
+  assert(!(await readFile(schema,'utf8')).includes('INSERT INTO'))
+  const data=join(fixture,'data.sql')
+  await run('mysqldump','mysql-backup',data,undefined,{kind:'sql',mode:'data',tables:['items'],triggers:false,routines:false,events:false,dropTable:false,gzip:false})
+  assert(!(await readFile(data,'utf8')).includes('CREATE TABLE'))
+  await assert.rejects(runNativeTool(join(fixture,'bin','mysql'),'mysql-restore',mysqlConfig,database,undefined,data,signal,undefined,undefined,selectedReview),/审阅后发生变化/)
+  console.log('B9 selected-table Gzip round trip, schema/data separation and stale review protection passed')
 
   const db=mongoClient.db(database)
   const id=new ObjectId()
@@ -49,6 +71,23 @@ try{
   await run('mongoimport','mongo-import',json,'imported')
   assert.equal((await db.collection('imported').findOne({_id:id}))?.value.toString(),'9223372036854775807')
   console.log('MongoDB authenticated archive backup/restore and canonical EJSON export/import passed')
+  const compressed=join(fixture,'items.archive.gz')
+  await run('mongodump','mongo-backup',compressed,'items',{kind:'mongo',gzip:true})
+  const mongoReview=await reviewNativeInput(compressed)
+  assert(mongoReview.gzip)
+  await db.collection('items').drop()
+  await runNativeTool(join(fixture,'bin','mongorestore'),'mongo-restore',mongoConfig,database,'items',compressed,signal,undefined,undefined,mongoReview)
+  assert.equal((await db.collection('items').findOne({_id:id}))?.value.toString(),'9223372036854775807')
+  console.log('B9 MongoDB selected-collection Gzip archive restored')
+  const recoveryDb='dbex_native_recovery'
+  try{
+   const plan={sourceDatabase:database,sourceEntity:'items',mode:'check' as const}
+   await runNativeTool(join(fixture,'bin','mongorestore'),'mongo-restore',mongoConfig,recoveryDb,'items_copy',compressed,signal,undefined,undefined,mongoReview,plan)
+   assert.equal(await mongoClient.db(recoveryDb).collection('items_copy').countDocuments(),0)
+   await runNativeTool(join(fixture,'bin','mongorestore'),'mongo-restore',mongoConfig,recoveryDb,'items_copy',compressed,signal,undefined,undefined,mongoReview,{...plan,mode:'restore'})
+   assert.equal((await mongoClient.db(recoveryDb).collection('items_copy').findOne({_id:id}))?.value.toString(),'9223372036854775807')
+   console.log('B9 Mongo native dry-run and remapped recovery namespace passed')
+  }finally{await mongoClient.db(recoveryDb).dropDatabase().catch(()=>{})}
   const manager=new SessionManager()
   try{
     const sql=await manager.connect({...mysqlConfig,database})

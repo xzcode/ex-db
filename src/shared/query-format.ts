@@ -14,5 +14,6 @@ export async function formatQuery(text:string,kind:DatabaseKind,tabWidth=2):Prom
  }
  if(kind==='redis')return text
  const {format}=await import('sql-formatter')
- return format(text,{language:kind,tabWidth,keywordCase:'upper'})
+ const language=kind==='oracle'||kind==='dm'||kind==='yashandb'?'plsql':kind==='sqlserver'?'transactsql':kind==='gaussdb'?'postgresql':kind
+ return format(text,{language,tabWidth,keywordCase:'upper'})
 }

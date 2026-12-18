@@ -1,3 +1,8 @@
+import {schemaModelActions} from '../../../shared/schema-model-operations'
+import {mysqlAdvancedActions,mysqlAdvancedWrites} from '../../../shared/mysql-advanced'
+import {serverActivityActions,activityWrites,isServerActivity} from '../../../shared/server-activity'
+import {maintenanceWrites} from '../../../shared/database-maintenance'
+import {mysqlAccountActions} from '../../../shared/mysql-account-admin'
 import {programActions} from '../../../shared/program-design'
 import {openMysqlClient} from '../mysql-client'
 import { metric,metrics } from '../../../shared/object-inspection'
@@ -6,14 +11,14 @@ import { MysqlOperations } from '../../operations/mysql'
 import { inspectSql, quoteIdentifier } from '../../operations/sql-policy'
 import type { DatabaseAdapter, OperationAction } from './types'
 
-export const mysqlActions = [...programActions,'mysql.query','mysql.databaseOptions','mysql.tableDesign','mysql.alterTable','mysql.renameTable','mysql.createTable','mysql.createDatabase','mysql.dropDatabase','mysql.browse','mysql.structure','mysql.inspect','mysql.insert','mysql.update','mysql.updateBatch','mysql.delete','mysql.import','mysql.begin','mysql.commit','mysql.rollback'] as const satisfies readonly OperationAction[]
+export const mysqlActions = [...schemaModelActions,...mysqlAdvancedActions,...serverActivityActions,...programActions,...mysqlAccountActions,'mysql.maintenance','mysql.query','mysql.databaseOptions','mysql.tableDesign','mysql.partitionInfo','mysql.alterTable','mysql.renameTable','mysql.objectBatch','mysql.createTable','mysql.createDatabase','mysql.dropDatabase','mysql.browse','mysql.profile','mysql.structure','mysql.inspect','mysql.insert','mysql.insertBatch','mysql.binaryInsert','mysql.binaryUpdate','mysql.mixedUpdateBatch','mysql.update','mysql.updateBatch','mysql.delete','mysql.deleteBatch','mysql.import','mysql.maskedAppend','mysql.generateTables','mysql.begin','mysql.commit','mysql.rollback'] as const satisfies readonly OperationAction[]
 
-const writes=new Set<OperationAction>(['program.save','program.drop','mysql.alterTable','mysql.renameTable','mysql.createTable','mysql.createDatabase','mysql.dropDatabase','mysql.insert','mysql.update','mysql.updateBatch','mysql.delete','mysql.import','mysql.begin','mysql.commit'])
+const writes=new Set<OperationAction>(['mysql.changeGrant','mysql.accountLifecycle','mysql.changeRole','program.save','program.drop','mysql.alterTable','mysql.renameTable','mysql.objectBatch','mysql.createTable','mysql.createDatabase','mysql.dropDatabase','mysql.insert','mysql.insertBatch','mysql.binaryInsert','mysql.binaryUpdate','mysql.mixedUpdateBatch','mysql.update','mysql.updateBatch','mysql.delete','mysql.deleteBatch','mysql.import','mysql.maskedAppend','mysql.generateTables','mysql.begin','mysql.commit'])
 export function createMysqlFamilyAdapter(kind:'mysql'|'mariadb'):DatabaseAdapter{return {
   kind,
   actions:kind==='mariadb'?[...mysqlActions,'mariadb.object','mariadb.sequenceRestart']:mysqlActions,
   rollback:{action:'mysql.rollback'},
-  writes(input,writable){return input.action==='mysql.query'?inspectSql(input.sql,writable).mode==='write':input.action==='mariadb.sequenceRestart'||writes.has(input.action)},
+  writes(input,writable){if(isServerActivity(input)&&activityWrites(input)||mysqlAdvancedWrites(input))return true;return input.action==='mysql.maintenance'?maintenanceWrites(input):input.action==='mysql.query'?inspectSql(input.sql,writable).mode==='write':input.action==='mariadb.sequenceRestart'||writes.has(input.action)},
   async connect({config,transport,tls}){
     let client:Awaited<ReturnType<typeof openMysqlClient>>|undefined
     try{
@@ -26,7 +31,7 @@ export function createMysqlFamilyAdapter(kind:'mysql'|'mariadb'):DatabaseAdapter
       if(typeof version!=='string'||version.length>200||!version.trim())throw new Error('INVALID_CONNECTION: 数据库类型错误')
       if(kind==='mariadb'&&!version.toLowerCase().includes('mariadb'))throw new Error('INVALID_CONNECTION: 数据库类型错误')
       const serverVersion=version
-      const operations=new MysqlOperations(connected,kind)
+      const operations=new MysqlOperations(connected,kind,serverVersion)
       return {
         serverVersion,
         execute:(input,context)=>operations.execute(input as MysqlOperation,context),

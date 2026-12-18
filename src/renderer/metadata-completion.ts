@@ -18,12 +18,12 @@ export function metadataFields(kind:DatabaseKind,result:OperationResult){
 export function inferMetadataTable(sql:string,tables:readonly string[],database:string){
  // Only metadata suggestions, never SQL execution. Ignore comments and string
  // literals. Handle simple unqualified and same-database qualified references.
- const tokens=sql.match(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|\\.|[^'])*'|`(?:``|[^`])*`|"(?:""|\\.|[^"])*"|[A-Za-z_][\w$]*|[.;,()]/g)||[]
+ const tokens=sql.match(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|\\.|[^'])*'|`(?:``|[^`])*`|"(?:""|\\.|[^"])*"|\[(?:\]\]|[^\]])*\]|[A-Za-z_][\w$]*|[.;,()]/g)||[]
  const clean=tokens.filter(x=>!x.startsWith('--')&&!x.startsWith('/*')&&!x.startsWith("'"))
- const decode=(x:string)=>x.startsWith('`')?x.slice(1,-1).replaceAll('``','`'):x.startsWith('"')?x.slice(1,-1).replaceAll('""','"').replaceAll('\\"','"'):x
+ const decode=(x:string)=>x.startsWith('`')?x.slice(1,-1).replaceAll('``','`'):x.startsWith('"')?x.slice(1,-1).replaceAll('""','"').replaceAll('\\"','"'):x.startsWith('[')?x.slice(1,-1).replaceAll(']]',']'):x
  for(let i=0;i<clean.length;i++){
   if(!['FROM','JOIN','UPDATE','INTO'].includes(clean[i]!.toUpperCase()))continue
-  const token=clean[i+1];if(!token||!/^[A-Za-z_`"]/.test(token))continue
+  const token=clean[i+1];if(!token||!/^(?:[A-Za-z_`"]|\[)/.test(token))continue
   let table=decode(token)
   if(clean[i+2]==='.'){
    if(table!==database||!clean[i+3])continue
@@ -37,12 +37,12 @@ export function inferMetadataTable(sql:string,tables:readonly string[],database:
 export interface MetadataReference{database:string;table:string;alias:string}
 export function inferMetadataReferences(sql:string,tables:readonly string[],database:string):MetadataReference[]{
  const ctes=new Set(inferCteMetadata(sql).names.map(n=>n.toLowerCase()))
- const tokens=sql.match(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|\\.|[^'])*'|`(?:``|[^`])*`|"(?:""|\\.|[^"])*"|[A-Za-z_][\w$]*|[.;,()]/g)||[]
+ const tokens=sql.match(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|\\.|[^'])*'|`(?:``|[^`])*`|"(?:""|\\.|[^"])*"|\[(?:\]\]|[^\]])*\]|[A-Za-z_][\w$]*|[.;,()]/g)||[]
  const clean=tokens.filter(x=>!x.startsWith('--')&&!x.startsWith('/*')&&!x.startsWith("'"))
- const decode=(x:string)=>x.startsWith('`')?x.slice(1,-1).replaceAll('``','`'):x.startsWith('"')?x.slice(1,-1).replaceAll('""','"'):x
+ const decode=(x:string)=>x.startsWith('`')?x.slice(1,-1).replaceAll('``','`'):x.startsWith('"')?x.slice(1,-1).replaceAll('""','"'):x.startsWith('[')?x.slice(1,-1).replaceAll(']]',']'):x
  const excluded=new Set(['WHERE','ON','JOIN','LEFT','RIGHT','INNER','OUTER','CROSS','FULL','GROUP','ORDER','HAVING','LIMIT','OFFSET','UNION','SET','VALUES','USING','WINDOW','FOR','FINAL','PREWHERE','SAMPLE','FORMAT','AS','BY','INTO','SELECT'])
  const result:MetadataReference[]=[]
- const isId=(x?:string)=>!!x&&/^[A-Za-z_`"]/.test(x)
+ const isId=(x?:string)=>!!x&&/^(?:[A-Za-z_`"]|\[)/.test(x)
  for(let i=0;i<clean.length;i++){
   if(!['FROM','JOIN','UPDATE','INTO'].includes(clean[i]!.toUpperCase()))continue
   let j=i+1;if(!isId(clean[j]))continue
@@ -61,11 +61,11 @@ export function inferMetadataReferences(sql:string,tables:readonly string[],data
  * precedence; otherwise infer simple projected fields and AS aliases. Unknown
  * expressions and wildcard projections are deliberately not guessed. */
 export function inferCteMetadata(sql:string){
- const tokens=sql.match(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|\\.|[^'])*'|`(?:``|[^`])*`|"(?:""|\\.|[^"])*"|[A-Za-z_][\w$]*|[.;,()*+\-\/=<>?]|\d+(?:\.\d+)?/g)||[]
+ const tokens=sql.match(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|\\.|[^'])*'|`(?:``|[^`])*`|"(?:""|\\.|[^"])*"|\[(?:\]\]|[^\]])*\]|[A-Za-z_][\w$]*|[.;,()*+\-\/=<>?]|\d+(?:\.\d+)?/g)||[]
  const clean=tokens.filter(x=>!x.startsWith('--')&&!x.startsWith('/*'))
  const word=(i:number)=>clean[i]?.toUpperCase()
- const isId=(s?:string)=>!!s&&/^[A-Za-z_`"]/.test(s)
- const decode=(s:string)=>s.startsWith('`')?s.slice(1,-1).replaceAll('``','`'):s.startsWith('"')?s.slice(1,-1).replaceAll('""','"'):s
+ const isId=(s?:string)=>!!s&&/^(?:[A-Za-z_`"]|\[)/.test(s)
+ const decode=(s:string)=>s.startsWith('`')?s.slice(1,-1).replaceAll('``','`'):s.startsWith('"')?s.slice(1,-1).replaceAll('""','"'):s.startsWith('[')?s.slice(1,-1).replaceAll(']]',']'):s
  function close(start:number){
   let depth=0
   for(let i=start;i<clean.length;i++){if(clean[i]==='(')depth++;else if(clean[i]===')'&&--depth===0)return i}

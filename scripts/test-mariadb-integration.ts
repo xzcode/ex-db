@@ -10,6 +10,7 @@ import {prepareGridEdits} from '../src/shared/grid-edit'
 import {runNativeTool} from '../src/main/operations/native-tools'
 import {createConnectionBackup,readConnectionBackup} from '../src/main/connections/backup'
 import {redactConnection,mergeConnectionSecrets} from '../src/main/connections/credentials'
+import {verifyNativeQueryPlan} from '../tests/native-query-plan-fixture'
 
 const fixture=process.env.DBEX_MARIA_FIXTURE
 const port=Number(process.env.DBEX_MARIA_PORT),password=process.env.DBEX_MARIA_PASSWORD
@@ -41,6 +42,7 @@ try{
  console.log('MariaDB connected through authenticated SOCKS: '+session.serverVersion)
  assert.equal(session.kind,'mariadb');assert.equal(session.writable,false)
  assert.match(session.serverVersion||'',/MariaDB/i)
+ await verifyNativeQueryPlan('mariadb',(sql,parameters)=>manager.executeQuery(session.id,{action:'mysql.query',database,sql,parameters}),'items','9223372036854775807')
  const roots=await manager.roots(session.id);assert(roots.some(n=>n.database===database))
  const nodes=await manager.children(session.id,database,undefined,true)
  assert.equal(nodes.find(n=>n.entity==='items')?.metrics?.find(metric=>metric.label==='存储引擎')?.value,'InnoDB')

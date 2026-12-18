@@ -1,0 +1,2 @@
+/** Shared stage admission list; the main process still enforces read policy. */
+export const mongoReadStages=['$addFields','$bucket','$bucketAuto','$collStats','$count','$densify','$documents','$facet','$fill','$geoNear','$graphLookup','$group','$indexStats','$limit','$lookup','$match','$project','$redact','$replaceRoot','$replaceWith','$sample','$search','$searchMeta','$set','$setWindowFields','$skip','$sort','$sortByCount','$unionWith','$unset','$unwind','$vectorSearch'] as const

@@ -4,9 +4,9 @@ Formerly DB EX; the repository and product name changed, while existing profiles
 
 <img src="assets/ex-brand/icon.png" width="80" height="80" alt="EX DB logo" />
 
-本地优先的桌面数据库工具，统一管理 **MySQL、MariaDB、MongoDB、Redis、SQLite、ClickHouse**。基于 Electron、Vue 3、TypeScript 与 Monaco，不依赖账号、云端服务或遥测。
+本地优先的桌面数据库工具，统一管理 **MySQL、MariaDB、MongoDB、Redis、SQLite、ClickHouse**；B14 开发候选加入 **PostgreSQL、Oracle、SQL Server、达梦 DM、GaussDB、崖山 YashanDB** 的独立适配器。基于 Electron、Vue 3、TypeScript 与 Monaco，不依赖账号、云端服务或遥测。
 
-已发布版本及最新下载以 [Releases](https://github.com/xzcode/ex-db/releases) 为准。当前代码版本为 **1.2.5**（开发候选），新增连接管理菜单、经典浅色主题和 MySQL/MariaDB → MongoDB 直接数据传输。本次更名处于开发阶段，不要求旧版本安装升级兼容验收。
+已发布版本及最新下载以 [Releases](https://github.com/xzcode/ex-db/releases) 为准。当前代码版本为 **1.2.6**（开发候选），包含 B1–B14 的工作区、管理、模型、自动化及原生数据库扩展。本轮继续完成 MongoDB 7 驱动迁移、依赖维护和默认模式目录修复；具体范围见 [B14 发布前维护](docs/B14_RELEASE_READINESS.md)，提交对应的检查和候选包见 [PR #29](https://github.com/xzcode/ex-db/pull/29)。
 
 v1.2.4 发行要求同提交的七组工作流、44 项必需检查，包括三平台新版构建和实际启动；仅本次品牌更名豁免旧版安装升级测试，后续版本的升级测试机制保留。范围与门槛见 [v1.2.4 发行说明](docs/RELEASE_v1.2.4.md)、[对象设计器说明](docs/OBJECT_DESIGN.md) 和 [路线图](docs/ROADMAP.md)。macOS ARM64 使用 ad-hoc 签名、未经公证；Windows x64 未商业代码签名。
 
@@ -25,6 +25,7 @@ EX DB 使用原有应用 ID、加密格式、连接备份格式和本地配置�
 | MongoDB | 原生语句编辑器（受控单语句）、智能补全与美化、Canonical EJSON/BSON、集合浏览筛选、文档 CRUD、索引及语法帮助、批量单格/列修改 |
 | MariaDB / SQLite | SQL 查询对象、参数绑定、主键编辑、事务、单格/列修改及引擎专属元数据 |
 | ClickHouse | HTTP/HTTPS 适配器、表/视图浏览、精确类型、参数化查询、受控 DDL、批量插入和当前页导出 |
+| B14 原生 SQL 六引擎 | PostgreSQL、Oracle、SQL Server、DM、GaussDB、YashanDB 的原生连接、模式／表／视图、参数查询、精确标量编辑、事务、文件追加传输和自动化 SQL；具体前提及验收见 [B14](docs/B14_DATABASE_ENGINES.md) |
 | Redis | SCAN、String/Hash/List/Set/ZSet/Stream 浏览与编辑、TTL、String CAS 更新、明确选择 Key 的批量删除、受限命令台 |
 | 数据库与对象创建 | MySQL/MariaDB 实际服务器字符集和排序规则；四种表引擎可视化新建表与 DDL 预览；MongoDB 直接新建集合 |
 | 原生对象设计器（v1.2.2） | 高级字段/默认值/生成列/CHECK、原生视图与程序对象、MongoDB 可视化 JSON Schema、Redis 二进制及高级成员、ClickHouse 六种 MergeTree 引擎与结构选项；统一可调整设计器 |
@@ -35,6 +36,22 @@ EX DB 使用原有应用 ID、加密格式、连接备份格式和本地配置�
 | 流式文件导入导出 | MySQL、MariaDB、SQLite 的 CSV/JSONL/XLSX/SQL/Parquet，MongoDB 的 CSV/EJSON/XLSX/Parquet，Redis 原生 Key 存档，ClickHouse CSVWithNames/JSONEachRow/Parquet/Native；字段选择、筛选、进度与取消 |
 | 查询和数据工作区 | 可调整编辑器/结果布局、SQL 脚本与多结果、查询历史、单格和批量暂存编辑、浏览配置、高级参数化条件 |
 | 本地持久化 | 内置 AES-256-GCM 加密连接、查询历史和收藏；不回显已保存密码；完整连接备份导入导出 |
+
+### B14 操作入口
+
+在左侧选择 **新建连接**，再选择 PostgreSQL、Oracle、SQL Server、达梦 DM、GaussDB 或崖山 YashanDB。主机、端口、用户名和密码位于基本设置；连接目标与模式分开填写：
+
+| 引擎 | 连接设置 |
+| --- | --- |
+| PostgreSQL / GaussDB | “数据库名称”选择连接的数据库；“默认模式 / 所有者”选择该库内的 schema，默认 `public`。 |
+| SQL Server | “数据库名称”默认 `master`；模式默认 `dbo`。查询使用完整的 `[模式].[对象]` 名称。 |
+| Oracle | 选择 Service name 或 SID，再填写服务标识；“默认模式 / 所有者”可留空使用账号默认值。 |
+| 达梦 DM | 填写本机安装的官方驱动目录，或点击“选择目录”选择包含 `package.json` 的 `dmdb` 文件夹。驱动须按厂商许可单独安装。 |
+| 崖山 YashanDB | 复用 Java 8+；未检测到时可选择自动下载 OpenJDK 21 JRE / JDK，或指定本机 Java 和官方 JDBC JAR。 |
+
+测试并连接后，在资源树中展开模式并打开表，即可浏览数据、查看结构或切换到 **SQL 编辑器**。编辑器显示当前引擎的参数占位符，参数值填写为 JSON 数组；写入前先启用写入权限。生成、标识和计算字段由数据库管理，不能在表格中手动修改。
+
+文件传输从表格工具栏的 **导入 / 导出 → 流式导入 / 导出向导** 进入，支持 CSV、JSONL、Excel 和 Parquet；原生引擎导入只追加数据。跨连接使用 **数据传输**，选择“仅数据”和已有目标表；定时传输从 **自动化中心 → 添加步骤 → 数据传输** 配置。复杂字段、结构迁移和差异回写的边界及验收状态见 [B14 说明](docs/B14_DATABASE_ENGINES.md)。从连接备份导入后，本机 Java、JDBC JAR 和 DM 驱动目录需重新设置。
 
 ### v1.2.3 设计器与资源树改进
 
@@ -58,7 +75,7 @@ v1.2.2 还修复 Redis 成员读取达到显示预算时的续页位置：List/S
 
 ## 开发运行
 
-要求 Node.js **22.18+**、npm，以及相应平台的 Electron 桌面运行依赖。
+开发和打包要求 Node.js **22.22.2+（22.x）**、**24.15.0+（24.x）** 或 **26+**、npm，以及相应平台的 Electron 桌面运行依赖。该范围与已修复的 node-gyp 工具链一致；使用安装包不需要另外安装 Node.js。崖山连接需要 Java 8+，可在连接时选择自动下载 OpenJDK 21；达梦驱动须按厂商许可单独安装并选择目录。其他新增驱动随应用打包。[驱动配置与兼容边界](docs/B14_DATABASE_ENGINES.md#连接设置)。
 
 ```bash
 git clone https://github.com/xzcode/ex-db.git

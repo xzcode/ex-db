@@ -2,8 +2,11 @@
 import {displayOperationError} from "../../shared/confirmation-cancel"
 import { computed,onMounted,ref } from 'vue'
 import { t,localize,languages } from '../i18n'
+import {shortcutActions,shortcutConflicts,eventShortcut,shortcutLabel,type ShortcutAction} from '../../shared/shortcuts'
+import {isMacShortcut} from '../shortcuts'
+import {useDialogFocus} from '../dialog-focus'
 import { preferences,resolvedTheme,savePreferences } from '../preferences'
-import { defaultPreferences,normalizePreferences,normalizeNativePreferences,isLightTheme,syntaxDefaults,syntaxRoles,editorFonts,gridFonts,toolNames,type NativePreferences,type ToolName,type SyntaxRole } from '../../shared/preferences'
+import { defaultPreferences,normalizePreferences,normalizeNativePreferences,isLightTheme,syntaxDefaults,syntaxRoles,editorFonts,gridFonts,uiFontChoices,toolNames,type NativePreferences,type ToolName,type SyntaxRole } from '../../shared/preferences'
 import { bsonPalette,saveBsonPalette } from '../bson-preferences'
 import { databasePalettes,saveDatabasePalette } from '../database-color-preferences'
 import { bsonTypes,bsonLabel,isBsonType } from '../../shared/bson-types'
@@ -12,10 +15,23 @@ import { databaseTypes,normalizeDatabasePalette,newDatabasePalette,databaseTypeC
 import ConnectionColorPicker from './ConnectionColorPicker.vue'
 defineProps<{connectionBusy?:boolean}>()
 const emit=defineEmits<{close:[];createConnection:[];newWindow:[]}>()
-const tabs=[['general','常规','⚙'],['tabs','选项卡','▣'],['completion','代码补全','⌨'],['editor','编辑器','✎'],['records','记录','▦'],['colors','数据类型配色','◉'],['recovery','自动恢复','↶'],['tools','外部工具','ENV'],['advanced','高级','⚒']] as const
+const tabs=[['general','常规','⚙'],['tabs','选项卡','▣'],['shortcuts','快捷键','⌨'],['completion','代码补全','⌨'],['editor','编辑器','✎'],['records','记录','▦'],['colors','数据类型配色','◉'],['recovery','自动恢复','↶'],['tools','外部工具','ENV'],['advanced','高级','⚒']] as const
 type Tab=typeof tabs[number][0]
 const tab=ref<Tab>('general')
+const preferenceRoot=ref<HTMLElement>()
+useDialogFocus(preferenceRoot,()=>preferenceRoot.value?.querySelector<HTMLElement>('.preferences-tabs button.active')??undefined)
 const draft=ref(normalizePreferences(preferences.value))
+const shortcutErrors=computed(()=>shortcutConflicts(draft.value.shortcuts))
+const shortcutNotice=ref('')
+function captureShortcut(action:ShortcutAction,event:KeyboardEvent){
+ if(event.key==='Tab')return
+ event.stopPropagation();event.preventDefault()
+ if(event.key==='Escape'){(event.currentTarget as HTMLElement).blur();return}
+ if(['Control','Meta','Alt','Shift'].includes(event.key)||event.isComposing||event.repeat)return
+ const chord=eventShortcut(event,isMacShortcut())
+ if(!chord){shortcutNotice.value='此组合键不可用或由系统保留。';return}
+ draft.value.shortcuts[action]=chord;shortcutNotice.value=''
+}
 const native=ref<NativePreferences>({tools:{},diagnostics:false})
 const status=ref<Partial<Record<ToolName,boolean>>>({})
 const versions=ref<Partial<Record<ToolName,string>>>({})
@@ -39,13 +55,15 @@ const colors=computed(()=>draft.value.editor.customColors?draft.value.editor.col
 function fail(reason:unknown){error.value=displayOperationError(reason)}
 async function action(fn:()=>Promise<void>){if(busy.value)return;busy.value=true;error.value='';notice.value='';try{await fn()}catch(reason){fail(reason)}finally{busy.value=false}}
 function openLogs(){return action(()=>window.dbex.openLogs())}
+function manageJava(){return action(()=>window.dbex.manageJavaRuntime())}
 async function browse(name:ToolName){await action(async()=>{const path=await window.dbex.pickTool(name);if(path){native.value.tools[name]=path;status.value[name]=await window.dbex.checkTool(name,path)}})}
 async function version(name:ToolName){await action(async()=>{versions.value[name]=await window.dbex.toolVersion(name,native.value.tools[name]||'')})}
 async function check(name:ToolName){await action(async()=>{status.value[name]=await window.dbex.checkTool(name,native.value.tools[name]||'')})}
 function reset(){
  const d=defaultPreferences()
- if(tab.value==='general'){draft.value.theme=d.theme;draft.value.language=d.language}
+ if(tab.value==='general'){draft.value.theme=d.theme;draft.value.language=d.language;draft.value.layout=d.layout}
  else if(tab.value==='tabs'){draft.value.alwaysShowTabs=d.alwaysShowTabs;draft.value.startup=d.startup}
+ else if(tab.value==='shortcuts'){draft.value.shortcuts=d.shortcuts;shortcutNotice.value=''}
  else if(tab.value==='completion'){draft.value.completion=d.completion;draft.value.autoCompletion=d.autoCompletion;draft.value.firstSuggestion=d.firstSuggestion}
  else if(tab.value==='editor'){draft.value.editor=d.editor;draft.value.editor.colors=syntaxDefaults(isLightTheme(resolvedTheme(draft.value.theme)))}
  else if(tab.value==='records')draft.value.records=d.records
@@ -55,7 +73,7 @@ function reset(){
  else if(tab.value==='advanced')native.value.diagnostics=false
 }
 function customColorsChanged(){if(draft.value.editor.customColors)draft.value.editor.colors=syntaxDefaults(isLightTheme(resolvedTheme(draft.value.theme)))}
-async function save(){await action(async()=>{
+async function save(){if(shortcutErrors.value.length){tab.value='shortcuts';error.value='快捷键存在冲突，请修改后保存。';return}await action(async()=>{
  await window.dbex.saveNativePreferences(normalizeNativePreferences(native.value))
  savePreferences(normalizePreferences(draft.value))
  saveBsonPalette(normalizeBsonPalette(palettes.value.mongodb));saveDatabasePalette('mysql',palettes.value.mysql);saveDatabasePalette('mariadb',palettes.value.mariadb);saveDatabasePalette('redis',palettes.value.redis);saveDatabasePalette('sqlite',palettes.value.sqlite);saveDatabasePalette('clickhouse',palettes.value.clickhouse)
@@ -65,7 +83,7 @@ onMounted(()=>{void action(async()=>{native.value=normalizeNativePreferences(awa
 </script>
 <template>
   <div class="modal-backdrop preferences-backdrop" @keydown.esc.stop="!busy&&emit('close')">
-    <section class="dialog preferences-dialog" role="dialog" aria-modal="true" :aria-label="t('偏好设置')">
+    <section ref="preferenceRoot" class="dialog preferences-dialog" role="dialog" aria-modal="true" :aria-label="t('偏好设置')">
       <header class="dialog-header"><h2>{{ t('偏好设置') }}</h2><button class="icon-button" :aria-label="t('关闭')" :disabled="busy" @click="emit('close')">×</button></header>
       <nav class="preferences-tabs"><button v-for="[key,label,icon] in tabs" :key="key" type="button" :class="{active:tab===key}" :aria-pressed="tab===key" :aria-label="t(label)" @click="tab=key"><span class="pref-tab-icon" aria-hidden="true">{{ icon }}</span>{{ t(label) }}</button></nav>
       <div class="preferences-body">
@@ -75,6 +93,10 @@ onMounted(()=>{void action(async()=>{native.value=normalizeNativePreferences(awa
           <div class="pref-section-title">{{ t('外观') }}</div>
           <label class="pref-row"><span>{{ t('语言') }}</span><select v-model="draft.language" data-preference="language" :aria-label="t('语言')"><option value="system">{{ t('跟随系统') }}</option><option v-for="language in languages" :key="language.locale" :value="language.locale">{{ language.label }}</option></select></label>
           <label class="pref-row"><span>{{ t('主题') }}</span><select v-model="draft.theme" data-preference="theme" :aria-label="t('主题')"><option value="system">{{ t('跟随系统') }}</option><option value="light">{{ t('浅色主题') }}</option><option value="dark">{{ t('深色主题') }}</option><option value="gray">{{ t('灰色主题') }}</option><option value="black">{{ t('纯黑主题') }}</option><option value="soft-light">{{ t('柔和白色主题') }}</option><option value="classic-light">{{t('经典浅色主题')}}</option></select></label>
+          <label class="pref-row"><span>{{t('界面密度')}}</span><select v-model="draft.layout.density" :aria-label="t('界面密度')"><option value="standard">{{t('标准布局')}}</option><option value="compact">{{t('紧凑布局')}}</option></select></label>
+          <div class="pref-row"><span>{{t('界面字体')}}</span><div class="pref-inline"><select v-model="draft.layout.fontFamily" :aria-label="t('界面字体')"><option v-for="font in uiFontChoices" :key="font" :value="font">{{font==='default'?t('默认字体'):font}}</option></select><label class="pref-inline">{{t('界面字号')}}<select v-model.number="draft.layout.fontSize" :aria-label="t('界面字号')"><option v-for="size in [12,13,14,15]" :key="size" :value="size">{{size}}</option></select></label></div></div>
+          <label class="checkbox-row"><input v-model="draft.layout.showToolbarLabels" type="checkbox"/>{{t('显示工具栏文字')}}</label><label class="checkbox-row"><input v-model="draft.layout.sidebarVisible" type="checkbox"/>{{t('显示连接侧栏')}}</label>
+          <p class="helper">{{t('界面字体和密度不修改代码编辑器或记录表格的独立设置。')}}</p>
           <div class="pref-section-title">{{ t('连接列表') }}</div>
           <div class="pref-row"><span></span><div><button class="btn secondary" type="button" data-action="create-connection" :disabled="busy||connectionBusy" @click="emit('createConnection')">{{ t('＋ 新建连接') }}</button></div></div>
           <div class="pref-section-title">{{ t('本地数据') }}</div>
@@ -84,6 +106,16 @@ onMounted(()=>{void action(async()=>{native.value=normalizeNativePreferences(awa
           <label class="pref-row"><span>{{ t('启动画面') }}</span><select v-model="draft.startup" :aria-label="t('启动画面')"><option value="welcome">{{ t('欢迎') }}</option><option value="lastConnection">{{ t('重新打开上次连接') }}</option><option value="workspace">{{ t('恢复工作区') }}</option></select></label>
           <div class="pref-row"><span></span><label class="checkbox-row"><input v-model="draft.alwaysShowTabs" type="checkbox" /> {{ t('始终显示选项卡栏') }}</label></div>
           <p class="helper">{{ t('恢复已保存的连接选项卡，不会自动执行查询或启用写入。') }}</p>
+        </template>
+        <template v-else-if="tab==='shortcuts'">
+          <div class="pref-section-title">{{t('自定义快捷键')}}</div>
+          <p class="helper">{{t('聚焦输入框后按下组合键；留空可禁用。系统快捷键及编辑器基础编辑键不可覆盖。')}}</p>
+          <p v-if="shortcutNotice" role="status" class="helper">{{t(shortcutNotice)}}</p>
+          <p v-if="shortcutErrors.length" class="inline-message error" role="alert">{{t('快捷键存在冲突，请修改后保存。')}}</p>
+          <div v-for="[action,label,,scope] in shortcutActions" :key="action" class="pref-row shortcut-row">
+            <span>{{t(label)}} <small class="muted-text">{{t(scope==='workspace'?'工作区':'编辑器')}}</small></span>
+            <div class="pref-inline"><input class="shortcut-capture" readonly :aria-label="t(label)+' · '+t('快捷键')" :value="shortcutLabel(draft.shortcuts[action],isMacShortcut())" :placeholder="t('未绑定')" :aria-invalid="shortcutErrors.includes(action)" @keydown="captureShortcut(action,$event)"/><button class="btn secondary small" :disabled="!draft.shortcuts[action]" @click="draft.shortcuts[action]='';shortcutNotice=''">{{t('清除')}}</button></div>
+          </div>
         </template>
         <template v-else-if="tab==='completion'">
           <label class="checkbox-row"><input v-model="draft.completion" type="checkbox" /> {{ t('使用代码补全') }}</label>
@@ -131,6 +163,9 @@ onMounted(()=>{void action(async()=>{native.value=normalizeNativePreferences(awa
           <p class="helper">{{ t('草稿在本机加密保存，仅恢复编辑内容，不自动运行查询。临时连接不保存草稿。') }}</p>
         </template>
         <template v-else-if="tab==='tools'">
+          <div class="pref-section-title">{{t('Java 运行环境管理')}}</div>
+          <div class="pref-row"><span>OpenJDK</span><div><button class="btn secondary" type="button" :disabled="busy" @click="manageJava">{{t('管理 Java 运行环境')}}</button></div></div>
+          <p class="helper">{{t('仅 JDBC 数据库需要 Java；可在连接时选择自动下载或复用本机 Java。')}}</p>
           <div class="pref-section-title">{{ t('可执行文件') }}</div>
           <div v-for="name in toolNames" :key="name" class="tool-path"><label :for="'tool-'+name">{{ name }}</label><input :id="'tool-'+name" :value="native.tools[name]||''" :aria-label="name" spellcheck="false" :disabled="busy" @input="native.tools[name]=($event.target as HTMLInputElement).value;delete status[name];delete versions[name]" /><button class="btn secondary small" :aria-label="t('选择可执行文件')+' '+name" :disabled="busy" @click="browse(name)">…</button><button class="btn secondary small" :disabled="busy||!native.tools[name]" @click="check(name)">{{ t('验证') }}</button><button class="btn secondary small" :disabled="busy||!native.tools[name]" @click="version(name)">--version</button><span v-if="versions[name]" class="tool-version" style="grid-column:2/-1;white-space:pre-wrap;overflow-wrap:anywhere">{{ versions[name] }}</span><span></span><span v-if="status[name]!==undefined" class="tool-status">{{ t(status[name]?'文件可用':'文件不可用') }}</span></div>
           <p class="helper">{{ t('配置工具绝对路径并检查版本。数据库菜单可执行受控导入、导出和备份恢复。') }}</p>
@@ -142,7 +177,7 @@ onMounted(()=>{void action(async()=>{native.value=normalizeNativePreferences(awa
           <div class="pref-section-title">{{ t('本地数据') }}</div><p class="helper">{{ t('所有设置保存在本机，不需要账户或云服务。') }}</p>
         </template>
       </div>
-      <footer class="dialog-footer"><button class="btn secondary" :disabled="busy" @click="emit('newWindow')">{{t('新建工作区窗口')}}</button><button class="btn secondary pref-reset" :disabled="busy||!ready" @click="reset">{{ t('还原默认值') }}</button><button class="btn secondary" :disabled="busy" @click="emit('close')">{{ t('取消') }}</button><button class="btn primary" data-action="save-preferences" :disabled="busy||!ready" @click="save">{{ t('确认') }}</button></footer>
+      <footer class="dialog-footer"><button class="btn secondary" :disabled="busy" @click="emit('newWindow')">{{t('新建工作区窗口')}}</button><button class="btn secondary pref-reset" :disabled="busy||!ready" @click="reset">{{ t('还原默认值') }}</button><button class="btn secondary" :disabled="busy" @click="emit('close')">{{ t('取消') }}</button><button class="btn primary" data-action="save-preferences" :disabled="busy||!ready||shortcutErrors.length>0" @click="save">{{ t('确认') }}</button></footer>
     </section>
   </div>
 </template>

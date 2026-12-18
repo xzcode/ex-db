@@ -76,6 +76,7 @@ try{
   assert.equal((await execute({action:'redis.get',key:keys[0]!})).redisType,'none')
   console.log('Redis all six native Key types, initial values, TTL, duplicate/rename no-clobber passed')
  }else{
+  if(kind!=='mysql'&&kind!=='mariadb'&&kind!=='sqlite'&&kind!=='clickhouse')throw Error('This fixture requires an engine with graphical table design support')
   let commandClient:Awaited<ReturnType<typeof openClickHouseClients>>|undefined
   let rawClickHouse:ReturnType<Awaited<ReturnType<typeof openClickHouseClients>>['make']>|undefined
   if(kind==='clickhouse'){

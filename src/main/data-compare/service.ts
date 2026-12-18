@@ -10,6 +10,8 @@ import type {MigrationEndpoint} from '../migration/endpoint'
 import {requireActive} from '../migration/endpoint'
 import {MysqlMigrationEndpoint,migrationError} from '../migration/mysql-endpoint'
 import {SqliteMigrationEndpoint} from '../migration/sqlite-endpoint'
+import {ExtendedSqlMigrationEndpoint,extendedSqlShape} from '../migration/extended-sql-endpoint'
+import {isExtendedSql} from '../../shared/extended-sql'
 import {MongoMigrationEndpoint} from '../migration/mongo-endpoint'
 import {ClickHouseMigrationEndpoint} from '../migration/clickhouse-endpoint'
 import {RedisMigrationEndpoint} from '../migration/redis-endpoint'
@@ -50,6 +52,10 @@ function columnsFor(kind:DatabaseKind,a:SchemaObject,b:SchemaObject,request:Comp
  let keys=request.keys
  if(!keys){
   if(kind==='sqlite')keys=sqliteUpsertKeys(sqliteShape(a))
+  else if(isExtendedSql(kind)){
+   keys=extendedSqlShape(a)?.metadata.primaryKeys
+   if(JSON.stringify(keys)!==JSON.stringify(extendedSqlShape(b)?.metadata.primaryKeys))throw failure('源与目标主键不一致')
+  }
   else if(kind==='mysql'||kind==='mariadb'){
    // A separate unique index does not make the primary key unsuitable
    // for read-only comparison; omit it for this metadata helper only.
@@ -64,7 +70,7 @@ function columnsFor(kind:DatabaseKind,a:SchemaObject,b:SchemaObject,request:Comp
 }
 async function* ordinaryRows(endpoint:MigrationEndpoint,location:CompareLocation,columns:string[],keys:string[]):AsyncIterable<CompareRecord>{
  let rows:AsyncIterable<Record<string,unknown>>
- if(endpoint instanceof MysqlMigrationEndpoint||endpoint instanceof SqliteMigrationEndpoint)rows=endpoint.fileRows(location.database,location.entity!,columns,undefined,true)
+ if(endpoint instanceof MysqlMigrationEndpoint||endpoint instanceof SqliteMigrationEndpoint||endpoint instanceof ExtendedSqlMigrationEndpoint)rows=endpoint.fileRows(location.database,location.entity!,columns,undefined,true)
  else if(endpoint instanceof ClickHouseMigrationEndpoint)rows=endpoint.mappedRows(location.database,location.entity!,columns)
  else throw failure('当前对象不支持数据比较')
  for await(const row of rows){
@@ -168,7 +174,7 @@ export class DataCompareService{
    job.phase='matching'
    await active.ledger.finish(signal)
    job.counts={...active.ledger.counts}
-   active.meta={sourceIdentity:s.identity,targetIdentity:t.identity,sourceConfig:hashConfig(sourceConfig),targetConfig:hashConfig(targetConfig),source:a,target:b,columns,keys:job.keys,writable,reason:writable?undefined:s.kind==='clickhouse'?'ClickHouse 缺少原子行级冲突校验，仅导出审核计划':'自动同步需要匹配的实际主键及普通目标结构'}
+   active.meta={sourceIdentity:s.identity,targetIdentity:t.identity,sourceConfig:hashConfig(sourceConfig),targetConfig:hashConfig(targetConfig),source:a,target:b,columns,keys:job.keys,writable,reason:writable?undefined:isExtendedSql(s.kind)?'原生数据库当前仅开放只读数据比较；同步计划可导出供审核':s.kind==='clickhouse'?'ClickHouse 缺少原子行级冲突校验，仅导出审核计划':'自动同步需要匹配的实际主键及普通目标结构'}
    requireActive(signal)
   }catch(e){state=signal.aborted?'cancelled':'failed';error=safeMessage(e)}
   finally{
@@ -185,6 +191,15 @@ export class DataCompareService{
   return {state,error,phase:'finished',endedAt:Date.now()}
  }
  list(owner:number){return structuredClone(this.owners.get(owner)?.items.map(x=>x.job)||[])}
+ /** Wait for all requested comparisons, including endpoint cleanup. */
+ async wait(owner:number):Promise<CompareJob[]>{
+  const context=this.owners.get(owner)
+  if(!context||context.closing)throw failure('比较结果不存在')
+  await context.done
+  return structuredClone(context.items.map(item=>item.job))
+ }
+ /** Main-owned automation cancellation must preserve outcomes until wait ends. */
+ cancelOwner(owner:number){this.owners.get(owner)?.controller.abort()}
  status(owner:number,id:unknown){return structuredClone(this.checked(owner,id).job)}
  page(owner:number,id:unknown,filter:CompareFilter,offset:number,limit:number){return this.completed(owner,id).ledger.page(filter,offset,limit)}
  detail(owner:number,id:unknown,recordId:number){return this.completed(owner,id).ledger.detail(recordId)}
@@ -327,6 +342,12 @@ export class DataCompareService{
   const context=this.owners.get(owner),job=context?.sync
   if(!job||job.id!==id)throw syncError('同步任务不存在')
   return structuredClone(context?.syncActive?{...job,state:'running' as const}:job)
+ }
+ async waitSync(owner:number,id:string):Promise<SyncJob>{
+  const context=this.owners.get(owner),job=context?.sync
+  if(!context||!job||job.id!==id)throw syncError('同步任务不存在')
+  await context.done
+  return structuredClone(job)
  }
  cancelSync(owner:number,id:unknown){const job=this.syncStatus(owner,id);if(job.state==='running')this.owners.get(owner)!.controller.abort()}
  syncHistory(){return this.history?.list()||[]}

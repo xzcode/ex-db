@@ -1,4 +1,5 @@
 import type {DatabaseKind} from './types'
+import {isExtendedSql} from './extended-sql'
 import {migrationName} from './migration'
 export type CompareKind='source-only'|'target-only'|'changed'
 export type CompareFilter=CompareKind|'all'
@@ -13,7 +14,7 @@ export interface CompareJob{
 export interface CompareDifference{id:number;kind:CompareKind;key:string}
 export interface CompareDetail extends CompareDifference{source?:string;target?:string;sourceTruncated:boolean;targetTruncated:boolean;changedFields:string[]}
 export interface ComparePage{items:CompareDifference[];total:number;offset:number;limit:number}
-export function compareSupported(kind:DatabaseKind){return ['mysql','mariadb','sqlite','mongodb','redis','clickhouse'].includes(kind)}
+export function compareSupported(kind:DatabaseKind){return isExtendedSql(kind)||['mysql','mariadb','sqlite','mongodb','redis','clickhouse'].includes(kind)}
 export function comparePairSupported(a:DatabaseKind,b:DatabaseKind){return compareSupported(a)&&compareSupported(b)&&(a===b||['mysql','mariadb'].includes(a)&&['mysql','mariadb'].includes(b))}
 export function normalizeCompareRequest(input:unknown):CompareRequest{
  const invalid=()=>Error('DATA_COMPARE: 比较参数无效')

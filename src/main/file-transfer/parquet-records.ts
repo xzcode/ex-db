@@ -4,6 +4,7 @@ import * as zlib from 'node:zlib'
 import type {AsyncBuffer,SchemaElement,FileMetaData,Compressors} from 'hyparquet'
 import {dataFileName} from '../../shared/file-transfer'
 import type {DatabaseKind} from '../../shared/types'
+import {isExtendedSql} from '../../shared/extended-sql'
 import {checkAborted} from '../operations/common'
 import {sqlFileValue} from './records'
 
@@ -21,6 +22,18 @@ function planColumn(name:string,kind:DatabaseKind,type:string):Column{
  const t=type.trim().toUpperCase()
  const scalar=(mode:Mode,extra:Partial<SchemaElement>):Column=>({mode,schema:{name:schema.name,repetition_type:'OPTIONAL',...extra}})
  if(kind==='mongodb')return {mode:'ejson',schema}
+ if(isExtendedSql(kind)){
+  if(/^(?:BOOLEAN|BOOL)$/.test(t)||kind==='sqlserver'&&t==='BIT')return scalar('boolean',{type:'BOOLEAN'})
+  if(/^(?:INT2|INT4|INT8|SERIAL|BIGSERIAL)$/.test(t))return scalar('integer',{type:'INT64'})
+  // Native drivers return floating and unconstrained NUMBER values as exact
+  // server text. Keep that text rather than guessing a binary64 conversion.
+  if(/^(?:REAL|FLOAT(?:4|8)?|DOUBLE PRECISION|BINARY_FLOAT|BINARY_DOUBLE)(?:\(|$)/.test(t)||/^(?:NUMBER|NUMERIC|DECIMAL)$/.test(t))return {mode:'text',schema}
+  if(/^NUMBER\(/.test(t)){
+   const n=/^NUMBER\((\d+)(?:,\s*(-?\d+))?\)/.exec(t)
+   if(n&&Number(n[2]||0)>=0&&Number(n[2]||0)<=Number(n[1]))return planColumn(name,'mysql','DECIMAL('+n[1]+','+(n[2]||'0')+')')
+   return {mode:'text',schema}
+  }
+ }
  if(kind==='sqlite'){
   if(/^(?:INT|INTEGER|BIGINT|SMALLINT|TINYINT)(?:\(\d+\))?$/.test(t))return scalar('integer',{type:'INT64'})
   if(/^(?:REAL|DOUBLE(?: PRECISION)?|FLOAT)$/.test(t))return scalar('double',{type:'DOUBLE'})

@@ -1,4 +1,5 @@
 import type {DatabaseKind} from './types'
+import {isExtendedSql} from './extended-sql'
 import type {SqlBrowsePredicate} from './sql-browse-predicate'
 import {compileSqlBrowsePredicate} from './sql-browse-predicate'
 export type MigrationMode='schema'|'data'|'structure-data'
@@ -6,13 +7,13 @@ export type MigrationPolicy='append'|'upsert'|'replace'
 export interface MigrationCondition {field:string;operator:'eq'|'ne'|'gt'|'gte'|'lt'|'lte'|'null'|'notNull';type:'String'|'Long'|'Decimal128'|'Double'|'ObjectId'|'Boolean';value:string}
 export interface MigrationCopyOptions {policy:MigrationPolicy;condition?:MigrationCondition}
 export function migrationPolicies(kind:DatabaseKind):MigrationPolicy[]{return ['mysql','mariadb','sqlite'].includes(kind)?['append','upsert','replace']:kind==='mongodb'||kind==='redis'?['append','upsert']:['append']}
-export function migrationConditions(kind:DatabaseKind){return ['mysql','mariadb','sqlite','mongodb'].includes(kind)}
+export function migrationConditions(kind:DatabaseKind){return isExtendedSql(kind)||['mysql','mariadb','sqlite','mongodb'].includes(kind)}
 export function migrationPolicyLabel(policy:MigrationPolicy,kind?:DatabaseKind){return policy==='replace'?'清空目标表后传输':policy==='upsert'?(kind==='redis'?'覆盖同名 Key':'按主键插入或更新'):'追加数据，冲突时停止'}
 
 export interface MigrationLocation {connectionId:string;database:string}
 export const migrationConversions=['auto','text','integer','decimal','double','boolean','binary','ejson','objectId'] as const
 export type MigrationConversion=typeof migrationConversions[number]
-export interface MigrationField {name:string;type:string;nullable?:boolean;required?:boolean;primary?:boolean}
+export interface MigrationField {name:string;type:string;nullable?:boolean;required?:boolean;primary?:boolean;generated?:boolean}
 export interface MigrationFieldMap {source:string;target:string;conversion:MigrationConversion}
 export interface MigrationObjectMap {source:string;target:string;fields:MigrationFieldMap[];predicate?:SqlBrowsePredicate;mongoFilter?:string}
 export interface MigrationTemplate {id:string;name:string;request:MigrationRequest;updatedAt:string}
@@ -32,7 +33,7 @@ export interface MigrationJob {
  startedAt:number;endedAt?:number;current?:string;phase:'checking'|'structure'|'copying'|'committing'|'finished'
  total:number;completed:string[];created:string[];rowsRead:number;rowsCommitted:number;rowsPending:number;bytesRead:number;rowsKnown?:boolean;sourceKind?:DatabaseKind;sourceLabel?:string;targetLabel?:string;policy?:MigrationPolicy;selectedObjects?:string[];requestKey?:string;sourceIdentityKey?:string;targetIdentityKey?:string;retryable?:string[];error?:string
 }
-export function migrationSupported(kind:DatabaseKind){return ['mysql','mariadb','mongodb','redis','sqlite','clickhouse'].includes(kind)}
+export function migrationSupported(kind:DatabaseKind){return isExtendedSql(kind)||['mysql','mariadb','mongodb','redis','sqlite','clickhouse'].includes(kind)}
 export function migrationMappedPairSupported(source:DatabaseKind,target:DatabaseKind){return migrationSupported(source)&&migrationSupported(target)&&(source==='redis'&&target==='redis'||source!=='redis'&&target!=='redis')}
 export function automaticMongoTransfer(source:DatabaseKind,target:DatabaseKind){return ['mysql','mariadb'].includes(source)&&target==='mongodb'}
 export function migrationPairSupported(source:DatabaseKind,target:DatabaseKind,mode?:MigrationMode){return migrationSupported(source)&&migrationSupported(target)&&(source===target||['mysql','mariadb'].includes(source)&&['mysql','mariadb'].includes(target)||mode==='data'&&migrationMappedPairSupported(source,target)||mode==='structure-data'&&automaticMongoTransfer(source,target))}

@@ -1,21 +1,26 @@
+import {serverActivityActions,activityWrites,isServerActivity} from '../../../shared/server-activity'
+import {maintenanceWrites} from '../../../shared/database-maintenance'
 import {openMongoClient} from '../mongo-client'
+import {mongoAccountActions} from '../../../shared/mongo-account-admin'
 import { metric,metrics } from '../../../shared/object-inspection'
 import type { MongoOperation } from '../../../shared/types'
 import { mongoCategory,mongoCategoryNodes,mongoCatalogNodes,type MongoCatalogEntry } from '../../../shared/mongo-catalog'
+import {transferGridFs} from '../../operations/mongo-gridfs'
 import { MongoOperations } from '../../operations/mongodb'
 import { describeMongoConnectionError } from '../mongo-diagnostics'
 import type { DatabaseAdapter,OperationAction } from './types'
 
-const actions=['mongo.find','mongo.createDatabase','mongo.dropDatabase','mongo.createCollection','mongo.collectionDesign','mongo.alterCollection','mongo.renameCollection','mongo.dropCollection','mongo.clearCollection','mongo.count','mongo.estimateCount','mongo.scriptWrite','mongo.aggregate','mongo.insert','mongo.replace','mongo.replaceBatch','mongo.delete','mongo.indexes','mongo.inspect','mongo.createIndex','mongo.dropIndex'] as const satisfies readonly OperationAction[]
+const actions=[...serverActivityActions,...mongoAccountActions,'mongo.maintenance','mongo.find','mongo.createDatabase','mongo.dropDatabase','mongo.createCollection','mongo.viewDesign','mongo.previewView','mongo.createView','mongo.alterView','mongo.dropView','mongo.collectionDesign','mongo.alterCollection','mongo.renameCollection','mongo.dropCollection','mongo.clearCollection','mongo.objectBatch','mongo.count','mongo.estimateCount','mongo.scriptWrite','mongo.aggregate','mongo.explain','mongo.profile','mongo.insert','mongo.maskedAppend','mongo.replace','mongo.replaceBatch','mongo.delete','mongo.deleteBatch','mongo.indexes','mongo.inspect','mongo.createIndex','mongo.alterIndex','mongo.dropIndex','mongo.gridfsDelete','mongo.gridfsList'] as const satisfies readonly OperationAction[]
 export const mongoAdapter:DatabaseAdapter={
   kind:'mongodb',actions,connectionError:describeMongoConnectionError,
-  writes(input){return ['mongo.createDatabase','mongo.dropDatabase','mongo.createCollection','mongo.alterCollection','mongo.renameCollection','mongo.dropCollection','mongo.clearCollection','mongo.scriptWrite','mongo.insert','mongo.replace','mongo.replaceBatch','mongo.delete','mongo.createIndex','mongo.dropIndex'].includes(input.action)},
+  writes(input){if(isServerActivity(input)&&activityWrites(input))return true;return input.action==='mongo.maintenance'?maintenanceWrites(input):['mongo.changeAccount','mongo.createDatabase','mongo.dropDatabase','mongo.createCollection','mongo.createView','mongo.alterView','mongo.dropView','mongo.alterCollection','mongo.renameCollection','mongo.dropCollection','mongo.clearCollection','mongo.objectBatch','mongo.scriptWrite','mongo.insert','mongo.maskedAppend','mongo.replace','mongo.replaceBatch','mongo.delete','mongo.deleteBatch','mongo.createIndex','mongo.alterIndex','mongo.dropIndex','mongo.gridfsDelete'].includes(input.action)},
   async connect({config,transport,tls}){
     const client=await openMongoClient(config,transport,tls)
     try{
       const operations=new MongoOperations(client)
       return {
         execute:(input,context)=>operations.execute(input as MongoOperation,context),
+        gridfsTransfer:(input,path,context,options)=>transferGridFs(client,input,path,context,options),
         async roots(){
           try{
             const data=await client.db().admin().listDatabases({nameOnly:true,authorizedDatabases:true,maxTimeMS:10000})
@@ -46,7 +51,10 @@ export const mongoAdapter:DatabaseAdapter={
             while(cursor<targets.length&&!context.signal?.aborted&&Date.now()<deadline){
               const node=targets[cursor++]!
               try{
-                const stats=await client.db(database).command({collStats:node.entity,scale:1},{signal:context.signal,timeoutMS:Math.min(1200,Math.max(1,deadline-Date.now())),raw:false,promoteValues:true,promoteLongs:false})
+                const budget=Math.min(1200,Math.max(1,deadline-Date.now()))
+                const deadlineSignal=AbortSignal.timeout(budget)
+                const signal=context.signal?AbortSignal.any([context.signal,deadlineSignal]):deadlineSignal
+                const stats=await client.db(database).command({collStats:node.entity,scale:1,maxTimeMS:budget},{signal,raw:false,promoteValues:true,promoteLongs:false})
                 node.metrics=metrics(metric('文档数',stats.count),metric('已固定',stats.capped,'boolean'),metric('数据大小',stats.size,'bytes'),metric('对象的平均大小',stats.avgObjSize,'bytes'),metric('存储大小',stats.storageSize,'bytes'))
               }catch{/* unavailable metadata is represented by an empty cell */}
             }

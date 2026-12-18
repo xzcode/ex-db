@@ -1,6 +1,12 @@
 import {BSON} from 'mongodb'
+import {maskTransferKind,normalizeMaskTransfer,maskTransferError,type MaskTransferPlan,type MaskTransferRequest} from '../../shared/masked-transfer'
+import {prepareMaskedTransfer,rejectMaskSameTarget} from './masked-transfer'
 import {createHash,randomUUID} from 'node:crypto'
 import type {ConnectionConfig} from '../../shared/types'
+import {isExtendedSql} from '../../shared/extended-sql'
+import {ExtendedSqlMigrationEndpoint,extendedSqlShape,planExtendedSqlMigration} from './extended-sql-endpoint'
+import {compileExtendedFilter} from '../operations/extended-sql-dialect'
+import {migrationBrowseFilter} from './condition'
 import {migrationName,migrationSupported,normalizeMigrationRequest,type MigrationJob,type MigrationPlan,type MigrationRequest,type MigrationField} from '../../shared/migration'
 import {protectedDatabase} from '../../shared/database-admin'
 import {connectionDisplayEndpoint} from '../../shared/connection-form'
@@ -8,7 +14,7 @@ import {MysqlMigrationEndpoint,migrationError} from './mysql-endpoint'
 import {planMysqlMigration,type SchemaSnapshot} from './mysql-schema'
 import {MongoMigrationEndpoint,planMongoMigration} from './mongo-endpoint'
 import {RedisMigrationEndpoint,planRedisMigration} from './redis-endpoint'
-import type {MigrationEndpoint} from './endpoint'
+import {requireActive,type MigrationEndpoint} from './endpoint'
 import {automaticMongoTransfer,migrationPairSupported,migrationMappedPairSupported,migrationNativePair,migrationPolicies,migrationConditions,migrationRemaining,type MigrationStep} from '../../shared/migration'
 import {sqlMigrationCondition} from './condition'
 import {mongoMigrationFilter} from './mongo-condition'
@@ -26,7 +32,9 @@ export async function openEndpoint(config:ConnectionConfig,signal:AbortSignal,fa
  case 'sqlite':return SqliteMigrationEndpoint.open(config,signal,factory,modulePath)
  case 'mongodb':return MongoMigrationEndpoint.open(config,signal)
  case 'redis':return RedisMigrationEndpoint.open(config,signal)
- default:return MysqlMigrationEndpoint.open(config,signal)
+ case 'mysql':case 'mariadb':return MysqlMigrationEndpoint.open(config,signal)
+ default:if(isExtendedSql(config.kind))return ExtendedSqlMigrationEndpoint.open(config,signal,factory,modulePath)
+ throw Error('MIGRATION_UNSUPPORTED: 当前数据库类型尚不支持此操作')
  }
 }
 function buildMigrationPlan(source:SchemaSnapshot,target:SchemaSnapshot,request:MigrationRequest,s:MigrationEndpoint,t:MigrationEndpoint){
@@ -38,7 +46,9 @@ function buildMigrationPlan(source:SchemaSnapshot,target:SchemaSnapshot,request:
  else if(s.kind==='sqlite')steps=planSqliteMigration(source,target,request.mode)
  else if(s.kind==='mongodb')steps=planMongoMigration(source,target,request.mode)
  else if(s.kind==='redis')steps=planRedisMigration(source,target,request.mode,policy)
- else steps=planMysqlMigration(source,target,request.mode,request.target.database,s.kind,t.kind,request.includeDependencies===true)
+ else if(isExtendedSql(s.kind)&&s.kind===t.kind)steps=planExtendedSqlMigration(source,target,request.mode)
+ else if(['mysql','mariadb'].includes(s.kind)&&['mysql','mariadb'].includes(t.kind))steps=planMysqlMigration(source,target,request.mode,request.target.database,s.kind,t.kind,request.includeDependencies===true)
+ else throw Error('MIGRATION_UNSUPPORTED: 跨引擎传输需要显式字段映射')
  return steps.map(step=>{
   if(!step.transfer||!step.executable)return step
   const a=source.objects.find(o=>o.name===step.name),b=target.objects.find(o=>o.name===step.name)
@@ -52,6 +62,7 @@ function buildMigrationPlan(source:SchemaSnapshot,target:SchemaSnapshot,request:
   if(request.condition){
    try{
     if(s.kind==='mongodb')mongoMigrationFilter(request.condition)
+    else if(isExtendedSql(s.kind))compileExtendedFilter(s.kind,request.source.database,a.name,migrationBrowseFilter(request.condition),new Set(extendedSqlShape(a)?.metadata.columns.map(c=>c.name)||[]))
     else sqlMigrationCondition(request.condition,s.kind==='sqlite'?sqliteShape(a)?.fields.map(f=>f.name)||[]:a.shape?.columns.map(c=>c.name)||[],s.kind==='sqlite'?'sqlite':'mysql')
    }catch{return reject('FILTER FIELD OR TYPE UNSUPPORTED')}
   }
@@ -89,6 +100,7 @@ function sameTarget(source:MigrationEndpoint,target:MigrationEndpoint,request:Mi
 }
 export class MigrationService{
  private plans=new Map<number,PrivatePlan>()
+ private masked=new Map<number,{plan:MaskTransferPlan;request:Omit<MaskTransferRequest,'rows'>;rows:Record<string,unknown>[];sessionId:string;sourceConfig:string;targetConfig:string;sourceIdentity:string;targetIdentity:string;targetKey:string}>()
  private active=new Map<number,Active>()
  private jobs=new Map<number,MigrationJob[]>()
  private targets=new Set<string>()
@@ -125,6 +137,61 @@ export class MigrationService{
   let s:MigrationEndpoint|undefined,t:MigrationEndpoint|undefined
   try{s=await openEndpoint(source,signal,this.sqliteFactory,this.sqliteModulePath);t=await openEndpoint(target,signal,this.sqliteFactory,this.sqliteModulePath);return await fn(s,t)}
   finally{await Promise.allSettled([s?.close(),t?.close()])}
+ }
+ async previewMasked(owner:number,sessionId:string,source:ConnectionConfig,input:unknown):Promise<MaskTransferPlan>{
+  this.masked.delete(owner)
+  const raw=input as MaskTransferRequest,target=this.config(raw?.targetConnectionId)
+  if(!maskTransferKind(source.kind)||!maskTransferKind(target.kind))throw maskTransferError('当前数据库类型不支持脱敏传输')
+  const request=normalizeMaskTransfer(input,target.kind)
+  if(protectedDatabase(source.kind,request.sourceDatabase))throw maskTransferError('不允许操作系统数据库')
+  return this.run(owner,PREVIEW_TIMEOUT,async signal=>{
+   try{return await this.pair(source,target,signal,async(s,t)=>{
+    const targetSchema=await t.schema(request.targetDatabase,[request.targetEntity]),object=targetSchema.objects.find(o=>o.name===request.targetEntity)
+    // Metadata only, never source row reads. UUID catches MongoDB aliases.
+    const sourceObject=s.kind==='mongodb'&&t.kind==='mongodb'?(await s.schema(request.sourceDatabase,[request.sourceEntity])).objects.find(o=>o.name===request.sourceEntity):undefined
+    rejectMaskSameTarget(source.kind as import('../../shared/masked-transfer').MaskTransferKind,target.kind as import('../../shared/masked-transfer').MaskTransferKind,s.identity,t.identity,request.sourceDatabase,request.targetDatabase,sourceObject,object)
+    const rows=prepareMaskedTransfer(source.kind as import('../../shared/masked-transfer').MaskTransferKind,target.kind as import('../../shared/masked-transfer').MaskTransferKind,request,object)
+    const plan:MaskTransferPlan={id:randomUUID(),sourceLabel:label(source,request.sourceDatabase)+' / '+request.sourceEntity,targetLabel:label(target,request.targetDatabase)+' / '+request.targetEntity,targetKind:target.kind as import('../../shared/masked-transfer').MaskTransferKind,expiresAt:Date.now()+PLAN_TTL,count:rows.length,fields:request.fields.map(f=>f.target),sample:rows.slice(0,20)}
+    const {rows:_,...settings}=request
+    this.masked.set(owner,{plan,request:settings,rows,sessionId,sourceConfig:fingerprint(source),targetConfig:fingerprint(target),sourceIdentity:s.identity,targetIdentity:t.identity,targetKey:snapshotKey(targetSchema)})
+    return structuredClone(plan)
+   })}catch(e){if(e instanceof Error&&e.message.startsWith('MASK_TRANSFER:'))throw e;throw Error(migrationError(e))}
+  })
+ }
+ maskedConfirmation(owner:number,sessionId:string,planId:unknown):MaskTransferPlan{
+  const item=this.masked.get(owner)
+  if(!item||item.sessionId!==sessionId||item.plan.id!==planId||item.plan.expiresAt<Date.now()){this.masked.delete(owner);throw maskTransferError('脱敏传输预览已失效，请重新预览')}
+  return structuredClone(item.plan)
+ }
+ discardMasked(owner:number,sessionId:string,planId:unknown){
+  const item=this.masked.get(owner)
+  if(item?.sessionId===sessionId&&item.plan.id===planId)this.masked.delete(owner)
+ }
+ async runMasked(owner:number,sessionId:string,source:ConnectionConfig,planId:unknown):Promise<number>{
+  this.maskedConfirmation(owner,sessionId,planId)
+  const item=this.masked.get(owner)!
+  this.masked.delete(owner)
+  const target=this.config(item.request.targetConnectionId)
+  if(fingerprint(source)!==item.sourceConfig||fingerprint(target)!==item.targetConfig)throw maskTransferError('脱敏传输预览已失效，请重新预览')
+  const lock=item.targetIdentity+'\0'+item.request.targetDatabase.toLowerCase()
+  if(this.targets.has(lock))throw Error('MIGRATION_BUSY: 目标数据库已有迁移任务')
+  this.targets.add(lock)
+  let committed=0,uncertain=false
+  try{
+   return await this.run(owner,PREVIEW_TIMEOUT,async signal=>{
+    try{return await this.pair(source,target,signal,async(s,t)=>{
+     const request=item.request
+     if(s.identity!==item.sourceIdentity||t.identity!==item.targetIdentity||snapshotKey(await t.schema(request.targetDatabase,[request.targetEntity]))!==item.targetKey)throw maskTransferError('脱敏传输预览已失效，请重新预览')
+     async function* records(){for(const row of item.rows){requireActive(signal);yield row}}
+     const before=()=>{uncertain=true},ack=(n:number)=>{committed+=n;uncertain=false}
+     if(t instanceof MysqlMigrationEndpoint)await t.fileWrite(request.targetDatabase,request.targetEntity,item.plan.fields,'append',records(),before,ack)
+     else if(t instanceof MongoMigrationEndpoint)await t.fileWrite(request.targetDatabase,request.targetEntity,'append',records(),before,ack)
+     else throw maskTransferError()
+     if(committed!==item.rows.length)throw maskTransferError('写入结果不完整，请检查目标数据库')
+     return committed
+    })}catch(e){if(uncertain||committed)throw maskTransferError('目标可能已写入部分记录，请检查目标数据库');if(e instanceof Error&&e.message.startsWith('MASK_TRANSFER:'))throw e;throw Error(migrationError(e))}
+   })
+  }finally{this.targets.delete(lock)}
  }
  async catalog(owner:number,id:unknown,database?:unknown){
   const config=this.config(id),name=database===undefined?undefined:migrationName(database)
@@ -259,7 +326,7 @@ export class MigrationService{
        job.phase='copying'
        // Nontransactional targets may acknowledge a subset of the current
        // object. Mark it non-retryable before its first possible write.
-       const nontransactional=!['mysql','mariadb','sqlite'].includes(t.kind)
+       const nontransactional=!isExtendedSql(t.kind)&&!['mysql','mariadb','sqlite'].includes(t.kind)
        if(nontransactional){job.retryable=job.retryable!.filter(n=>n!==step.name);await this.checkpoint(job)}
        const callbacks:import('./endpoint').CopyCallbacks=[
         (rows,bytes)=>{job.rowsRead+=rows;job.bytesRead+=bytes},
@@ -294,6 +361,16 @@ export class MigrationService{
   const previous=(this.history?.list()||[]).filter(j=>j.state!=='running'&&!known.has(j.id))
   return structuredClone([...local,...previous].sort((a,b)=>b.startedAt-a.startedAt).slice(0,100))
  }
+ /** Main automation waits for endpoint cleanup and the terminal checkpoint,
+  * rather than treating the running snapshot returned by start as success. */
+ async wait(owner:number,id:string):Promise<MigrationJob>{
+  const job=this.jobs.get(owner)?.find(item=>item.id===id)
+  if(!job)throw new Error('MIGRATION_INPUT: 迁移任务不存在')
+  await this.active.get(owner)?.done.catch(()=>{})
+  return structuredClone(job)
+ }
+ /** Cancel a main-owned preview or run without removing its final outcome. */
+ cancelOwner(owner:number){this.active.get(owner)?.controller.abort()}
  async removeHistory(owner:number,id:unknown){
   if(typeof id!=='string'||!/^[-a-f0-9]{36}$/i.test(id))throw new Error('MIGRATION_INPUT: 迁移参数无效')
   if([...this.jobs.values()].some(jobs=>jobs.some(j=>j.id===id&&j.state==='running')))throw new Error('MIGRATION_BUSY: 当前已有迁移任务')
@@ -307,10 +384,10 @@ export class MigrationService{
   this.active.get(owner)?.controller.abort()
  }
  async closeOwner(owner:number){
-  this.plans.delete(owner)
+  this.plans.delete(owner);this.masked.delete(owner)
   const active=this.active.get(owner);active?.controller.abort()
   await active?.done.catch(()=>{})
-  this.plans.delete(owner);this.jobs.delete(owner)
+  this.plans.delete(owner);this.masked.delete(owner);this.jobs.delete(owner)
  }
- async closeAll(){await Promise.allSettled([...new Set([...this.active.keys(),...this.plans.keys(),...this.jobs.keys()])].map(owner=>this.closeOwner(owner)))}
+ async closeAll(){await Promise.allSettled([...new Set([...this.active.keys(),...this.plans.keys(),...this.masked.keys(),...this.jobs.keys()])].map(owner=>this.closeOwner(owner)))}
 }

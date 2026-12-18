@@ -1,3 +1,4 @@
+import {isExtendedSql} from './extended-sql'
 import type { DatabaseKind, ExplorerNode } from './types'
 
 export type QueryEngine=Exclude<DatabaseKind,'redis'>
@@ -8,7 +9,7 @@ export interface SavedQuery extends QueryDraft,QueryScope {id:string;createdAt:s
 export interface QuerySummary extends QueryScope {id:string;name:string;mode:QueryMode;createdAt:string;updatedAt:string;revision:string;bytes:number}
 export interface QuerySave {draft:QueryDraft;id?:string;revision?:string}
 export const isQueryId=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(v)
-const validKind=(v:unknown):v is QueryEngine=>v==='mysql'||v==='mariadb'||v==='sqlite'||v==='mongodb'||v==='clickhouse'
+const validKind=(v:unknown):v is QueryEngine=>v==='mysql'||v==='mariadb'||v==='sqlite'||v==='mongodb'||v==='clickhouse'||isExtendedSql(v)
 const obj=(v:unknown):Record<string,unknown>=>{if(!v||typeof v!=='object'||Array.isArray(v))throw new Error('查询记录参数错误');return v as Record<string,unknown>}
 export function queryModeFor(kind:QueryEngine,mode?:unknown):QueryMode{
  if(kind==='mongodb'){

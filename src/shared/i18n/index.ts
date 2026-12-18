@@ -1,3 +1,10 @@
+import {extendedSqlTraditional} from './catalog-extended-sql'
+import {automationTraditional} from './catalog-automation'
+import {mysqlAdvancedTraditional} from './catalog-mysql-advanced'
+import {activityTraditional} from './catalog-server-activity'
+import {dataSearchTraditional} from './catalog-data-search'
+import {schemaModelTraditional} from './catalog-schema-model'
+import {toolbarTraditional} from './catalog-toolbars'
 import {programDesignTraditional} from './catalog-program-design'
 import {designerAdvancedTraditional} from './catalog-designer-advanced'
 import {mongoSchemaTraditional} from './catalog-mongo-schema'
@@ -125,7 +132,7 @@ export function resolveLocale(preference: LanguagePreference, systemLanguage: st
 }
 export const catalogs: Readonly<Record<Locale, Readonly<Record<string, string>>>> = {
   'zh-CN': {}, en,
-  'zh-TW': { ...zh_TW, ...connectionCatalogs['zh-TW'], ...indexHelpCatalogs['zh-TW'], ...navigationCatalogs['zh-TW'], ...queryEditorCatalogs['zh-TW'], ...gridEditCatalogs['zh-TW'], ...clickHouseManagementCatalogs['zh-TW'], ...migrationCatalogs['zh-TW'], ...uiRefinementCatalogs['zh-TW'], ...queryRefinementCatalogs['zh-TW'], ...qRefinementTraditional, ...qFollowupTraditional,...compareTraditional,...creationTraditional,...objectDesignTraditional, ...designerAdvancedTraditional, ...mongoSchemaTraditional, ...redisAdvancedTraditional, ...programDesignTraditional },
+  'zh-TW': { ...zh_TW, ...connectionCatalogs['zh-TW'], ...indexHelpCatalogs['zh-TW'], ...navigationCatalogs['zh-TW'], ...queryEditorCatalogs['zh-TW'], ...gridEditCatalogs['zh-TW'], ...clickHouseManagementCatalogs['zh-TW'], ...migrationCatalogs['zh-TW'], ...uiRefinementCatalogs['zh-TW'], ...queryRefinementCatalogs['zh-TW'], ...qRefinementTraditional, ...qFollowupTraditional,...compareTraditional,...creationTraditional,...objectDesignTraditional, ...designerAdvancedTraditional, ...mongoSchemaTraditional, ...redisAdvancedTraditional, ...programDesignTraditional, ...mysqlAdvancedTraditional, ...activityTraditional, ...dataSearchTraditional, ...schemaModelTraditional, ...toolbarTraditional, ...automationTraditional,...extendedSqlTraditional },
   'ja': { ...ja, ...connectionCatalogs['ja'], ...indexHelpCatalogs['ja'], ...navigationCatalogs['ja'], ...queryEditorCatalogs['ja'], ...gridEditCatalogs['ja'], ...clickHouseManagementCatalogs['ja'], ...migrationCatalogs['ja'], ...uiRefinementCatalogs['ja'], ...compareEntryCatalogs['ja'], ...creationCatalogs['ja'], ...objectDesignCatalogs['ja'] },
   'ko': { ...ko, ...connectionCatalogs['ko'], ...indexHelpCatalogs['ko'], ...navigationCatalogs['ko'], ...queryEditorCatalogs['ko'], ...gridEditCatalogs['ko'], ...clickHouseManagementCatalogs['ko'], ...migrationCatalogs['ko'], ...uiRefinementCatalogs['ko'], ...compareEntryCatalogs['ko'], ...creationCatalogs['ko'], ...objectDesignCatalogs['ko'] },
   'de': { ...de, ...connectionCatalogs['de'], ...indexHelpCatalogs['de'], ...navigationCatalogs['de'], ...queryEditorCatalogs['de'], ...gridEditCatalogs['de'], ...clickHouseManagementCatalogs['de'], ...migrationCatalogs['de'], ...uiRefinementCatalogs['de'], ...compareEntryCatalogs['de'], ...creationCatalogs['de'], ...objectDesignCatalogs['de'] },

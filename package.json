@@ -1,17 +1,17 @@
 {
   "name": "ex-db",
   "productName": "EX DB",
-  "version": "1.2.5",
+  "version": "1.2.6",
   "private": true,
   "type": "module",
-  "description": "EX DB — local-first database explorer for MySQL, MariaDB, MongoDB, Redis, SQLite and ClickHouse",
+  "description": "EX DB — local-first desktop database management with native SQL, document and key-value engines",
   "main": "dist-electron/main.cjs",
   "scripts": {
     "predev": "npm run icons",
-    "dev": "concurrently -k \"vite --host 127.0.0.1\" \"wait-on http://127.0.0.1:5173 && npm run build:main && npm run build:preload && electron . --dev\"",
-    "build:main": "esbuild src/main/index.ts --bundle --platform=node --format=cjs --target=node22 --outfile=dist-electron/main.cjs --packages=external --external:electron && esbuild src/main/operations/sqlite-worker.ts --bundle --platform=node --format=cjs --target=node22 --outfile=dist-electron/sqlite-worker.cjs --packages=external",
+    "dev": "concurrently -k \"vite --host 127.0.0.1\" \"wait-on http://127.0.0.1:5173 && npm run build:main && npm run build:jdbc && npm run build:preload && electron . --dev\"",
+    "build:main": "esbuild src/main/index.ts --bundle --platform=node --format=cjs --target=node22 --outfile=dist-electron/main.cjs --packages=external --external:electron && esbuild src/main/operations/sqlite-worker.ts --bundle --platform=node --format=cjs --target=node22 --outfile=dist-electron/sqlite-worker.cjs --packages=external && esbuild src/main/connections/extended-sql-worker.ts --bundle --platform=node --format=cjs --target=node22 --outfile=dist-electron/extended-sql-worker.cjs --packages=external",
     "build:preload": "esbuild src/preload/index.ts --bundle --platform=node --format=cjs --target=node22 --outfile=dist-electron/preload.cjs --external:electron",
-    "build": "npm run icons && npm run build:main && npm run build:preload && vite build",
+    "build": "npm run icons && npm run build:main && npm run build:jdbc && npm run build:driver-notices && npm run build:preload && vite build",
     "typecheck": "vue-tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.main.json",
     "start": "electron .",
     "pack": "npm run build && electron-builder --dir",
@@ -23,24 +23,34 @@
     "smoke:electron": "node scripts/smoke-electron.mjs",
     "test:topology": "node --import tsx --test tests/mongo-topology.test.ts tests/redis-topology.test.ts",
     "icons": "node scripts/generate-icons.mjs",
-    "pretest:ui": "node -e \"if (!require('fs').existsSync('build/icon-brand.png')) require('child_process').execFileSync(process.execPath,['scripts/generate-icons.mjs'],{stdio:'inherit'})\""
+    "pretest:ui": "node -e \"if (!require('fs').existsSync('build/icon-brand.png')) require('child_process').execFileSync(process.execPath,['scripts/generate-icons.mjs'],{stdio:'inherit'})\"",
+    "build:jdbc": "node scripts/build-jdbc.mjs",
+    "build:driver-notices": "node scripts/build-driver-notices.mjs"
   },
   "dependencies": {
     "@clickhouse/client": "^1.25.0",
     "acorn": "^8.19.0",
+    "cron-parser": "5.10.7",
     "exceljs": "4.4.0",
+    "gaussdb-nodejs": "0.2.3",
+    "gaussdb-nodejs-cursor": "0.2.3",
     "hyparquet": "1.33.2",
     "hyparquet-writer": "0.18.1",
     "ioredis": "^5.11.1",
     "monaco-editor": "^0.57.0",
-    "mongodb": "^6.15.0",
+    "mongodb": "7.10.1",
     "mysql2": "^3.12.0",
+    "oracledb": "26.1.0",
     "papaparse": "^5.7.1",
+    "pg": "8.23.1",
+    "pg-cursor": "2.22.1",
     "prettier": "^3.10.1",
     "saxes": "6.0.0",
     "socks": "^2.8.11",
     "sql-formatter": "^15.10.0",
     "ssh2": "^1.16.0",
+    "tar": "8.1.9",
+    "tedious": "20.6.0",
     "vue": "^3.5.13",
     "yauzl": "3.4.0"
   },
@@ -55,6 +65,7 @@
     "electron": "^45.4.1",
     "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2",
+    "https-proxy-agent": "7.0.6",
     "tsx": "^4.23.15",
     "typescript": "^5.7.3",
     "vite": "^8.3.8",
@@ -63,7 +74,16 @@
   },
   "overrides": {
     "dompurify": "^3.5.0",
-    "uuid": "11.1.1"
+    "uuid": "11.1.1",
+    "unzipper": "0.12.5",
+    "cross-spawn": "7.1.1",
+    "tar": "8.1.9",
+    "node-gyp": "13.2.0",
+    "semver@>=7.0.0 <7.8.6": "7.8.6",
+    "minimatch@>=7.0.0 <11.0.8": "11.0.13",
+    "archiver-utils": {
+      "glob": "14.0.9"
+    }
   },
   "build": {
     "appId": "dev.dbex.desktop",
@@ -85,7 +105,9 @@
     ],
     "asar": true,
     "asarUnpack": [
-      "dist-electron/sqlite-worker.cjs"
+      "dist-electron/sqlite-worker.cjs",
+      "dist-electron/extended-sql-worker.cjs",
+      "dist-electron/jdbc/**/*"
     ],
     "mac": {
       "target": [
@@ -133,7 +155,7 @@
     }
   },
   "engines": {
-    "node": ">=22.18"
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
   },
   "homepage": "https://github.com/xzcode/ex-db",
   "repository": {

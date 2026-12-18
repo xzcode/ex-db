@@ -39,3 +39,27 @@ test('native write confirmation is dispatched by adapter and cannot use another 
   assert.equal(adapterOperationWrites('redis',{action:'redis.command',args:['GET','a']},false),false)
   assert.equal(adapterOperationWrites('redis',{action:'redis.command',args:['DEL','a']},true),true)
 })
+
+
+test('B11 server administration is not inherited by the SQLite compatibility adapter',()=>{
+  for(const action of ['mysql.eventLoad','mysql.eventSave','mysql.routineLoad','mysql.routineCall','server.activityList','server.activityTerminate'])assert.equal(adapterAllowsAction('sqlite',action),false,action)
+  assert.equal(adapterAllowsAction('mysql','mysql.routineCall'),true)
+  assert.equal(adapterAllowsAction('mariadb','mysql.eventSave'),true)
+  assert.equal(adapterAllowsAction('mongodb','mysql.routineCall'),false)
+  assert.equal(adapterAllowsAction('redis','mysql.eventSave'),false)
+  assert.throws(()=>adapterOperationWrites('sqlite',{action:'server.activityList',engine:'mysql'},false),/INVALID_OPERATION/)
+})
+
+test('B12 schema modeling reads are limited to the three relational model engines',()=>{
+ for(const kind of ['mysql','mariadb','sqlite'] as const){
+  const database=kind==='sqlite'?'main':'app'
+  assert.equal(adapterAllowsAction(kind,'schemaModel.catalog'),true)
+  assert.equal(adapterAllowsAction(kind,'schemaModel.read'),true)
+  assert.equal(adapterOperationWrites(kind,{action:'schemaModel.catalog',database},false),false)
+  assert.equal(adapterOperationWrites(kind,{action:'schemaModel.read',database,entities:['items']},false),false)
+ }
+ for(const kind of ['mongodb','redis','clickhouse'] as const){
+  assert.equal(adapterAllowsAction(kind,'schemaModel.read'),false)
+  assert.throws(()=>adapterOperationWrites(kind,{action:'schemaModel.read',database:'app',entities:['items']},true),/INVALID_OPERATION/)
+ }
+})

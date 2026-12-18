@@ -1,3 +1,5 @@
+import {serverActivityActions,activityWrites,isServerActivity} from '../../../shared/server-activity'
+import {chAccountActions} from '../../../shared/clickhouse-account-admin'
 import {programActions} from '../../../shared/program-design'
 import {openClickHouseClients} from '../clickhouse-client'
 import {ClickHouseOperations} from '../../operations/clickhouse'
@@ -7,8 +9,8 @@ import type {DatabaseAdapter} from './types'
 
 export const clickhouseAdapter:DatabaseAdapter={
  kind:'clickhouse',
- actions:[...programActions,'clickhouse.tableDesign','clickhouse.alterTable','clickhouse.createTable','clickhouse.query','clickhouse.browse','clickhouse.structure','clickhouse.inspect','clickhouse.management','clickhouse.mutationPreview','clickhouse.change','clickhouse.backupStatus','clickhouse.insert'],
- writes(input){return input.action==='program.save'||input.action==='program.drop'||input.action==='clickhouse.alterTable'||input.action==='clickhouse.createTable'||input.action==='clickhouse.change'||input.action==='clickhouse.insert'||input.action==='clickhouse.query'&&inspectClickHouseSql(input.sql).mode==='write'},
+ actions:[...serverActivityActions,...chAccountActions,...programActions,'clickhouse.tableDesign','clickhouse.alterTable','clickhouse.createTable','clickhouse.query','clickhouse.browse','clickhouse.structure','clickhouse.inspect','clickhouse.management','clickhouse.mutationPreview','clickhouse.change','clickhouse.backupStatus','clickhouse.backupCatalog','clickhouse.insert'],
+ writes(input){if(isServerActivity(input)&&activityWrites(input))return true;return input.action==='clickhouse.changeAccount'||input.action==='program.save'||input.action==='program.drop'||input.action==='clickhouse.alterTable'||input.action==='clickhouse.createTable'||input.action==='clickhouse.change'||input.action==='clickhouse.insert'||input.action==='clickhouse.query'&&inspectClickHouseSql(input.sql).mode==='write'},
  async connect({config,transport,tls}){
   const pool=await openClickHouseClients(config,transport,tls),make=pool.make
   const client=make(config.database||'default')

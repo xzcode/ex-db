@@ -21,7 +21,7 @@ export function normalizeQueryExecution(input:unknown):QueryExecution|undefined 
  return out
 }
 export function queryExecution(start:string,elapsed:number,result?:OperationResult,error?:unknown,batch?:QueryBatchResult):QueryExecution{
- const failure=error!==undefined?queryErrorCode(error):batch?.error?queryErrorCode(batch.error):undefined
+ const failure=error!==undefined?queryErrorCode(error):batch?.error?queryErrorCode(batch.error):batch?.errors?.length?queryErrorCode(batch.errors[0]!.error):undefined
  const execution:QueryExecution={executedAt:start,durationMs:Math.max(0,Math.round(elapsed)),status:failure==='CANCELLED'?'cancelled':failure?'failed':'success'}
  if(failure)execution.errorCode=failure
  if(result){execution.returnedRows=result.rows.length;execution.affectedRows=result.affectedRows;execution.truncated=!!result.truncated}

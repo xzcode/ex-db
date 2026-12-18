@@ -13,6 +13,8 @@ import {writeXlsxRecords} from './xlsx-records'
 import {MysqlMigrationEndpoint} from '../migration/mysql-endpoint'
 import {MongoMigrationEndpoint} from '../migration/mongo-endpoint'
 import {SqliteMigrationEndpoint} from '../migration/sqlite-endpoint'
+import {ExtendedSqlMigrationEndpoint} from '../migration/extended-sql-endpoint'
+import {isExtendedSql} from '../../shared/extended-sql'
 import type {SqliteProcessFactory} from '../operations/sqlite-client'
 import {publishNewFile} from '../operations/publish-file'
 import {protectedDatabase} from '../../shared/database-admin'
@@ -24,7 +26,7 @@ type Active={job:FileTransferJob;controller:AbortController;done:Promise<void>}
 type Runner=(work:(config:ConnectionConfig,signal:AbortSignal)=>Promise<void>)=>Promise<void>
 function safeFailure(e:unknown){
  const message=e instanceof Error?e.message:''
- if(/^(?:FILE_TRANSFER|MIGRATION_[A-Z_]+|CANCELLED|OUTPUT_EXISTS|OUTPUT_FILESYSTEM):/.test(message))return message
+ if(/^(?:GRIDFS|EDIT_CONFLICT|FILE_TRANSFER|MIGRATION_[A-Z_]+|CANCELLED|OUTPUT_EXISTS|OUTPUT_FILESYSTEM):/.test(message))return message
  return 'FILE_TRANSFER: '+String((e as {code?:unknown})?.code||'UNKNOWN').replace(/[^a-zA-Z0-9_-]/g,'').slice(0,60)
 }
 export class FileTransferService{
@@ -72,6 +74,19 @@ export class FileTransferService{
  private async clearReport(owner:number){const old=this.reports.get(owner);if(old){this.reports.delete(owner);await rm(old.dir,{recursive:true,force:true})}}
  async closeOwner(owner:number){this.closed.add(owner);this.previews.delete(owner);const active=this.active.get(owner);active?.controller.abort();await active?.done.catch(()=>{});await this.clearReport(owner);this.jobs.delete(owner)}
  async closeAll(){await Promise.allSettled([...new Set([...this.previews.keys(),...this.active.keys(),...this.jobs.keys(),...this.reports.keys()])].map(id=>this.closeOwner(id)))}
+ startGridFs(owner:number,input:import('../../shared/mongo-gridfs').GridFsTransferRequest,path:string,runner:(signal:AbortSignal,options:import('../operations/mongo-gridfs').GridFsTransferOptions)=>Promise<{bytes:number}>,totalBytes?:number,stamp?:FileIdentity){
+  if(this.closed.has(owner)||this.active.has(owner))throw Error('FILE_TRANSFER: 当前已有文件传输任务')
+  const job:FileTransferJob={id:randomUUID(),direction:input.direction==='upload'?'import':'export',state:'running',read:0,committed:0,skipped:0,bytes:0,file:basename(path),rowsKnown:false,totalBytes}
+  const controller=new AbortController();let uncertain=false
+  this.previews.delete(owner);this.jobs.set(owner,job)
+  const done=Promise.resolve().then(async()=>{
+   await this.clearReport(owner);checkAborted(controller.signal)
+   const result=await runner(controller.signal,{expected:stamp,onBytes:n=>{job.bytes=n},beforeWrite:()=>{uncertain=true}})
+   job.bytes=result.bytes;job.committed=1;job.state='completed'
+  }).catch(e=>{job.state=uncertain?'uncertain':controller.signal.aborted?'cancelled':'failed';job.error=safeFailure(e)}).finally(()=>{if(this.active.get(owner)?.controller===controller)this.active.delete(owner)})
+  this.active.set(owner,{job,controller,done})
+  return structuredClone(job)
+ }
  startClickHouse(owner:number,input:ClickHouseTransfer,path:string,runner:(signal:AbortSignal,options:import('../operations/clickhouse-transfer').ClickHouseFileOptions)=>Promise<{bytes:number}>,stamp?:FileIdentity){
   if(this.closed.has(owner)||this.active.has(owner))throw Error('FILE_TRANSFER: 当前已有文件传输任务')
   const job:FileTransferJob={id:randomUUID(),direction:input.direction,state:'running',read:0,committed:0,skipped:0,bytes:0,file:basename(path),rowsKnown:false,...(stamp?{totalBytes:stamp.size}:{})}
@@ -107,7 +122,9 @@ export class FileTransferService{
     await transferRedisArchive(config,request,path,preview?.stamp,job,signal,()=>{uncertain=true},n=>{job.committed+=n;uncertain=false})
     return
    }
-   const endpoint=config.kind==='sqlite'?await SqliteMigrationEndpoint.open(config,signal,this.factory,this.workerPath):config.kind==='mongodb'?await MongoMigrationEndpoint.open(config,signal):await MysqlMigrationEndpoint.open(config,signal)
+   if(isExtendedSql(config.kind)&&(request.format==='sql'||request.direction==='import'&&request.policy!==undefined&&request.policy!=='append'))throw Error('FILE_TRANSFER: 原生数据库仅支持 CSV/JSONL/Excel/Parquet 追加导入导出')
+   const endpoint=config.kind==='sqlite'?await SqliteMigrationEndpoint.open(config,signal,this.factory,this.workerPath):config.kind==='mongodb'?await MongoMigrationEndpoint.open(config,signal):isExtendedSql(config.kind)?await ExtendedSqlMigrationEndpoint.open(config,signal,this.factory,this.workerPath):config.kind==='mysql'||config.kind==='mariadb'?await MysqlMigrationEndpoint.open(config,signal):undefined
+   if(!endpoint)throw Error('FILE_TRANSFER: 当前数据库类型尚不支持此操作')
    try{
     const target=request.database,entity=request.entity
     if(request.direction==='export'){

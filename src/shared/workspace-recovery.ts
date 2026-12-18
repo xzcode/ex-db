@@ -6,7 +6,7 @@ import type { DatabaseKind, ExplorerNode } from './types'
 export const workbenchTabs=['data','query','aggregation','structure','console','management'] as const
 export type WorkbenchTab=typeof workbenchTabs[number]
 type SelectedNode={kind:ExplorerNode['kind'];database:string;entity?:string;category?:MongoCategory;sqlCategory?:MysqlCategory;queryId?:string;draftId?:string;queryMode?:QueryMode}
-export interface WorkspacePosition {tab:WorkbenchTab;node?:SelectedNode;tabs?:WorkspacePosition[]}
+export interface WorkspacePosition {tab:WorkbenchTab;node?:SelectedNode;tabs?:WorkspacePosition[];pinned?:boolean}
 export interface WorkspaceSnapshot {ids:string[];active?:string;positions:Record<string,WorkspacePosition>}
 const nodeKinds=['sql-category','database','table','collection','keyspace','view','mongo-category','mongo-function','mongo-indexes','gridfs-bucket','database-query','query-folder','saved-query','clickhouse-dictionary'] as const
 const isId=(v:unknown):v is string=>typeof v==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(v)
@@ -19,18 +19,18 @@ export function validWorkbenchTab(kind:DatabaseKind,tab:unknown,readOnly=false):
   if(tab==='structure'&&capabilities.browser!=='keyspace'&&!readOnly)return 'structure'
   return 'data'
 }
-export function workspacePosition(node:ExplorerNode|undefined,tab:unknown):WorkspacePosition{
+export function workspacePosition(node:ExplorerNode|undefined,tab:unknown,pinned=false):WorkspacePosition{
   const selected=node&&name(node.database)&&(nodeKinds as readonly string[]).includes(node.kind)?{
     kind:node.kind,database:node.database,entity:name(node.entity)?node.entity:undefined,category:mongoCategory(node.category)?.key,...(node.sqlCategory?{sqlCategory:node.sqlCategory}:{}),...(isQueryId(node.queryId)?{queryId:node.queryId}:node.kind==='saved-query'&&isQueryId(node.draftId)?{draftId:node.draftId}:{}),...(node.queryMode?{queryMode:node.queryMode}:{})
   }:undefined
-  return {tab:workbenchTabs.includes(tab as WorkbenchTab)?tab as WorkbenchTab:'data',node:selected}
+  return {tab:workbenchTabs.includes(tab as WorkbenchTab)?tab as WorkbenchTab:'data',node:selected,...(selected&&pinned?{pinned:true}:{})}
 }
 function normalizePosition(input:unknown):WorkspacePosition{
  const v=object(input),n=object(v.node)
  if(n.kind==='mongo-category'&&n.category==='mapReduce'&&name(n.database))return {tab:'data',node:{kind:'database',database:n.database}}
  const kind=nodeKinds.find(k=>k===n.kind)
  const node=kind&&name(n.database)?{kind,database:n.database,entity:name(n.entity)?n.entity:undefined,category:mongoCategory(n.category)?.key,...(mysqlCategory(n.sqlCategory)?{sqlCategory:mysqlCategory(n.sqlCategory)!.key}:{}),...(isQueryId(n.queryId)?{queryId:n.queryId}:kind==='saved-query'&&isQueryId(n.draftId)?{draftId:n.draftId}:{}),...(['sql','mongo-find','mongo-aggregation'].includes(String(n.queryMode))?{queryMode:n.queryMode as QueryMode}:{})}:undefined
- return {tab:workbenchTabs.includes(v.tab as WorkbenchTab)?v.tab as WorkbenchTab:'data',node}
+ return {tab:workbenchTabs.includes(v.tab as WorkbenchTab)?v.tab as WorkbenchTab:'data',node,...(node&&v.pinned===true?{pinned:true}:{})}
 }
 export function normalizeWorkspace(input:unknown):WorkspaceSnapshot{
  const raw=object(input),positions=Object.create(null) as WorkspaceSnapshot['positions']
@@ -47,7 +47,7 @@ export function normalizeWorkspace(input:unknown):WorkspaceSnapshot{
    if(!seen.has(key)){seen.add(key);tabs.push(item)}
    if(tabs.length>=12)break
   }
-  positions[id]={...position,...(tabs.length?{tabs}:{})}
+  positions[id]={...position,...(tabs.length?{tabs:[...tabs.filter(t=>t.pinned),...tabs.filter(t=>!t.pinned)]}:{})}
  }
  return {ids,active:isId(raw.active)&&ids.includes(raw.active)?raw.active:undefined,positions}
 }

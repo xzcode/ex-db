@@ -1,6 +1,7 @@
 // EX Brand V2.4: reproduce the approved packaging inputs without redrawing.
 import {mkdir,readFile,writeFile} from 'node:fs/promises'
 import {createHash} from 'node:crypto'
+import {fullBleedMacLayer} from './mac-icon-layer.mjs'
 const paths = {
   "icon.png": {
     "name": "1024.png",
@@ -29,14 +30,17 @@ for(const [name,{name:source,sha256}] of Object.entries(paths)){
  if(createHash('sha256').update(data).digest('hex')!==sha256)throw Error('EX_BRAND_ICON_MISMATCH: '+source)
  await writeFile('build/'+name,data)
 }
-// Icon Composer uses the full-canvas locked artwork, without the legacy
-// macOS safe-area inset. macOS supplies the single outer enclosure.
+// Brand exports include a transparent inset and a pre-rounded tile.
+// Build an opaque edge-to-edge square for Icon Composer; keep the pinned
+// artwork and every legacy/platform export unchanged.
 const iconPackage='build/DBEX.icon'
 await mkdir(iconPackage+'/Assets',{recursive:true})
-await writeFile(iconPackage+'/Assets/DBEX.png',await readFile('build/icon.png'))
+const layer=fullBleedMacLayer(await readFile('build/icon.png'))
+await writeFile(iconPackage+'/Assets/DBEX.png',layer.png)
+console.log('Prepared single-mask macOS layer from brand tile:',layer.bounds)
 const composition={
  fill:{solid:'srgb:0.07843,0.14510,0.21961,1.00000'},
- groups:[{layers:[{'image-name':'DBEX.png',name:'EX DB'}],shadow:{kind:'none',opacity:0},translucency:{enabled:false,value:0},specular:false}],
+ groups:[{layers:[{'image-name':'DBEX.png',name:'EX DB',position:{scale:1,'translation-in-points':[0,0]}}],shadow:{kind:'none',opacity:0},translucency:{enabled:false,value:0},specular:false}],
  'supported-platforms':{squares:'shared'}
 }
 await writeFile(iconPackage+'/icon.json',JSON.stringify(composition,null,2)+'\n')

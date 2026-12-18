@@ -9,6 +9,7 @@ import {newConnectionConfig} from '../src/shared/connection-form'
 import {newTableColumn,type TableColumnDraft,type TableKind} from '../src/shared/table-designer'
 import type {ExtendedTableDraft,TableChange} from '../src/shared/object-design'
 import {clickHouseEngines} from '../src/shared/clickhouse-design'
+import {indexCapabilities} from '../src/shared/mysql-designer-options'
 import {createTransport} from '../src/main/connections/transport'
 import {loadConnectionTls} from '../src/main/connections/tls-material'
 import {openClickHouseClients} from '../src/main/connections/clickhouse-client'
@@ -62,6 +63,25 @@ try{
   await run({action:'mysql.query',database,sql:"INSERT INTO orders(id,state) VALUES(3,'done')",confirmed:true})
   assert.equal((await run({action:query,database,sql:'SELECT code FROM orders WHERE id=3'})).rows[0]?.code,'NEW')
   await assert.rejects(run({action:alter,database,entity:'orders',baseline,changes:[{kind:'drop-check',name:'positive'}],confirmed:true}),/结构已变化/)
+  const caps=indexCapabilities(kind,session.serverVersion),title={...column('title','VARCHAR'),parameters:'100'}
+  await run({action:'mysql.createTable',database,definition:{name:'b3_indexes',engine:'InnoDB',columns:[newTableColumn(kind,'id',true),title],mysqlOptions:{rowFormat:'DYNAMIC'},indexes:[{name:'ix_title',unique:false,nativeType:'BTREE',columns:[{name:'title',direction:caps.descending?'DESC':'ASC',prefix:20}],comment:'B3 prefix',...(caps.optimizer?{optimizer:'disabled' as const}:{})} ]},confirmed:true})
+  let native=(await run({action:'mysql.tableDesign',database,entity:'b3_indexes'})).tableDesign!
+  assert.equal(native.indexes.find(i=>i.name==='ix_title')?.comment,'B3 prefix')
+  assert.match(native.indexes.find(i=>i.name==='ix_title')?.definition||'',/title\\(20\\)/)
+  if(caps.optimizer){
+   assert.equal(native.indexes.find(i=>i.name==='ix_title')?.optimizer,'disabled')
+   await run({action:'mysql.alterTable',database,entity:'b3_indexes',baseline:native,changes:[{kind:'index-optimizer',name:'ix_title',optimizer:'enabled'}],confirmed:true})
+   native=(await run({action:'mysql.tableDesign',database,entity:'b3_indexes'})).tableDesign!
+   assert.equal(native.indexes.find(i=>i.name==='ix_title')?.optimizer,'enabled')
+  }
+  if(caps.rename){
+   await run({action:'mysql.alterTable',database,entity:'b3_indexes',baseline:native,changes:[{kind:'rename-index',name:'ix_title',next:'ix_renamed'}],confirmed:true})
+   assert((await run({action:'mysql.tableDesign',database,entity:'b3_indexes'})).tableDesign?.indexes.some(i=>i.name==='ix_renamed'))
+  }
+  await run({action:'mysql.createTable',database,definition:{name:'b3_partition',engine:'InnoDB',columns:[newTableColumn(kind,'id',true),title],mysqlPartition:{method:'HASH',columns:['id'],count:4}},confirmed:true})
+  const partitions=await run({action:'mysql.partitionInfo',database,entity:'b3_partition',limit:2})
+  assert.equal(partitions.rows.length,2);assert.equal(partitions.nextOffset,2)
+
  }
  if(ch){
   assert.equal(baseline.columns.find(c=>c.name==='tags')!.draft!.codec,'ZSTD(3)')

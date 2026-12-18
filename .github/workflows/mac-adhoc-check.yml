@@ -6,6 +6,7 @@ on:
       - 'package.json'
       - 'build/entitlements.mac.plist'
       - 'scripts/generate-icons.mjs'
+      - 'scripts/mac-icon-layer.mjs'
       - 'scripts/verify-mac-package.sh'
       - 'scripts/render-macos-icon.swift'
       - 'assets/ex-brand/**'
@@ -25,7 +26,7 @@ permissions:
 jobs:
   mac-adhoc:
     if: >-
-      github.event_name != 'push' || (startsWith(github.event.head_commit.message, 'release: DB EX v1.2.2') || (startsWith(github.event.head_commit.message, 'release: DB EX v1.2.3') || (startsWith(github.event.head_commit.message, 'release: EX DB v1.2.4') || startsWith(github.event.head_commit.message, 'release: EX DB v1.2.5'))))
+      github.event_name != 'push' || (startsWith(github.event.head_commit.message, 'release: DB EX v1.2.2') || (startsWith(github.event.head_commit.message, 'release: DB EX v1.2.3') || (startsWith(github.event.head_commit.message, 'release: EX DB v1.2.4') || (startsWith(github.event.head_commit.message, 'release: EX DB v1.2.5') || startsWith(github.event.head_commit.message, 'release: EX DB v1.2.6')))))
     runs-on: macos-26
     timeout-minutes: 35
     steps:

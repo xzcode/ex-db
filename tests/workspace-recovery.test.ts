@@ -48,3 +48,17 @@ test('temporarily unavailable saved connections retain workspace recovery data u
  assert.equal(recovered.active,'online')
  assert.deepEqual(forgetWorkspaceConnection(recovered,'offline').ids,['online'])
 })
+
+import {orderedTabs,togglePinned,moveWorkspaceTab,closeTabRange} from '../src/shared/workspace-tabs'
+test('B10 pin ordering, bounded movement and batch close preserve fixed identities',()=>{
+ const a={node:{id:'a'}},b={node:{id:'b'},pinned:true},c={node:{id:'c'}}
+ const tabs=orderedTabs([a,b,c])
+ assert.deepEqual(tabs.map(t=>t.node.id),['b','a','c'])
+ assert.equal(moveWorkspaceTab(tabs,'a','b'),tabs)
+ assert.deepEqual(moveWorkspaceTab(tabs,'c','a').map(t=>t.node.id),['b','c','a'])
+ assert.deepEqual(closeTabRange(tabs,'c','others').map(t=>t.node.id),['a'])
+ assert.deepEqual(closeTabRange(tabs,'c','all').map(t=>t.node.id),['a','c'])
+ assert.equal(togglePinned(tabs,'a')[1],a)
+ const p=normalizeWorkspace({ids:['a'],positions:{a:{tab:'data',tabs:[{tab:'data',node:{kind:'table',database:'app',entity:'x'}},{tab:'query',pinned:true,node:{kind:'table',database:'app',entity:'y'}}]}}})
+ assert.equal(p.positions.a?.tabs?.[0]?.node?.entity,'y');assert.equal(p.positions.a?.tabs?.[0]?.pinned,true)
+})

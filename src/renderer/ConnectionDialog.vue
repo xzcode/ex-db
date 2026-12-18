@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {displayOperationError} from "../shared/confirmation-cancel"
+import {extendedSqlKinds,isExtendedSql} from '../shared/extended-sql'
 import { isMysqlFamily } from '../shared/relational-capabilities'
 import { t, localize } from './i18n'
 import { ref, computed, watch } from 'vue'
@@ -24,6 +25,7 @@ const config = ref<ConnectionConfig>(props.draft ? JSON.parse(JSON.stringify(pro
 config.value.proxy ||= { enabled: false, type: 'socks5', host: '', port: 1080 }
 config.value.ssh.jumps ||= []
 config.value.nodes ||= []
+config.value.sqlOptions ||= {}
 config.value.mongoTopology ||= config.value.mongoDirect ? 'direct' : 'auto'
 config.value.redisMode ||= 'standalone'
 const entry = ref<EntryMode>(initialEntry(props.draft))
@@ -31,7 +33,8 @@ const authMode = ref<DatabaseAuthMode>(initialAuth(config.value, props.draft))
 const revealPassword = ref(false)
 const revealUri = ref(false)
 const pages=computed(()=>config.value.kind==='sqlite'?allPages.filter(p=>p.key==='basic'||p.key==='advanced'):allPages)
-const kinds: DatabaseKind[] = ['mysql','mariadb','mongodb','redis','sqlite','clickhouse']
+const tlsUnavailable=computed(()=>config.value.kind==='dm'||config.value.kind==='yashandb')
+const kinds: DatabaseKind[] = ['mysql','mariadb','mongodb','redis','sqlite','clickhouse',...extendedSqlKinds]
 watch(()=>config.value.tls.enabled,(enabled,previous)=>{if(config.value.kind==='clickhouse'&&enabled!==previous){if(enabled&&config.value.port===8123)config.value.port=8443;else if(!enabled&&config.value.port===8443)config.value.port=8123}})
 const mongoUriActive = computed(() => config.value.kind === 'mongodb' && entry.value === 'uri')
 const usesSeeds = computed(() => config.value.kind === 'mongodb' ? !mongoUriActive.value && Boolean(config.value.nodes?.length) : config.value.kind === 'redis' && config.value.redisMode !== 'standalone')
@@ -42,6 +45,7 @@ function chooseKind(kind: DatabaseKind, mode: EntryMode = 'fields') {
   if (busy.value) return
   if (config.value.kind !== kind) {
     config.value = newConnectionConfig(kind)
+    config.value.sqlOptions ||= {}
     authMode.value = initialAuth(config.value)
     clearSecrets.value = []
     sshImport.value = null
@@ -71,6 +75,7 @@ function addSeed() {
 function snapshot(allowUnnamed = false) { return prepareConnection(config.value, { entry: entry.value, auth: authMode.value, draft: props.draft, clearSecrets: clearSecrets.value, allowUnnamed }) }
 function failure(reason: unknown) { error.value = displayOperationError(reason) }
 async function chooseSqlite(create=false){try{const path=await window.dbex.pickConnectionFile(create?'sqlite-create':'sqlite');if(path)config.value.filePath=path}catch(reason){failure(reason)}}
+async function chooseDmDriver(){try{const path=await window.dbex.pickConnectionFile('dm-driver-directory');if(path)config.value.sqlOptions!.dmDriverPath=path}catch(reason){failure(reason)}}
 async function test() {
   busy.value = true; error.value = ''; notice.value = ''
   try { const input = snapshot(true); notice.value = await window.dbex.testConnection(input.config, input.clearSecrets) }
@@ -111,8 +116,8 @@ function secretLabel(path: string) {
     <section v-if="stage === 'choose'" class="dialog connection-picker-dialog" role="dialog" aria-modal="true" aria-labelledby="picker-title">
       <header class="dialog-header"><h2 id="picker-title">{{ t('选择数据库类型') }}</h2><button class="icon-button" :aria-label="t('关闭弹窗')" @click="emit('close')">×</button></header>
       <div class="connection-picker-body">
-        <button v-for="kind in kinds" :key="kind" class="connection-choice" type="button" :aria-label="databaseNames[kind]" @click="chooseKind(kind)">
-          <DatabaseIcon :kind="kind" size="large" /><span class="choice-name">{{ databaseNames[kind] }}</span><span class="choice-port">{{ kind==='sqlite'?'Local':defaultPorts[kind] }}</span><span class="choice-arrow">›</span>
+        <button v-for="kind in kinds" :key="kind" class="connection-choice" type="button" :aria-label="t(databaseNames[kind])" @click="chooseKind(kind)">
+          <DatabaseIcon :kind="kind" size="large" /><span class="choice-name">{{ t(databaseNames[kind]) }}</span><span class="choice-port">{{ kind==='sqlite'?'Local':defaultPorts[kind] }}</span><span class="choice-arrow">›</span>
         </button>
         <div class="connection-picker-divider"></div>
         <button class="connection-choice uri-choice" type="button" :aria-label="t('使用 MongoDB URI')" @click="chooseKind('mongodb', 'uri')"><DatabaseIcon kind="mongodb" size="large" /><span class="choice-name">{{ t('使用 MongoDB URI') }}</span><span class="choice-arrow">›</span></button>
@@ -120,7 +125,7 @@ function secretLabel(path: string) {
       <footer class="dialog-footer"><button class="btn secondary" type="button" @click="emit('close')">{{ t('取消') }}</button></footer>
     </section>
     <section v-else class="dialog connection-dialog" role="dialog" aria-modal="true" aria-labelledby="conn-title">
-      <header class="dialog-header"><div class="connection-dialog-title"><DatabaseIcon :kind="config.kind" size="large" /><div><div class="eyebrow">{{ databaseNames[config.kind] }}</div><h2 id="conn-title">{{ props.draft ? t('编辑数据库连接') : t('创建数据库连接') }}</h2></div></div><button class="icon-button" :aria-label="t('关闭弹窗')" :disabled="busy" @click="emit('close')">×</button></header>
+      <header class="dialog-header"><div class="connection-dialog-title"><DatabaseIcon :kind="config.kind" size="large" /><div><div class="eyebrow">{{ t(databaseNames[config.kind]) }}</div><h2 id="conn-title">{{ props.draft ? t('编辑数据库连接') : t('创建数据库连接') }}</h2></div></div><button class="icon-button" :aria-label="t('关闭弹窗')" :disabled="busy" @click="emit('close')">×</button></header>
       <nav class="subtabs"><button v-for="item in pages" :key="item.key" type="button" :class="{ active: page === item.key }" :disabled="busy" @click="page = item.key">{{ t(item.label) }}<span v-if="(item.key === 'ssh' && config.ssh.enabled) || (item.key === 'tls' && config.tls.enabled) || (item.key === 'proxy' && config.proxy?.enabled)" class="enabled-dot"></span></button></nav>
       <div v-if="error" class="inline-message error connection-error" role="alert">{{ localize(error) }}<p v-if="error.includes('SSH_HOST_KEY')">{{ t('请独立核对提示中的服务器公钥指纹，再在对应 SSH 主机配置中填写；工具不会自动信任未知主机。') }}</p></div>
       <div v-if="notice" class="inline-message notice" role="status">{{ localize(notice) }}</div>
@@ -152,8 +157,8 @@ function secretLabel(path: string) {
                 <label v-if="config.kind === 'mongodb' && (config.mongoTopology === 'discover' || config.mongoReplicaSet)" class="connection-row"><span>{{ t('Replica Set 名称') }}</span><input v-model.trim="config.mongoReplicaSet" :placeholder="t('例如 rs0')" /></label>
                 <label v-if="config.kind === 'redis' && config.redisMode === 'sentinel'" class="connection-row"><span>{{ t('Master 名称') }}</span><input v-model.trim="config.sentinelMaster" placeholder="mymaster" /></label>
                 <div class="connection-field-divider"></div>
-                <label v-if="!isMysqlFamily(config.kind)" class="connection-row"><span>{{ t('认证方式') }}</span><select v-model="authMode"><option value="none">{{ t('无认证') }}</option><option value="password">{{ t('密码认证') }}</option></select></label>
-                <template v-if="isMysqlFamily(config.kind) || authMode === 'password'">
+                <label v-if="!isMysqlFamily(config.kind)&&!isExtendedSql(config.kind)" class="connection-row"><span>{{ t('认证方式') }}</span><select v-model="authMode"><option value="none">{{ t('无认证') }}</option><option value="password">{{ t('密码认证') }}</option></select></label>
+                <template v-if="isMysqlFamily(config.kind) || isExtendedSql(config.kind) || authMode === 'password'">
                   <label v-if="config.kind === 'mongodb'" class="connection-row"><span>{{ t('认证库 (authSource)') }}</span><input v-model.trim="config.authSource" placeholder="admin" /></label>
                   <label class="connection-row"><span>{{ t('用户名') }}</span><input v-model.trim="config.username" autocomplete="off" :placeholder="config.kind === 'redis' ? t('可留空') : ''" /></label>
                   <div class="connection-row"><label for="db-password">{{ t('密码') }}</label><div class="password-input"><input id="db-password" v-model="config.password" :type="revealPassword ? 'text' : 'password'" autocomplete="new-password" :placeholder="props.draft?.secretFields.includes('password') ? t('已保存 · 留空保留') : t('可留空')" /><button class="btn secondary small" type="button" :aria-label="t(revealPassword ? '隐藏密码' : '显示密码')" @click="revealPassword = !revealPassword">{{ t(revealPassword ? '隐藏' : '显示') }}</button></div></div>
@@ -165,6 +170,13 @@ function secretLabel(path: string) {
                   <label class="checkbox-row connection-indent"><input v-model="config.sentinelTls" type="checkbox" /> {{ t('Sentinel 使用 TLS') }}</label>
                 </template>
               </template>
+              <template v-if="isExtendedSql(config.kind)">
+                <div class="connection-field-divider"></div>
+                <label v-if="config.kind!=='oracle'&&config.kind!=='dm'" class="connection-row"><span>{{ t('数据库名称') }}</span><input v-model.trim="config.database" :aria-label="t('数据库名称')" spellcheck="false"/></label>
+                <template v-if="config.kind==='oracle'"><label class="connection-row"><span>{{t('连接标识')}} </span><select v-model="config.sqlOptions!.oracleSid" :aria-label="t('连接标识')"><option :value="false">Service name</option><option :value="true">SID</option></select></label><label class="connection-row"><span>{{config.sqlOptions!.oracleSid?'SID':t('服务名称')}}</span><input v-model.trim="config.sqlOptions!.serviceName" :aria-label="config.sqlOptions!.oracleSid?'SID':t('服务名称')" spellcheck="false"/></label></template>
+                <label class="connection-row"><span>{{t('默认模式 / 所有者')}}</span><input v-model.trim="config.sqlOptions!.schema" :aria-label="t('默认模式 / 所有者')" :placeholder="t('使用数据库默认值')" spellcheck="false"/></label>
+                <template v-if="config.kind==='dm'"><div class="connection-row"><label for="dm-driver-directory">{{t('达梦官方驱动目录')}}</label><div class="pref-inline"><input id="dm-driver-directory" v-model.trim="config.sqlOptions!.dmDriverPath" placeholder="/path/to/node_modules/dmdb" spellcheck="false"/><button type="button" class="btn secondary small" :disabled="busy" @click="chooseDmDriver">{{t('选择目录')}}</button></div></div><p class="helper connection-indent">{{t('达梦官方驱动需单独安装；请选择包含 package.json 的 dmdb 目录。')}}</p></template>
+              </template>
               <p v-if="mongoUriActive || isMysqlFamily(config.kind) || authMode === 'password'" class="helper connection-indent">{{ t('密码自动加密保存') }}</p>
               <p v-if="config.kind === 'mongodb' && !mongoUriActive" class="helper connection-indent">{{ t('使用单个主机、无 Replica Set 名称时，“自动”将直连指定地址，适合公网端口映射；填写 Replica Set 名称或多个种子节点则自动发现。使用 URI 时保留 URI 的拓扑设置。SRV 查询使用本机 DNS。需要自动故障转移时请选择副本集发现，成员地址需可达。') }}</p>
             </div>
@@ -175,16 +187,17 @@ function secretLabel(path: string) {
             <template v-if="config.ssh.enabled"><p class="helper field-wide">{{ t('连接顺序：代理（若启用）→ 前置跳板机 → 最终 SSH 服务器 → 数据库。每一级主机都需要独立核验指纹。') }}</p><section v-for="(hop, index) in config.ssh.jumps" :key="index" class="ssh-hop field-wide"><div class="row-between"><h3>{{ t('前置跳板机') }} {{ index + 1 }}</h3><button class="btn danger-text small" type="button" @click="config.ssh.jumps!.splice(index, 1)">{{ t('移除') }}</button></div><SshHostFields v-model="config.ssh.jumps![index]" :label="t('跳板机 {0} 主机', [index + 1])" /></section><button class="btn secondary field-wide" type="button" :disabled="(config.ssh.jumps?.length || 0) >= 3" @click="config.ssh.jumps!.push(newSshHost())">{{ t('＋ 添加前置跳板机（最多 3 级）') }}</button><section class="ssh-hop field-wide"><h3>{{ t('最终 SSH 服务器') }}</h3><SshHostFields v-model="config.ssh" /></section></template>
           </template>
           <template v-else-if="page === 'tls'">
-            <label class="checkbox-row field-wide"><input v-model="config.tls.enabled" type="checkbox" /> {{ t('启用 TLS / SSL') }}</label><template v-if="config.tls.enabled || config.sentinelTls"><FilePathField v-model="config.tls.caPath" class="field-wide" label="CA 证书路径" kind="certificate" :placeholder="t('留空使用系统信任的 CA')" /><FilePathField v-model="config.tls.certPath" class="field-wide" label="客户端证书 PEM 路径" kind="certificate" placeholder="/path/to/client.pem" /><FilePathField v-model="config.tls.keyPath" class="field-wide" label="客户端私钥路径" kind="private-key" placeholder="/path/to/client-key.pem" /><label class="field field-wide">{{ t('证书主机名 / SNI') }}<input v-model.trim="config.tls.servername" :placeholder="t('默认验证真实数据库主机名')" /></label><p class="helper field-wide">{{ t('启用 TLS 时校验证书与主机名；客户端证书与私钥须配对。CA 与客户端证书设置也用于已启用 TLS 的 Sentinel。集群节点需使用匹配各节点主机名的证书。') }}</p></template>
+            <label class="checkbox-row field-wide"><input v-model="config.tls.enabled" type="checkbox" :disabled="tlsUnavailable&&!config.tls.enabled" /> {{ t('启用 TLS / SSL') }}</label><p v-if="tlsUnavailable" class="helper field-wide">{{t('此引擎的 TLS 连接暂不可用；驱动尚不能验证服务器主机名。')}}</p><p v-if="config.kind==='oracle'" class="helper field-wide">{{t('Oracle TLS 使用直接连接并验证数据库主机名；不能同时使用 SSH 隧道或网络代理。')}}</p><template v-if="!tlsUnavailable&&(config.tls.enabled || config.sentinelTls)"><FilePathField v-model="config.tls.caPath" class="field-wide" label="CA 证书路径" kind="certificate" :placeholder="t('留空使用系统信任的 CA')" /><FilePathField v-model="config.tls.certPath" class="field-wide" label="客户端证书 PEM 路径" kind="certificate" placeholder="/path/to/client.pem" /><FilePathField v-model="config.tls.keyPath" class="field-wide" label="客户端私钥路径" kind="private-key" placeholder="/path/to/client-key.pem" /><label v-if="config.kind!=='oracle'" class="field field-wide">{{ t('证书主机名 / SNI') }}<input v-model.trim="config.tls.servername" :placeholder="t('默认验证真实数据库主机名')" /></label><p class="helper field-wide">{{ t('启用 TLS 时校验证书与主机名；客户端证书与私钥须配对。CA 与客户端证书设置也用于已启用 TLS 的 Sentinel。集群节点需使用匹配各节点主机名的证书。') }}</p></template>
           </template>
           <template v-else-if="page === 'proxy'">
             <label class="checkbox-row field-wide"><input v-model="config.proxy!.enabled" type="checkbox" /> {{ t('启用网络代理') }}</label><template v-if="config.proxy!.enabled"><label class="field">{{ t('代理协议') }}<select v-model="config.proxy!.type"><option value="socks5">SOCKS5</option><option value="http-connect">HTTP CONNECT</option></select></label><label class="field">{{ t('代理主机') }}<input v-model.trim="config.proxy!.host" /></label><label class="field">{{ t('代理端口') }}<input v-model.number="config.proxy!.port" type="number" min="1" max="65535" /></label><label class="field">{{ t('用户名') }}<input v-model="config.proxy!.username" autocomplete="off" /></label><label class="field field-wide">{{ t('密码') }}<input v-model="config.proxy!.password" type="password" autocomplete="new-password" :placeholder="t('已保存的凭据留空保留')" /></label><p class="helper field-wide">{{ t('代理会承载数据库连接；同时启用 SSH 时，代理用于到达第一级 SSH 服务器。') }}</p></template>
           </template>
           <template v-else>
             <label v-if="config.kind!=='sqlite'" class="field">{{ t('连接超时（毫秒）') }}<input v-model.number="config.connectTimeoutMs" type="number" min="1000" max="60000" /></label>
-            <label v-if="config.kind !== 'redis' && config.kind!=='sqlite' && !mongoUriActive" class="field field-wide">{{ t('默认数据库') }}<input v-model.trim="config.database" :placeholder="t('可留空')" /></label>
+            <label v-if="config.kind !== 'redis' && config.kind!=='sqlite' && !isExtendedSql(config.kind) && !mongoUriActive" class="field field-wide">{{ t('默认数据库') }}<input v-model.trim="config.database" :placeholder="t('可留空')" /></label>
             <label v-if="config.kind === 'redis'" class="field">Redis DB<input v-model.number="config.redisDb" type="number" min="0" max="1023" :disabled="config.redisMode === 'cluster'" /></label>
             <p v-if="config.kind === 'redis' && config.redisMode === 'cluster'" class="helper field-wide">{{ t('Cluster 使用 DB 0；Key 扫描按主节点进行，可在浏览器中切换节点。') }}</p>
+            <template v-if="config.kind==='yashandb'"><label class="field field-wide">{{t('Java 可执行文件')}}<input v-model.trim="config.sqlOptions!.javaPath" :placeholder="t('自动查找 Java')" spellcheck="false"/></label><label class="field field-wide">{{t('YashanDB JDBC 驱动')}}<input v-model.trim="config.sqlOptions!.jdbcJarPath" :placeholder="t('使用随应用提供的驱动')" spellcheck="false"/></label><p class="helper field-wide">{{t('崖山连接需要 Java 运行环境；可自动下载或指定本机 Java 和官方 JDBC 驱动。')}}</p></template>
             <label class="field field-wide">{{ t('分组名称') }}<input v-model.trim="config.group" maxlength="80" :placeholder="t('可留空')" /></label>
             <div class="field field-wide"><span>{{ t('连接颜色') }}</span><ConnectionColorPicker v-model="config.color" :disabled="busy" /></div>
             <section v-if="savedFields.length" class="secret-settings field-wide"><strong>{{ t('已保存的凭据') }}</strong><p class="compact-help">{{ t('凭据不会回传到界面。输入新值可替换，留空保留；勾选下方项目会在测试与保存时使用清除后的配置。') }}</p><label v-for="path in savedFields" :key="path" class="checkbox-row"><input type="checkbox" :checked="clearSecrets.includes(path)" @change="toggleClear(path)" /> {{ t('清除') }} {{ secretLabel(path) }}</label></section>

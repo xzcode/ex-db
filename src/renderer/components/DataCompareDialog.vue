@@ -3,6 +3,8 @@ import {displayOperationError} from "../../shared/confirmation-cancel"
 import {computed,onMounted,onBeforeUnmount,reactive,ref} from 'vue'
 import CompareSyncPanel from './CompareSyncPanel.vue'
 import {t,localize} from '../i18n'
+import {isExtendedSql} from '../../shared/extended-sql'
+import {migrationObjectEligible,nativeMigration} from '../migration-ui'
 import type {SavedConnection} from '../../shared/types'
 import type {MigrationCatalog,MigrationField} from '../../shared/migration'
 import {compareSupported,comparePairSupported,type CompareRequest,type CompareJob,type CompareFilter,type ComparePage,type CompareDetail,type CompareKind,type ComparePreset,type SyncPlan,type SyncJob,type CompareSelection} from '../../shared/data-compare'
@@ -19,6 +21,8 @@ const jobs=ref<CompareJob[]>([]),queue=ref<CompareRequest[]>([]),presets=ref<Com
 const selection=ref<Record<string,{id:number;kind:CompareKind}[]>>({}),consumed=ref<string[]>([])
 const plan=ref<SyncPlan>(),sync=ref<SyncJob>(),history=ref<SyncJob[]>([]),showHistory=ref(false)
 const currentSelected=computed(()=>job.value?selection.value[job.value.id]||[]:[])
+const syncJobs=computed(()=>jobs.value.filter(j=>!isExtendedSql(j.kind)&&!nativeMigration(...[j.request.source.connectionId,j.request.target.connectionId].map(id=>profiles.value.find(c=>c.id===id)?.kind))))
+const nativePair=computed(()=>nativeMigration(...[ends.source.id,ends.target.id].map(id=>profiles.value.find(c=>c.id===id)?.kind)))
 const syncing=computed(()=>sync.value?.state==='running')
 const describe=(req:CompareRequest)=>{
  const side=(l:CompareRequest['source'])=>(profiles.value.find(c=>c.id===l.connectionId)?.name||l.connectionId)+' / '+l.database+(l.entity?' / '+l.entity:'')
@@ -42,7 +46,8 @@ const states:Record<string,string>={queued:'已排队',running:'正在比较',co
 let timer:ReturnType<typeof setInterval>|undefined,disposed=false,polling=false,revision=0
 function report(e:unknown){if(!disposed)error.value=displayOperationError(e)}
 async function act(work:()=>Promise<void>){if(disabled.value)return;busy.value=true;error.value='';try{await work()}catch(e){report(e)}finally{busy.value=false}}
-function objects(end:End){return (end.catalog?.objects||[]).filter(o=>o.type==='collection'||o.type==='BASE TABLE'&&(o.engine?.toLowerCase()==='innodb'||o.engine==='MergeTree'||kind.value==='sqlite'))}
+function endpointKind(end:End){return profiles.value.find(c=>c.id===end.id)?.kind}
+function objects(end:End){return (end.catalog?.objects||[]).filter(o=>migrationObjectEligible(endpointKind(end),o))}
 function clearFields(){fields.value=[];keys.value=[];manual.value=false}
 async function clearResult(){revision++;pageLoading.value=false;job.value=undefined;jobs.value=[];page.value=undefined;detail.value=undefined;offset.value=0;filter.value='all';selection.value={};consumed.value=[];plan.value=undefined;sync.value=undefined;await window.dbex.closeDataCompare()}
 function queueCurrent(){if(!canStart.value)return;const r=request();if(!queue.value.some(v=>JSON.stringify(v)===JSON.stringify(r)))queue.value=[...queue.value,r]}
@@ -168,7 +173,7 @@ onBeforeUnmount(()=>{disposed=true;if(timer)clearInterval(timer);if(!closing.val
    <section v-for="side in (['source','target'] as const)" :key="side" class="compare-endpoint">
     <strong>{{t(side==='source'?'源数据库':'目标数据库')}}</strong>
     <label class="field">{{t('连接名称')}}<select v-model="ends[side].id" :aria-label="t(side==='source'?'源连接':'目标连接')" :disabled="disabled" @change="changeProfile(side)"><option value="">{{t('请选择连接')}}</option><option v-for="c in (side==='source'?profiles:targets)" :key="c.id" :value="c.id">{{c.name}} · {{c.kind}}</option></select></label>
-    <label class="field">{{t('数据库')}}<select v-model="ends[side].database" :aria-label="t(side==='source'?'源数据库':'目标数据库')" :disabled="disabled||!ends[side].catalog" @change="changeDatabase(side)"><option value="">{{t('请选择数据库')}}</option><option v-for="db in ends[side].catalog?.databases||[]" :key="db" :value="db">{{db}}</option></select></label>
+    <label class="field">{{t(isExtendedSql(endpointKind(ends[side]))?'模式 / 所有者':'数据库')}}<select v-model="ends[side].database" :aria-label="t(isExtendedSql(endpointKind(ends[side]))?(side==='source'?'源模式 / 所有者':'目标模式 / 所有者'):(side==='source'?'源数据库':'目标数据库'))" :disabled="disabled||!ends[side].catalog" @change="changeDatabase(side)"><option value="">{{t(isExtendedSql(endpointKind(ends[side]))?'选择模式 / 所有者':'请选择数据库')}}</option><option v-for="db in ends[side].catalog?.databases||[]" :key="db" :value="db">{{db}}</option></select></label>
     <label v-if="!isRedis" class="field">{{t('对象')}}<select v-model="ends[side].entity" :aria-label="t(side==='source'?'源对象':'目标对象')" :disabled="disabled||!ends[side].database" @change="changeEntity(side)"><option value="">{{t('未选择对象')}}</option><option v-for="o in objects(ends[side])" :key="o.name" :value="o.name">{{o.name}}</option></select></label>
    </section>
   </div>
@@ -194,10 +199,10 @@ onBeforeUnmount(()=>{disposed=true;if(timer)clearInterval(timer);if(!closing.val
    <template v-if="detail"><div class="compare-detail-heading"><strong>{{t('差异详情')}}</strong><span v-if="detail.changedFields.length">{{t('变化字段')}}：{{detail.changedFields.join(', ')}}</span><span v-else-if="detail.kind==='changed'">{{t('原生数据表示不同')}}</span></div><div class="compare-detail"><section><header>{{t('源记录')}}<small v-if="detail.sourceTruncated">{{t('预览已截断')}}</small></header><pre>{{detail.source??'—'}}</pre></section><section><header>{{t('目标记录')}}<small v-if="detail.targetTruncated">{{t('预览已截断')}}</small></header><pre>{{detail.target??'—'}}</pre></section></div></template>
   </template>
   <div v-else-if="!job||running" class="compare-empty">{{running?t('正在读取并比较数据'):t('选择源端和目标端后开始比较。')}}</div>
-  <CompareSyncPanel v-if="jobs.some(j=>j.state==='completed')||sync" v-model="plan" :jobs="jobs" :selection="selection" :sync="sync" :busy="disabled" :consumed="consumed" :describe="describe" @prepare="prepareSync" @apply="applySync" @export="exportPlan" @cancel="cancelSync"/>
+  <CompareSyncPanel v-if="syncJobs.some(j=>j.state==='completed')||sync" v-model="plan" :jobs="syncJobs" :selection="selection" :sync="sync" :busy="disabled" :consumed="consumed" :describe="describe" @prepare="prepareSync" @apply="applySync" @export="exportPlan" @cancel="cancelSync"/>
   </template>
  </div>
- <footer class="dialog-footer"><span class="compare-hint">{{t('比较为只读操作。同步必须单独确认，关闭后清理临时比较结果。')}}</span><button class="btn secondary" :disabled="busy||closing||syncing" @click="close">{{t('关闭')}}</button></footer>
+ <footer class="dialog-footer"><span class="compare-hint">{{t(nativePair?'原生数据库当前仅提供只读差异比较，不支持差异回写。':'比较为只读操作。同步必须单独确认，关闭后清理临时比较结果。')}}</span><button class="btn secondary" :disabled="busy||closing||syncing" @click="close">{{t('关闭')}}</button></footer>
  </section></div></Teleport>
 </template>
 <style scoped>

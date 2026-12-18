@@ -1,0 +1,48 @@
+/* Shared desktop command surfaces. All colors follow the selected EX DB theme. */
+:root{--tool-hover:color-mix(in srgb,var(--accent) 10%,var(--toolbar-bg));--tool-active:color-mix(in srgb,var(--accent) 16%,var(--panel));--tool-edge:color-mix(in srgb,var(--accent) 30%,var(--border-soft));--tool-size:28px}
+:root[data-density=compact]{--tool-size:26px}
+.ui-toolbar{display:flex;align-items:center;gap:4px;min-width:0;flex:none}
+.ui-tool-group{display:inline-flex;align-items:center;gap:2px;min-width:0;flex:none}
+.ui-tool-separator{align-self:center;flex:none;width:1px;height:20px;background:var(--border);opacity:.75;margin-inline:5px}
+.ui-tool-button{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:var(--tool-size);padding:4px 7px;border:1px solid transparent;border-radius:4px;background:transparent;color:var(--text);font-size:12px;font-weight:400;line-height:18px;white-space:nowrap;vertical-align:middle;flex:none;box-shadow:none;user-select:none;-webkit-app-region:no-drag;app-region:no-drag}
+.ui-tool-button>.ui-icon{color:var(--muted);width:17px;height:17px}
+.ui-tool-button:hover:not(:disabled){background:var(--tool-hover);border-color:var(--tool-edge);color:var(--text)}
+.ui-tool-button:hover:not(:disabled)>.ui-icon,.ui-tool-button.is-active>.ui-icon{color:var(--accent)}
+.ui-tool-button.is-active{background:var(--tool-active);border-color:var(--tool-edge);color:var(--accent)}
+.ui-tool-button:active:not(:disabled){background:var(--tool-active)}
+.ui-tool-button:disabled{opacity:.4;cursor:default}
+.ui-tool-button.is-compact{width:var(--tool-size);min-width:var(--tool-size);padding:4px}
+.ui-tool-button.is-compact>.ui-tool-label{display:none}
+.ui-tool-primary{background:var(--accent-button);border-color:var(--accent-button);color:#fff}
+.ui-tool-primary>.ui-icon,.ui-tool-primary:hover:not(:disabled)>.ui-icon{color:inherit}
+.ui-tool-primary:hover:not(:disabled){background:color-mix(in srgb,var(--accent-button) 90%,#fff);border-color:var(--accent-button);color:#fff}
+.ui-tool-danger,.ui-tool-danger>.ui-icon{color:var(--danger)}
+.ui-tool-danger:hover:not(:disabled){background:var(--danger-bg);border-color:color-mix(in srgb,var(--danger) 28%,transparent);color:var(--danger)}
+.ui-tool-quiet{color:var(--muted)}
+.ui-tool-label{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.ui-tool-menu{position:relative;display:inline-flex;flex:none;align-items:center;min-width:0}
+.ui-menu-chevron.ui-icon{width:11px;height:11px;opacity:.75;margin-inline-start:1px}
+.ui-tool-popup{position:fixed;z-index:11000;display:flex;flex-direction:column;gap:1px;min-width:216px;max-width:min(340px,calc(100vw - 16px));max-height:min(440px,calc(100dvh - 16px));overflow:auto;padding:5px;border:1px solid var(--border);border-radius:6px;background:var(--menu-bg,var(--panel));color:var(--text);box-shadow:0 6px 24px #0002,0 1px 3px #0002;font-size:12px;user-select:none;-webkit-app-region:no-drag;app-region:no-drag}
+.ui-tool-menu-item{display:flex;align-items:center;gap:8px;min-height:30px;width:100%;padding:5px 8px;text-align:start;border:1px solid transparent;border-radius:3px;background:transparent;color:var(--text);font-size:12px;line-height:18px;white-space:nowrap}
+.ui-tool-menu-item>.ui-icon{width:16px;height:16px;color:var(--muted)}
+.ui-tool-menu-label{flex:1;min-width:0;white-space:normal;overflow-wrap:anywhere}
+.ui-tool-menu-item:hover:not(:disabled),.ui-tool-menu-item:focus-visible{background:var(--selected);color:var(--text);outline:0;border-color:var(--tool-edge)}
+.ui-tool-menu-item:hover:not(:disabled)>.ui-icon,.ui-tool-menu-item:focus-visible>.ui-icon{color:var(--accent)}
+.ui-tool-menu-item:disabled{opacity:.42;cursor:default}
+.ui-tool-menu-item.is-danger,.ui-tool-menu-item.is-danger>.ui-icon{color:var(--danger)}
+.ui-tool-menu-item.is-danger:hover:not(:disabled){background:var(--danger-bg)}
+.ui-tool-menu-item kbd{color:var(--muted);font-size:10px;margin-inline-start:14px}
+.ui-tool-menu-item .ui-menu-check{width:14px;height:14px;color:var(--accent)}
+.ui-tool-menu-divider{height:1px;background:var(--border-soft);margin:4px 5px;flex:none}
+.ui-tool-menu-divider:has(span){height:auto;background:none;border-top:1px solid var(--border-soft);padding-top:6px;padding-bottom:2px;color:var(--muted);font-size:10px}
+.ui-tool-menu-divider:first-child:has(span){border-top:0;padding-top:1px}
+
+/* Legacy editor toolbars inherit the same light, rectangular command surface. */
+.editor-toolbar:not(.browser-top-toolbar)>.btn.secondary,.inspector-definition-toolbar>.btn.secondary{border-color:transparent;background:transparent;box-shadow:none;min-height:28px}
+.editor-toolbar:not(.browser-top-toolbar)>.btn.secondary:hover:not(:disabled),.inspector-definition-toolbar>.btn.secondary:hover:not(:disabled){border-color:var(--tool-edge);background:var(--tool-hover)}
+.inspector-definition-toolbar{gap:4px;padding:5px 8px}
+.inspector-object-icon>.ui-icon{width:23px;height:23px}
+.inspector-tabs>.ui-icon,.inspector-tabs>button>.ui-icon{width:18px;height:18px}
+.workbench-tabs>.tab-filler{min-width:8px}
+.browse-icon{box-shadow:none}
+@media(prefers-reduced-motion:reduce){.ui-tool-button,.ui-tool-menu-item{transition:none}}

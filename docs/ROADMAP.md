@@ -1,6 +1,6 @@
 # EX DB 路线图与交接
 
-当前代码版本为 **1.2.3**，已发布版本及下载以 [Releases](https://github.com/xzcode/ex-db/releases) 为准。v1.2.2 原生对象设计器已发布；v1.2.3 聚焦用户实际验收反馈及三平台升级，M14 自动化独立推进。历史阶段的验收结果不代替当前版本的检查。
+当前开发候选为 **1.2.6**，已发布版本及下载以 [Releases](https://github.com/xzcode/ex-db/releases) 为准。B1–B13 为本轮起点，B14 增加六类原生 SQL 数据库及工作区集成。下方保留历史阶段记录；历史验收结果不代替当前提交的检查。
 
 ## 里程碑
 
@@ -491,3 +491,223 @@ Historical 47-job results above are unchanged.
 ### v1.2.5 — Workspace and MongoDB transfer
 
 See [release scope](RELEASE_v1.2.5.md). Connection workspace menu and management table, Classic light palette, automatic SQL-to-MongoDB mappings, target creation and broader native document transfer. Full CI, including actual topology and installer verification, remains necessary before release.
+
+## 基础功能对标专项 B1–B10（2026-12-10）
+
+暂停扩展低频自动化工具，优先完善日常数据库管理工作流。
+B1 已实现连接收藏、导航筛选、资源搜索、扁平分组显示、分组重命名、
+活动对象定位、全部折叠、原生表字段/索引/约束子树和键盘导航。
+具体边界与验收见 [B1 导航专项](B1_NAVIGATION.md)。新提交仍需完整 CI。
+
+- B2：数据库对象列表、批量选择、对象级虚拟分组、各类型右键菜单。
+- B3：原生表结构设计器属性与交互对标。
+- B4：SQL 查询编辑器、补全、诊断及执行计划。
+- B5：MongoDB 原生管理。
+- B6：Redis 原生管理。
+- B7：数据编辑器交互细节。
+- B8：用户、角色与权限管理。
+- B9：备份恢复与数据库维护。
+- B10：全局 UI、快捷键及操作一致性。
+
+### B2 — 对象目录与批量操作（2026-12-10）
+
+已完成对象目录多选、组合键区间选择、虚拟分组及持久化、扁平显示、
+选中对象批量打开/复制名称/传输、MySQL/MariaDB 表清空/截断/删除/
+同库结构或数据复制，以及 MongoDB 普通集合批量清空/删除。
+对象分组目前仅作用于对象目录，资源树保持真实数据库层级。
+详见 [B2 实现及验收范围](B2_OBJECT_MANAGEMENT.md)。完整 CI 尚待验收。
+
+### B3 — 原生表结构设计器（2026-12-11）
+
+已实现字段属性联动、原生索引前缀/类型/注释/优化器状态与重命名、
+跨数据库外键及引用元数据选择、InnoDB 行格式与自增起始值、新建
+HASH/KEY 分区、现有分区分页查看、DDL 复制和导出。
+详见 [B3 原生设计器](B3_TABLE_DESIGNER.md)。新提交仍需完整 CI；
+复杂分区重组及未覆盖的原生属性保留原生 SQL 路径。
+
+### B4 — SQL 查询编辑器（2026-12-11）
+
+已实现 MySQL/MariaDB/SQLite 估算执行计划及原始计划导出、SQL 函数参数提示、
+选中语句格式化、查询快捷键、结果标签命名、固定结果预算及当前结果数据分析、
+只读批次可选出错后继续与失败语句详情。详见 [B4 查询编辑器](B4_QUERY_EDITOR.md)。
+ClickHouse 可视化计划和更全面的语义诊断尚待完善，新提交仍需综合 CI。
+
+
+### B5 — MongoDB 原生管理（2026-12-11）
+
+已实现原生估算执行计划、索引使用统计、可视化聚合管道设计器、复合索引及
+高级属性设计、原生视图定义管理与 GridFS 文件管理。GridFS 支持已有存储桶的
+流式上传/下载、文件 ID 定位删除、元数据及搜索、进度和取消；失败/中断写入
+结果不确定时需要刷新核对。详见 [B5 范围与验收](B5_MONGODB_MANAGEMENT.md)。
+六组计划功能已实现，本地专项通过；最终提交仍需完整 CI，不代表已发行。
+下一阶段 B6 Redis 原生管理。
+
+### B6 — Redis 原生管理（第一批，2026-12-11）
+
+已实现 Key 类型和过期状态筛选、SCAN 原生批次偏移续页、固定扫描节点、
+批量 TTL 设置/移除及逐 Key 执行结果、筛选存档范围保护。
+详见 [B6 范围与验收](B6_REDIS_MANAGEMENT.md)。后续继续原生数据类型编辑、
+内存分析、命令控制台和集群节点管理。最终提交仍需完整 CI。
+
+### B6 — Redis 原生管理完成
+
+六组计划功能已实现：Key 浏览与筛选、批量 TTL、六种基础数据类型原生编辑、
+内存采样分析、命令控制台、Cluster 拓扑及 Sentinel 数据节点复制关系。
+节点管理为只读诊断；不自动执行迁槽、扩缩容或故障转移。
+本地真实 Cluster/Sentinel 专项与界面回归通过，最终提交仍需完整 CI。
+下一阶段 B7 数据编辑器专项。
+
+### B7 — 数据编辑器专项（第一批）
+
+已实现当前页完整记录多选、批量删除审阅、关系库事务保护及 MongoDB 逐文档
+原始值比对、部分失败明细和禁止自动重试。同步修复 Redis Cluster 延迟连接
+观察节点回归。详见 [B7 范围与验收](B7_DATA_EDITOR.md)。
+本地 SQLite 与界面专项通过，MySQL/MariaDB/MongoDB 新增实库用例尚待运行，
+完整 CI 尚待验收。后续继续原生记录复制及多行新增草稿。
+
+### B7 — 数据编辑器专项完成
+
+六组计划功能已实现：记录多选/批量删除、原生记录复制与多行新增、
+矩形选区与 NULL 感知粘贴、文本/二进制字段编辑、暂存撤销重做与保存保护、
+原生数据类型范围及 DEFAULT/NULL 校验。保留各数据库原生操作语义。
+详见 [B7 范围与验收](B7_DATA_EDITOR.md)。最终提交仍需完整 CI 和发行验收，
+下一阶段 B8 用户、角色及权限管理。
+
+### B8 — 用户、角色及权限管理（第一批）
+
+MySQL/MariaDB 独立账户目录、当前账户及指定账户原生授权查询、指定库表
+权限授予/撤销、认证信息过滤及授权审阅已实现，真实两种服务端专项通过。
+详见 [B8 范围与验收](B8_ACCOUNT_MANAGEMENT.md)。下一批账户生命周期及角色成员关系，
+随后完善 MongoDB、Redis ACL 和 ClickHouse。最终提交仍需完整 CI。
+
+### B9 — backup and maintenance (first increment)
+
+Selected native SQL objects, structure/data modes, explicit routine/trigger/event/drop options, Gzip backup/restore, MongoDB collection scope and main-owned file digest review are implemented in the development candidate. See [B9 scope and verification](B9_BACKUP_MAINTENANCE.md). Fresh CI required; no release.
+
+### B9 — backup/recovery and maintenance
+
+All six B9 implementation groups are present: logical backups/options, native maintenance, encrypted backup history and checksum review, Redis/SQLite/ClickHouse recovery, native MongoDB preflight and remapping, and unified backup management. See [B9 details and limitations](B9_BACKUP_MAINTENANCE.md). B9.1/2 passed integrated CI and packages; final cumulative candidate awaits validation. Next B10 global UI/shortcuts after acceptance.
+
+### B10 — configurable keyboard commands
+
+Started global and query-editor shortcut registry, preference conflict detection, command palette entry and workspace-scoped dispatch. See [B10](B10_WORKSPACE_UI.md). Fresh CI pending.
+
+### B10 — global workspace UI
+
+Configurable global/editor shortcuts, searchable command palette, pinned and ordered object tabs, guarded batch closing, persistent compact layout/toolbar/sidebar preferences and modal/menu keyboard consistency implemented. See [B10 scope and verification](B10_WORKSPACE_UI.md). Final cumulative CI required; B12–B13 remain separate proposals.
+
+### B11 — events, procedures, data search and server activity（2026-12-15）
+
+All four B11 implementation groups are present in the development candidate:
+
+- **Event management — MySQL / MariaDB:** bounded catalog and original DDL,
+  schedule/body review, create/edit/enable/disable/drop, metadata revision checks
+  and preserved creation context. New events start disabled; enabling is a
+  separate confirmed operation. The global event scheduler is not changed.
+- **Procedure invocation — MySQL / MariaDB:** IN/OUT/INOUT metadata and typed
+  bound arguments, multiple result sets and output values, bounded previews and
+  cancellation. Calls and event writes use disposable authenticated connections;
+  the explorer connection retains its session state. Active transactions block
+  these actions, and cancellation cannot undo already committed effects.
+- **Explicit data search — MySQL / MariaDB / SQLite / MongoDB / ClickHouse:**
+  selected objects and fields, exact text/literal contains/NULL matching,
+  bounded results, progress, cancellation, independent object failures and
+  opening the existing object view. Catalog discovery does not scan data;
+  MongoDB field sampling requires an explicit request. Redis retains its
+  existing SCAN key-search workflow.
+- **Server activity — MySQL / MariaDB / MongoDB / Redis / ClickHouse:** bounded,
+  manually refreshed native activity and selected-target termination, with
+  engine-specific query/connection semantics, current/system target protection,
+  fresh identity review, write access and native confirmation. Redis actions
+  are node-local; SQLite has no server-activity action.
+
+See [B11 scope, native boundaries and verification](B11_ADVANCED_MANAGEMENT.md).
+This batch is separate from the historical M11 database-compatibility milestone.
+The B11 document records worktree verification; commit-specific cumulative CI and
+native-package acceptance are tracked in [PR #29](https://github.com/xzcode/ex-db/pull/29).
+Implementation status is not a master merge or release.
+
+### B12 — 数据库模型与关系图（2026-12-16）
+
+MySQL、MariaDB、SQLite 的数据库模型工作区已实现：
+
+- 原生表目录分页筛选、显式选择、完整结构快照与逆向工程。
+- 复合外键、自引用、循环关系及外部表关系图；拖动、平移、缩放、适应画布、
+  自动布局和小地图，选中关系可检查两端字段。
+- 可视化新建表、字段、主键、索引及外键；现有表修改暂存、撤销、原始 DDL
+  与结构 SQL 计划审阅，按依赖关系安排外键删除、删表、改表、建表和添加外键。
+- 离线模型库、独立加密保存及并发版本保护，版本化 JSON 导入导出、SVG 和 PNG
+  导出；完整字段、原生定义、待应用修改及画布位置随模型保存。
+- SQL 计划打开为尚未执行的新查询；需要原生重建的修改交给已有表设计器，
+  先检查源结构版本，再沿用写入权限和确认流程。
+
+详见 [B12 范围、原生边界与验收](B12_DATABASE_MODELS.md)。该批次与历史 M12
+数据迁移里程碑独立；提交对应的完整 CI 和三平台原生安装包验收继续记录在
+[PR #29](https://github.com/xzcode/ex-db/pull/29)。
+
+### 工作区工具栏美化（2026-12-16）
+
+- [x] 顶部主工具栏采用 SVG 图标、短标签和分组分隔线。
+- [x] 表操作按浏览、导入、导出、数据工具归组，统一 SQL、Aggregation、索引与 Redis 工具条。
+- [x] 结果表格采用紧凑选区工具条，记录导航、底部保存/取消及分页保留明确分区。
+- [x] 统一对象标题、页签、右侧 DDL 面板和连接行图标；适配亮色、暗色及窄工作区。
+- [x] 菜单方向键、Home/End、Esc、Tab、禁用状态及快捷键隔离验证。
+
+具体范围和操作位置见 [工作区工具栏](WORKSPACE_TOOLBARS.md)，提交对应的完整回归和
+安装包结果继续记录在 [PR #29](https://github.com/xzcode/ex-db/pull/29)。
+
+### B13 — 自动化任务（2026-12-17）
+
+- [x] 独立自动化中心、任务库、分组图标操作、启停、手动运行和取消。
+- [x] 定时 MySQL / MariaDB / MongoDB 原生备份、SQLite 在线快照和 Redis 逻辑存档；固定目录、新文件及已有备份历史关联。
+- [x] 定时 SQL 单条 / 多条、绑定参数、保存查询快照；只读默认与原生版本授权。
+- [x] 定时数据传输，复用模板、显式对象、映射、筛选及既有写入策略。
+- [x] 定时结构同步和数据差异同步；每次新预览 / 比较，保持目标冲突校验，删除范围独立授权。
+- [x] 顺序编排、五字段 Cron / IANA 时区 / 间隔 / 起止时间、后五次预览、运行历史与本地通知。
+- [x] 内部加密、并发版本保护、单任务互斥、离线漏跑跳过、重启不重放、部分提交或记录失败后停止并撤权。
+
+详见 [B13 自动化范围、使用方式和执行边界](B13_AUTOMATION.md)。这是应用进程内的本机调度，
+不安装系统后台服务，也不新增数据库引擎。真实 SQLite 流水线、调度与授权状态机、界面及
+打包应用原生验证均已纳入自动验收；提交对应的通过结果和三平台候选包继续记录于
+[PR #29](https://github.com/xzcode/ex-db/pull/29)。实现完成不代表合并 master 或发布正式版本。
+
+### B14 — 原生 SQL 数据库扩展（2026-12-17）
+
+- [x] PostgreSQL、Oracle、SQL Server、达梦 DM、GaussDB、崖山 YashanDB 的独立连接身份、驱动进程和原生 SQL 方言。
+- [x] 原生 schema / owner、表／视图目录、字段／主键／索引、对象详情、查询、绑定参数、分页、筛选和计数。
+- [x] 普通标量记录的行内／批量新增、编辑、删除，完整主键与原值冲突检查，原生事务及失败回滚。
+- [x] 六种数据库的图标、连接设置、补全／格式化、保存查询、恢复草稿及 B13 自动化 SQL。
+- [x] 已有兼容表追加、显式跨引擎字段映射、CSV／JSONL／XLSX／Parquet 文件传输及同引擎只读数据比较。
+- [x] 本地驱动许可处理、Java 8 桥接、固定 JDBC 校验、原生工作进程与打包资源验收脚本。
+- [x] 真实 PostgreSQL 18.7 的连接、记录操作、事务、603 行跨批次传输、四格式往返、晚冲突回滚及 SQLite 双向映射。
+
+详见 [B14 设置、功能和原生边界](B14_DATABASE_ENGINES.md)。Oracle Free、SQL Server 2022
+及 PostgreSQL 的独立容器验收、Java 8 编译、界面和桌面安装包验证按提交记录于
+[PR #29](https://github.com/xzcode/ex-db/pull/29)。DM、GaussDB、YashanDB 的真实服务端
+验收需要对应授权实例；本批的驱动与桥接测试不能替代实库测试。新引擎的图形化表设计、
+账户管理、原生备份、结构同步和差异自动回写保留为后续阶段。达梦驱动需按厂商许可
+单独本机安装，崖山需要 Java 8+（B14.9 提供按需下载）。本批完成不等于合并 master 或发布正式版本。
+
+### B14 补充收尾 — 依赖维护与默认模式（2026-12-17）
+
+- [x] MongoDB 7.10.1 迁移、Server 4.4 最低版本诊断，以及 BSON／连接路由兼容处理。
+- [x] SRV 域名边界与固定错误诊断；保留认证探测、可选统计的短超时及用户取消。
+- [x] XLSX 与打包工具传递依赖维护，生产 npm 告警清零、全依赖 high／critical 清零。
+- [x] 默认模式仅决定目录优先顺序，其他可见业务模式继续显示、浏览和新建查询。
+- [x] MongoDB 7／8 专项 CI、真实驱动 DNS／wire 回归、模式导航 UI 与原生目录验证。
+
+范围、兼容变化及保留的构建工具 glob moderate 告警见
+[B14 发布前维护](B14_RELEASE_READINESS.md)。提交对应的通过结果与候选包仍以
+[PR #29](https://github.com/xzcode/ex-db/pull/29) 为准。后续优先完善原生查询错误定位与
+Oracle 常用联表查询；这两项目前是规划，尚未实现。
+
+### B14.9 — 按需 OpenJDK 运行环境
+
+- [x] 仅 JDBC 连接需要 Java；交互连接和测试连接在缺少运行环境时提供原生下载确认。
+- [x] Temurin 21 LTS JRE / JDK 自动匹配平台和架构；固定官方来源、SHA-256 与解压校验、取消、原子安装和本地复用。
+- [x] 偏好设置内的运行环境查看、下载更新、切换和私有目录入口。旧版本保留，退出所有 EX DB 实例后可手动清理。
+- [x] Linux x64 真实下载、版本和缓存复用；专项测试与三平台下载 CI 已接入。跨平台实际结果以对应提交 CI 为准。
+
+详见 [B14.9 Java 运行环境](B149_JAVA_RUNTIME.md)。
+
+- B14.9 归档兼容修复：官方 Windows/macOS 目录 setgid 元数据安全清除；恶意文件类型、特殊文件权限和危险路径继续拒绝；真实 JRE/JDK 下载专项测试覆盖三平台。

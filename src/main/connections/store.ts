@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { connectionDisplayEndpoint } from '../../shared/connection-form'
-import { applyAppearance } from '../../shared/connection-appearance'
+import { applyAppearance,normalizeGroup } from '../../shared/connection-appearance'
 import type { ConnectionConfig, ConnectionDraft, SavedConnection } from '../../shared/types'
 import { validateConnection, validateId } from './validation'
 import { mergeConnectionSecrets, redactConnection } from './credentials'
@@ -54,7 +54,7 @@ export class ConnectionStore {
   }
   summarize(id: string, config: ConnectionConfig): SavedConnection {
     return { id, name: config.name, kind: config.kind,
-      ...connectionDisplayEndpoint(config), color: config.color, group: config.group, sshEnabled: config.ssh.enabled,
+      ...connectionDisplayEndpoint(config), color: config.color, group: config.group, ...(config.starred?{starred:true}:{}), sshEnabled: config.ssh.enabled,
       tlsEnabled: config.tls.enabled, proxyEnabled: Boolean(config.proxy?.enabled) }
   }
   private async persist(): Promise<void> { await writeJson('connections.secure.json', { version: 1, entries: [...this.entries.values()] }) }
@@ -82,6 +82,21 @@ export class ConnectionStore {
       this.entries.set(id, next)
       try { await this.persist() } catch (error) { this.entries.set(id, old); throw error }
       return this.summarize(id, config)
+    })
+  }
+  renameGroup(previous:unknown,next:unknown):Promise<SavedConnection[]>{
+    return this.writes.run(async()=>{
+      const from=normalizeGroup(previous),to=normalizeGroup(next)
+      if(!from||!to||from===to)throw Error('INVALID_CONNECTION: 分组名称无效')
+      const configs=[...this.entries.keys()].filter(id=>!this.legacyLocked.has(id)).map(id=>({id,config:this.get(id)}))
+      if(configs.some(item=>item.config.group===to))throw Error('INVALID_CONNECTION: 分组已存在')
+      const changes=configs.filter(item=>item.config.group===from).map(item=>({id:item.id,old:this.entries.get(item.id)!,config:applyAppearance(item.config,{group:to})}))
+      // Prepare all encrypted entries before changing the store, and write once.
+      const prepared=changes.map(c=>({id:c.id,entry:{...c.old,encrypted:encrypt(c.config)}}))
+      for(const item of prepared)this.entries.set(item.id,item.entry)
+      try{if(prepared.length)await this.persist()}
+      catch(e){for(const item of changes)this.entries.set(item.id,item.old);throw e}
+      return this.list()
     })
   }
   delete(id: string): Promise<void> {

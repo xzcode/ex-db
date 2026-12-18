@@ -137,6 +137,19 @@ test('real Redis Cluster: authenticated proxy covers all masters, cross-slot CRU
   }
   assert.equal(byNode.size, 3, 'test keys must span all three masters')
   const session = await manager.connect({ ...base(proxy.proxy), port: 7000, redisMode: 'cluster', nodes: [7000, 7001, 7002].map(port => ({ host: '127.0.0.1', port })) })
+  const topology=await manager.execute(session.id,{action:'redis.topology'})
+  assert.equal(topology.queryReadOnly,true)
+  assert.equal(topology.redisTopology?.cluster?.state,'ok')
+  assert.equal(topology.redisTopology?.cluster?.covered,16384)
+  assert.equal(topology.redisTopology?.cluster?.unassigned,0)
+  assert.equal(topology.redisTopology?.cluster?.conflicting,0)
+  assert.equal(topology.redisTopology?.nodes.filter(node=>node.role==='master').length,3)
+  assert.equal(topology.redisTopology?.nodes.filter(node=>node.role==='master').reduce((sum,node)=>sum+node.slotCount,0),16384)
+  if(process.env.DB_EX_TOPOLOGY_REPLICA==='1'){
+   assert(topology.redisTopology?.nodes.some(node=>node.role==='replica'&&node.masterId&&node.health==='healthy'))
+  }
+  const second=await manager.execute(session.id,{action:'redis.topology',node:'127.0.0.1:7001'})
+  assert.equal(second.redisTopology?.source,'127.0.0.1:7001')
   await manager.setWriteAccess(session.id, true)
   for (const [port, key] of byNode) {
     await manager.execute(session.id, { action: 'redis.set', key, value: `owner-${port}`, confirmed: true })
@@ -157,6 +170,21 @@ test('real Redis Cluster: authenticated proxy covers all masters, cross-slot CRU
     } while (cursor)
   }
   assert.deepEqual(seen, keys)
+  const ttl=await manager.execute(session.id,{action:'redis.ttlBatch',keys:[...keys],ttl:600,policy:'persistent',confirmed:true})
+  assert.equal(ttl.redisTtlBatch?.changed,3)
+  for(const [port,key] of byNode){
+   let cursor:string|undefined,offset:number|undefined
+   const sampled=[]
+   do{
+    const page=await manager.execute(session.id,{action:'redis.memoryScan',node:'127.0.0.1:'+port,pattern:prefix+'*',cursor,offset,limit:10})
+    sampled.push(...page.rows);cursor=page.nextCursor;offset=page.nextOffset
+   }while(cursor!==undefined)
+   assert.equal(sampled.length,1);assert.equal(sampled[0]?.key,key)
+   assert(Number(sampled[0]?.memoryBytes)>0)
+   const reply=await manager.execute(session.id,{action:'redis.command',args:['GET',key],nativeReply:true,confirmed:false})
+   assert.equal(reply.redisConsoleReply?.value.kind,'text')
+   assert((await manager.execute(session.id,{action:'redis.get',key})).ttl!>0)
+  }
   for (const port of [7000, 7001, 7002]) assert.ok(proxy.destinations.has(`127.0.0.1:${port}`), `master ${port} must traverse the authenticated proxy`)
   const deleted = await manager.execute(session.id, { action: 'redis.delete', keys: [...keys], confirmed: true })
   assert.equal(deleted.affectedRows, 3)
@@ -182,6 +210,11 @@ test('real Redis Sentinel: authenticated proxy, failover rediscovery, and no rep
   const initialMaster = dataNodes.get(initialPort)
   assert.ok(initialMaster)
   const session = await manager.connect({ ...base(proxy.proxy), port: initialPort, redisMode: 'sentinel', sentinelMaster: 'dbex-primary', nodes: [{ host: '127.0.0.1', port: 26379 }] })
+  const initialTopology=await manager.execute(session.id,{action:'redis.topology'})
+  assert.equal(initialTopology.redisTopology?.mode,'sentinel')
+  assert.equal(initialTopology.redisTopology?.source,'127.0.0.1:'+initialPort)
+  assert.equal(initialTopology.redisTopology?.replication?.role,'master')
+  assert(initialTopology.redisTopology?.nodes.some(node=>node.role==='replica'))
   await manager.setWriteAccess(session.id, true)
   await manager.execute(session.id, { action: 'redis.set', key: before, value: 'replicated-before-failover', confirmed: true })
   await manager.execute(session.id, { action: 'redis.set', key: counter, value: '0', confirmed: true })
@@ -225,6 +258,10 @@ test('real Redis Sentinel: authenticated proxy, failover rediscovery, and no rep
   assert.equal(persisted, 'written-to-promoted-master')
   const nodes = await manager.execute(session.id, { action: 'redis.nodes' })
   assert.equal(nodes.rows[0].port, String(promotedPort), 'node metadata must report the current primary')
+  const promotedTopology=await manager.execute(session.id,{action:'redis.topology'})
+  assert.equal(promotedTopology.redisTopology?.source,'127.0.0.1:'+promotedPort)
+  assert.equal(promotedTopology.redisTopology?.replication?.role,'master')
+
   assert.equal((await manager.execute(session.id, { action: 'redis.get', key: after })).value, 'written-to-promoted-master')
   for (const port of [26379, initialPort, promotedPort]) assert.ok(proxy.destinations.has(`127.0.0.1:${port}`), `Sentinel/primary ${port} must traverse the authenticated proxy`)
 })
