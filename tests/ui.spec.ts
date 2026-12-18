@@ -1730,6 +1730,94 @@ test('UI refinement: catalog selection previews metadata and DDL without opening
  await page.locator('[data-object-category="collections"]').click()
  await expect(panel).toHaveCount(0)
 })
+test('catalog first double-click opens MySQL data while a slow DDL preview is in flight',async({page})=>{
+ await page.addInitScript(()=>localStorage.setItem('dbex.inspector.v1',JSON.stringify({open:true,tab:'ddl',width:310,expanded:false})))
+ await page.reload()
+ await page.setViewportSize({width:1160,height:900})
+ await page.evaluate(()=>{
+  const w=window as any;w.__dbexMultiFixture=true
+  const bridge=w.dbex,execute=bridge.execute.bind(bridge)
+  let release!:()=>void
+  const gate=new Promise<void>(resolve=>{release=resolve})
+  const race=w.__catalogOpenRace={started:false,pending:false,doubleClickDuringPreview:false,overlap:false,release}
+  document.addEventListener('dblclick',e=>{
+   if((e.target as Element).closest('[data-catalog-id]'))race.doubleClickDuringPreview=race.pending
+  },true)
+  bridge.execute=async(id:string,op:any)=>{
+   if(op.action==='mysql.inspect'&&!race.started){
+    race.started=true;race.pending=true;await gate
+    try{return await execute(id,op)}finally{race.pending=false}
+   }
+   if(race.pending&&['mysql.structure','mysql.browse'].includes(op.action)){race.overlap=true;throw Error('SESSION_BUSY: fixture preview still running')}
+   return execute(id,op)
+  }
+ })
+ await connect(page,'MySQL Local')
+ await page.locator('.resource-list[data-active-session="true"] .resource-node[data-object-kind="database"]').first().click()
+ const list=page.locator('.object-list-panel:visible')
+ const row=list.locator('tbody tr[data-catalog-id="app-users"]')
+ await expect(row).toBeVisible()
+ // A slow database must not swallow an ordinary first double-click.
+ // Keep the actual OS/browser mouse target fixed across both clicks.
+ const before=await row.boundingBox()
+ const cell=await row.locator('td').first().boundingBox()
+ expect(cell).toBeTruthy()
+ const x=cell!.x+Math.min(30,cell!.width/2),y=cell!.y+cell!.height/2
+ await page.mouse.click(x,y)
+ await expect.poll(()=>page.evaluate(()=>(window as any).__catalogOpenRace.pending)).toBe(true)
+ const after=await row.boundingBox()
+ expect(after?.y).toBe(before?.y)
+ // Deliver the second native click at the same coordinates with the browser
+ // double-click count only after the preview is known to own the session.
+ await page.mouse.click(x,y,{clickCount:2})
+ const race=await page.evaluate(()=>{const r=(window as any).__catalogOpenRace;return {started:r.started,dbl:r.doubleClickDuringPreview,pending:r.pending,overlap:r.overlap}})
+ expect(race).toEqual({started:true,dbl:true,pending:true,overlap:false})
+ await page.evaluate(()=>{(window as any).__catalogOpenRace.release()})
+ await expect(page.locator('.workbench:visible .data-table')).toContainText('Ada')
+ await expect(page.locator('.object-tabbar:visible .object-tab-main')).toHaveCount(1)
+ await expect(page.locator('.object-tabbar:visible .object-tab-main')).toHaveAttribute('aria-pressed','true')
+ expect(await page.evaluate(()=> (window as any).__catalogOpenRace.overlap)).toBe(false)
+ // Reopen the existing data tab from the catalog, as in the reported layout.
+ await page.locator('.object-tabbar:visible .object-list-tab').click()
+ await expect(row).toBeVisible()
+ await row.locator('td').first().dblclick()
+ await expect(page.locator('.workbench:visible .data-table')).toContainText('Ada')
+ await expect(page.locator('.object-tabbar:visible .object-tab-main')).toHaveCount(1)
+})
+test('catalog queued open is cancelled when selection changes during DDL preview',async({page})=>{
+ await page.addInitScript(()=>localStorage.setItem('dbex.inspector.v1',JSON.stringify({open:true,tab:'ddl',width:310,expanded:false})))
+ await page.reload()
+ await page.evaluate(()=>{
+  const w=window as any;w.__dbexMultiFixture=true
+  const bridge=w.dbex,execute=bridge.execute.bind(bridge)
+  let release!:()=>void
+  const gate=new Promise<void>(resolve=>{release=resolve})
+  w.__catalogOpenRace={started:false,release}
+  bridge.execute=async(id:string,op:any)=>{
+   if(op.action==='mysql.inspect'&&op.entity==='users'&&!w.__catalogOpenRace.started){
+    w.__catalogOpenRace.started=true;await gate
+   }
+   return execute(id,op)
+  }
+ })
+ await connect(page,'MySQL Local')
+ await page.locator('.resource-list[data-active-session="true"] .resource-node[data-object-kind="database"]').first().click()
+ const list=page.locator('.object-list-panel:visible'),users=list.locator('[data-catalog-id="app-users"]'),owners=list.locator('[data-catalog-id="app-owners"]')
+ await users.click()
+ await expect.poll(()=>page.evaluate(()=>(window as any).__catalogOpenRace.started)).toBe(true)
+ const open=list.getByRole('button',{name:'打开',exact:true})
+ await expect(open).toBeEnabled()
+ await open.click()
+ await owners.click()
+ await page.evaluate(()=>{(window as any).__catalogOpenRace.release()})
+ await expect(page.locator('.object-inspector:visible .inspector-object-header strong')).toHaveText('owners')
+ await expect(page.locator('.object-inspector:visible .inspector-definition')).toContainText('CREATE TABLE')
+ await expect(list).toBeVisible()
+ await expect(page.locator('.object-tabbar:visible .object-tab-main')).toHaveCount(0)
+ await owners.press('Enter')
+ await expect(page.locator('.workbench:visible .data-table')).toContainText('Ada')
+ await expect(page.locator('.object-tabbar:visible .object-tab-main')).toContainText('owners')
+})
 test('UI refinement: catalog columns resize and remember width; object menu is shared by list and tree',async({page})=>{
  await page.evaluate(()=>{(window as any).__dbexCatalogFixture=true})
  await connect(page,'Mongo Local')

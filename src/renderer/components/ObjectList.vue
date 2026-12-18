@@ -15,7 +15,7 @@ import {editOrganization,normalizeOrganization,objectIdentity,organizationScope,
 import {displayOperationError} from '../../shared/confirmation-cancel'
 import {localize} from '../i18n'
 import {collectionColumns,tableColumns,queryColumns,nameColumn,objectMetric,sortedObjects,type CatalogColumn} from '../../shared/object-list'
-const props=defineProps<{kind:DatabaseKind;node?:ExplorerNode;nodes:ExplorerNode[];busy?:boolean;canSaveQueries?:boolean;selectedId?:string;inspectorAvailable?:boolean;transaction?:boolean;connectionId?:string;groupRequest?:{id:number;nodes:ExplorerNode[]}}>()
+const props=defineProps<{kind:DatabaseKind;node?:ExplorerNode;nodes:ExplorerNode[];busy?:boolean;openBlocked?:boolean;canSaveQueries?:boolean;selectedId?:string;inspectorAvailable?:boolean;transaction?:boolean;connectionId?:string;groupRequest?:{id:number;nodes:ExplorerNode[]}}>()
 const emit=defineEmits<{select:[node?:ExplorerNode];menu:[event:MouseEvent|KeyboardEvent,node:ExplorerNode,nodes?:ExplorerNode[]];open:[node:ExplorerNode];openBatch:[nodes:ExplorerNode[]];refresh:[];query:[];createObject:[];createView:[];designView:[node:ExplorerNode];dropView:[node:ExplorerNode];programs:[node?:ExplorerNode];designObject:[node:ExplorerNode];queryAction:[action:'copy'|'delete'|'export'|'export-sql'|'import'|'rename',node?:ExplorerNode,name?:string]}>()
 const query=ref(''),selected=computed(()=>props.selectedId||''),selection=ref<string[]>([]),anchor=ref(''),sortKey=ref('name'),direction=ref<1|-1>(1)
 const scope=computed(()=>[props.kind,props.node?.category||props.node?.kind||'root'].join(':'))
@@ -107,6 +107,8 @@ const columns=computed(()=>queryCatalog.value?queryColumns:props.node?.category=
 const activeColumn=computed(()=>columns.value.find(c=>c.key===sortKey.value)||nameColumn)
 const rows=computed(()=>sortedObjects(props.nodes,activeColumn.value,direction.value,query.value))
 const selectedNode=computed(()=>selectedNodes.value.length===1?selectedNodes.value[0]:undefined)
+// Keep toolbar geometry stable on the first click, including at wrap widths.
+const designAvailable=computed(()=>props.nodes.some(node=>canDesignObject(props.kind,node)))
 watch(visibleIds,ids=>{selection.value=selection.value.filter(id=>ids.includes(id));if(selected.value&&!ids.includes(selected.value))emit('select',undefined)})
 watch(()=>props.selectedId,id=>{if(id&&visibleIds.value.includes(id)&&!selection.value.includes(id))selection.value=[id];else if(!id)selection.value=[]},{immediate:true})
 const incomplete=computed(()=>columns.value.length>1&&props.nodes.some(n=>!n.metrics?.length))
@@ -120,7 +122,7 @@ function value(node:ExplorerNode,column:CatalogColumn){
  if(column.key==='创建日期'||column.key==='修改日期'){const date=new Date(item.value);return Number.isNaN(date.getTime())?item.value:date.toLocaleString(locale.value)}
  return item.value
 }
-function open(node?:ExplorerNode){if(node&&!props.busy)emit('open',node)}
+function open(node?:ExplorerNode){if(node&&!props.openBlocked)emit('open',node)}
 function title(node:ExplorerNode){return node.kind==='sql-category'||node.kind==='mongo-category'||node.kind==='query-folder'||node.kind==='sql-program'&&!node.entity?t(node.label):node.label}
 function rename(){if(!selectedNode.value)return;renameValue.value=selectedNode.value.label;renameOpen.value=true}
 function applyRename(){if(!selectedNode.value||!renameValue.value.trim())return;emit('queryAction','rename',selectedNode.value,renameValue.value);renameOpen.value=false}
@@ -128,10 +130,10 @@ function applyRename(){if(!selectedNode.value||!renameValue.value.trim())return;
 <template>
  <section class="object-list-panel">
   <div class="object-list-toolbar">
-   <button class="btn secondary small" type="button" :disabled="busy||!selectedNodes.length||selectedNodes.length>1&&!selectedNodes.every(batchOpenSupported)" @click="selectedNodes.length>1?emit('openBatch',selectedNodes):open(selectedNode)"><span aria-hidden="true">▱</span>{{ t('打开') }}</button>
+   <button class="btn secondary small" type="button" :disabled="openBlocked||!selectedNodes.length||selectedNodes.length>1&&!selectedNodes.every(batchOpenSupported)" @click="selectedNodes.length>1?emit('openBatch',selectedNodes):open(selectedNode)"><span aria-hidden="true">▱</span>{{ t('打开') }}</button>
    <button v-if="canCreateObject(kind,node)" class="btn secondary small" type="button" :disabled="busy||transaction" @click="emit('createObject')"><span aria-hidden="true">＋</span>{{t(kind==='mongodb'?'新建集合':'新建表')}}</button>
    <template v-if="kind==='mongodb'&&node?.category==='views'&&!protectedDatabase(kind,node.database||'')"><button class="btn secondary small" :disabled="busy||transaction" @click="emit('createView')">＋ {{t('新建视图')}}</button><button class="btn secondary small" :disabled="busy||transaction||selectedNode?.kind!=='view'" @click="selectedNode&&emit('designView',selectedNode)">{{t('设计视图')}}</button><button class="btn danger-text small" :disabled="busy||transaction||selectedNode?.kind!=='view'" @click="selectedNode&&emit('dropView',selectedNode)">{{t('删除视图')}}</button></template>
-   <button v-if="canDesignObject(kind,selectedNode)" class="btn secondary small" type="button" :disabled="busy||transaction" @click="selectedNode&&emit('designObject',selectedNode)">{{t(kind==='mongodb'?'设计集合':'设计表')}}</button>
+   <button v-if="designAvailable" class="btn secondary small" type="button" :disabled="busy||transaction||!canDesignObject(kind,selectedNode)" @click="selectedNode&&emit('designObject',selectedNode)">{{t(kind==='mongodb'?'设计集合':'设计表')}}</button>
    <button v-if="node?.database&&programKinds(kind).length&&!queryCatalog" class="btn secondary small" :disabled="busy||transaction" @click="emit('programs',selectedNode?.kind==='view'||selectedNode?.kind==='sql-program'?selectedNode:node)">{{t('视图与程序对象')}}</button>
    <button v-if="node?.database" class="btn secondary small" type="button" :disabled="busy" @click="emit('query')"><span aria-hidden="true">＋</span>{{ t('新建查询') }}</button>
    <template v-if="queryCatalog">
@@ -154,7 +156,7 @@ function applyRename(){if(!selectedNode.value||!renameValue.value.trim())return;
       <template v-for="group in grouped" :key="group.id">
       <tr v-if="group.id||dragMembers.length&&organization.groups.length" class="catalog-group-heading" @dragover.prevent @drop.prevent="dropGroup($event,group.id)"><td :colspan="columns.length"><div class="catalog-group-line"><button v-if="group.id" type="button" :aria-expanded="!organization.collapsed.includes(group.id)||!!query.trim()" @click="toggleGroup(group.id)">{{organization.collapsed.includes(group.id)&&!query.trim()?'›':'⌄'}}　{{group.name}} ({{group.nodes.length}})</button><span v-else>{{t('未分组')}}</span><span class="toolbar-spacer"/><template v-if="group.id"><button class="ghost-icon" :aria-label="t('重命名分组')+' '+group.name" @click="showGroups('rename',group.id)">✎</button><button class="ghost-icon" :aria-label="t('删除对象分组')+' '+group.name" @click="showGroups('remove',group.id)">×</button></template></div></td></tr>
       <template v-if="!organization.collapsed.includes(group.id)||query.trim()||organization.flatten">
-      <tr v-for="item in group.nodes" :key="item.id" :data-catalog-id="item.id" :aria-selected="selection.includes(item.id)" :class="{selected:selection.includes(item.id)}" tabindex="0" :draggable="!!orgScope&&!!objectIdentity(item)&&!busy" @dragstart="dragStart($event,item)" @dragend="dragMembers=[]" @click="select(item,$event)" @contextmenu="menu($event,item)" @keydown.shift.f10.prevent="menu($event,item)" @keydown="keyRow($event,item)" @dblclick="open(item)" @keydown.enter.prevent="open(item)">
+      <tr v-for="item in group.nodes" :key="item.id" :data-catalog-id="item.id" :aria-selected="selection.includes(item.id)" :class="{selected:selection.includes(item.id)}" tabindex="0" :draggable="!!orgScope&&!!objectIdentity(item)&&!busy" @dragstart="dragStart($event,item)" @dragend="dragMembers=[]" @click="select(item,$event)" @contextmenu="menu($event,item)" @keydown.shift.f10.prevent="menu($event,item)" @keydown="keyRow($event,item)" @dblclick.prevent.stop="open(item)" @keydown.enter.prevent="open(item)">
        <td v-for="column in columns" :key="column.key" :class="{'catalog-numeric':column.kind==='number'}" :title="column.kind==='name'?title(item):objectMetric(item,column.key)?.value">
         <template v-if="column.kind==='name'"><ObjectTreeIcon class="catalog-object-icon" :node="item"/>{{ title(item) }}</template><template v-else>{{ value(item,column) }}</template>
        </td>

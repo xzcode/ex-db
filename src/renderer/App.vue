@@ -84,7 +84,7 @@ function registerQueryEditor(id:string,tabId:string,instance:unknown){
  if(instance&&typeof (instance as QueryEditorHandle).requestClose==='function')queryEditors.set(key,instance as QueryEditorHandle)
  else queryEditors.delete(key)
 }
-interface ExplorerState { roots: ExplorerNode[]; children: Record<string, ExplorerNode[]>; expanded: string[]; tableElements?:Record<string,TableElements>; selected?: ExplorerNode; tab?:WorkbenchTab; busy: boolean; loading: Set<string>; tabs:ObjectTab[]; activeObject?:string; catalog?:ExplorerNode; catalogVisible:boolean; catalogSelection?:ExplorerNode;groupRequest?:{id:number;nodes:ExplorerNode[]}; catalogBusy?:boolean; catalogRevision?:number; baseBusy?:boolean; accountAdminBusy?:boolean; baseDirty?:boolean; externalQueryTasks?:Set<string>; baseTab?:WorkbenchTab }
+interface ExplorerState { roots: ExplorerNode[]; children: Record<string, ExplorerNode[]>; expanded: string[]; tableElements?:Record<string,TableElements>; selected?: ExplorerNode; tab?:WorkbenchTab; busy: boolean; loading: Set<string>; tabs:ObjectTab[]; activeObject?:string; catalog?:ExplorerNode; catalogVisible:boolean; catalogSelection?:ExplorerNode;groupRequest?:{id:number;nodes:ExplorerNode[]}; catalogBusy?:boolean; pendingCatalogOpen?:{catalogId?:string;nodeIds:string[]}; catalogRevision?:number; baseBusy?:boolean; accountAdminBusy?:boolean; baseDirty?:boolean; externalQueryTasks?:Set<string>; baseTab?:WorkbenchTab }
 const connections = ref<SavedConnection[]>([])
 const sessions = ref<SessionInfo[]>([])
 const explorers = reactive<Record<string, ExplorerState>>({})
@@ -446,8 +446,39 @@ function persistWorkspace(){if(restoringWorkspace)return;try{localStorage.setIte
 watch(workspaceSnapshot,persistWorkspace,{deep:true})
 function ordinarySessionBusy(state?:ExplorerState){return !!state&&(state.busy||state.loading.size>0||!!state.baseBusy||!!state.accountAdminBusy||!!state.externalQueryTasks?.size||state.tabs.some(tab=>tab.busy))}
 function sessionBusy(state?:ExplorerState){return ordinarySessionBusy(state)||!!state?.catalogBusy}
-function catalogInspectorBlocked(id:string){return busy.value||ordinarySessionBusy(explorers[id])||!!accountDialog.value||!!maintenanceDialog.value||!!backupDialog.value||!!dbDialog.value||!!nativeDialog.value||!!cliDialog.value||!!objectDialog.value||!!advancedDialog.value||!!schemaModelDialog.value||!!programDialog.value||!!tableDialog.value||!!viewDialog.value||!!migrationDialog.value||dbMenu.value?.sessionId===id}
-function selectCatalogObject(id:string,node?:ExplorerNode){const state=explorers[id];if(state)state.catalogSelection=node}
+function catalogInspectorBlocked(id:string){return busy.value||ordinarySessionBusy(explorers[id])||!!explorers[id]?.pendingCatalogOpen||!!accountDialog.value||!!maintenanceDialog.value||!!backupDialog.value||!!dbDialog.value||!!nativeDialog.value||!!cliDialog.value||!!objectDialog.value||!!advancedDialog.value||!!schemaModelDialog.value||!!programDialog.value||!!tableDialog.value||!!viewDialog.value||!!migrationDialog.value||dbMenu.value?.sessionId===id}
+function selectCatalogObject(id:string,node?:ExplorerNode){
+ const state=explorers[id];if(!state)return
+ // A new selection supersedes an open intent waiting on the old preview.
+ if(state.catalogSelection?.id!==node?.id)state.pendingCatalogOpen=undefined
+ state.catalogSelection=node
+}
+// Catalog inspection shares the session's serialized execution lane. Never
+// bypass a real busy operation, cancel its connection, or issue parallel SQL.
+// Opening is foreground intent: retain it while the read-only preview drains.
+function queueCatalogOpen(id:string,nodes:ExplorerNode[]){
+ const state=explorers[id]
+ if(!state||!state.catalogVisible||current.value!==id||busy.value||ordinarySessionBusy(state)||visibleModal()||!nodes.length)return
+ state.pendingCatalogOpen={catalogId:state.catalog?.id,nodeIds:nodes.map(n=>n.id)}
+ drainCatalogOpen(id)
+}
+function drainCatalogOpen(id:string){
+ const state=explorers[id],request=state?.pendingCatalogOpen
+ if(!state||!request||state.catalogBusy)return
+ state.pendingCatalogOpen=undefined
+ if(!state.catalogVisible||current.value!==id||request.catalogId!==state.catalog?.id||busy.value||ordinarySessionBusy(state)||visibleModal())return
+ const live=new Map(catalogNodes(state).map(n=>[n.id,n]))
+ if(request.nodeIds.some(nodeId=>!live.has(nodeId)))return
+ const nodes=request.nodeIds.map(nodeId=>live.get(nodeId)!)
+ if(nodes.length>1)openCatalogBatch(id,nodes)
+ else if(nodes[0])void toggleRoot(nodes[0],true,id)
+}
+function catalogInspectorBusyChanged(id:string,value:boolean){
+ const state=explorers[id]
+ if(!state)return
+ state.catalogBusy=value
+ if(!value)drainCatalogOpen(id)
+}
 function workbenchTabChanged(id:string,tab:WorkbenchTab,objectId?:string){
  const state=explorers[id];if(!state)return
  if(objectId){const item=state.tabs.find(x=>x.node.id===objectId);if(item)item.tab=tab;if(state.activeObject===objectId)state.tab=tab}
@@ -466,6 +497,7 @@ function workbenchExternalQueryBusy(owner:string,objectId:string,target:string,v
 }
 function workbenchDirtyChanged(id:string,value:boolean,objectId?:string){const state=explorers[id];if(!state)return;if(!objectId){state.baseDirty=value;return}const item=state.tabs.find(x=>x.node.id===objectId);if(item)item.dirty=value}
 function showCatalog(state:ExplorerState,node=state.catalog){
+ state.pendingCatalogOpen=undefined
  if(state.catalog?.id!==node?.id)state.catalogSelection=undefined
  state.catalog=node;state.catalogVisible=true;state.activeObject=undefined;state.selected=node;state.tab='data'
 }
@@ -1151,7 +1183,7 @@ function databaseObjectSelected(node:ExplorerNode){
     openObject(state,node,dialog.afterSelect)}
 }
 watch(()=>explorers[current.value||'']?.selected?.id,()=>{located.value=undefined})
-watch(current,()=>{located.value=undefined;if(tabMenu.value?.sessionId!==current.value)closeTabMenu();if(dbMenu.value?.sessionId!==current.value)closeDbMenu();const id=activeSession.value?.connectionId;if(id){try{localStorage.setItem('dbex.last-connection',id)}catch{}}})
+watch(current,(_id,previous)=>{if(previous&&explorers[previous])explorers[previous].pendingCatalogOpen=undefined;located.value=undefined;if(tabMenu.value?.sessionId!==current.value)closeTabMenu();if(dbMenu.value?.sessionId!==current.value)closeDbMenu();const id=activeSession.value?.connectionId;if(id){try{localStorage.setItem('dbex.last-connection',id)}catch{}}})
 async function toggleRoot(node: ExplorerNode,fromList=false,id=current.value||'') {
   const state=explorers[id],session=sessions.value.find(item=>item.id===id)
   if(!session||!state||sessionBusy(state))return
@@ -1276,8 +1308,8 @@ onBeforeUnmount(() => { stopResize?.(); window.removeEventListener('pointerdown'
       </div>
     </nav>
     <div v-if="explorers[session.id]?.catalogVisible" class="workbench-shell catalog-shell">
-      <ObjectList :kind="session.kind" :connection-id="session.connectionId" :group-request="explorers[session.id]?.groupRequest" :node="explorers[session.id]?.catalog" :nodes="catalogNodes(explorers[session.id])" :selected-id="explorers[session.id]?.catalogSelection?.id" :inspector-available="!isQueryFolder(explorers[session.id]?.catalog)" :busy="busy||sessionBusy(explorers[session.id])" :can-save-queries="!!session.connectionId" :transaction="session.transaction" @programs="node=>openPrograms(session.id,node)" @create-object="openCreateObject(session.id)" @create-view="openMongoView(session.id,'create')" @design-view="node=>openMongoView(session.id,'edit',node)" @drop-view="node=>openMongoView(session.id,'drop',node)" @design-object="node=>openDesignObject(session.id,node)" @select="selectCatalogObject(session.id,$event)" @menu="(event,node,nodes)=>showDbMenu(event,node,session.id,nodes)" @open-batch="nodes=>openCatalogBatch(session.id,nodes)" @query-action="(action,node,name)=>catalogQueryAction(session.id,action,node,name)" @open="toggleRoot($event,true,session.id)" @query="openQuery(session.id,explorers[session.id]?.catalog?.database)" @refresh="refreshCatalog(session.id)" />
-      <CatalogInspector v-if="!isQueryFolder(explorers[session.id]?.catalog)" :session="session" :node="explorers[session.id]?.catalogSelection" :active="session.id===current" :blocked="catalogInspectorBlocked(session.id)" :revision="explorers[session.id]?.catalogRevision" @busy-change="value=>{if(explorers[session.id])explorers[session.id].catalogBusy=value}" @disconnect="removeSession(session.id)"/>
+      <ObjectList :kind="session.kind" :connection-id="session.connectionId" :group-request="explorers[session.id]?.groupRequest" :node="explorers[session.id]?.catalog" :nodes="catalogNodes(explorers[session.id])" :selected-id="explorers[session.id]?.catalogSelection?.id" :inspector-available="!isQueryFolder(explorers[session.id]?.catalog)" :busy="busy||sessionBusy(explorers[session.id])" :open-blocked="busy||ordinarySessionBusy(explorers[session.id])" :can-save-queries="!!session.connectionId" :transaction="session.transaction" @programs="node=>openPrograms(session.id,node)" @create-object="openCreateObject(session.id)" @create-view="openMongoView(session.id,'create')" @design-view="node=>openMongoView(session.id,'edit',node)" @drop-view="node=>openMongoView(session.id,'drop',node)" @design-object="node=>openDesignObject(session.id,node)" @select="selectCatalogObject(session.id,$event)" @menu="(event,node,nodes)=>showDbMenu(event,node,session.id,nodes)" @open-batch="nodes=>queueCatalogOpen(session.id,nodes)" @query-action="(action,node,name)=>catalogQueryAction(session.id,action,node,name)" @open="queueCatalogOpen(session.id,[$event])" @query="openQuery(session.id,explorers[session.id]?.catalog?.database)" @refresh="refreshCatalog(session.id)" />
+      <CatalogInspector v-if="!isQueryFolder(explorers[session.id]?.catalog)" :session="session" :node="explorers[session.id]?.catalogSelection" :active="session.id===current" :blocked="catalogInspectorBlocked(session.id)" :revision="explorers[session.id]?.catalogRevision" @busy-change="value=>catalogInspectorBusyChanged(session.id,value)" @disconnect="removeSession(session.id)"/>
     </div>
     <DatabaseWorkbench v-if="session.kind!=='clickhouse'" v-show="!explorers[session.id]?.catalogVisible&&!explorers[session.id]?.activeObject" :session="session" :node="session.kind==='redis'?explorers[session.id]?.selected:undefined" :initial-tab="explorers[session.id]?.baseTab" :active="session.id===current&&!explorers[session.id]?.catalogVisible&&!explorers[session.id]?.activeObject" @tab-change="workbenchTabChanged(session.id,$event)" @busy-change="workbenchBusyChanged(session.id,$event)" @dirty-change="workbenchDirtyChanged(session.id,$event)" @update-session="updateSession" @disconnect="removeSession(session.id)" @refresh-tree="refreshRoots(session.id)" />
     <template v-for="item in explorers[session.id]?.tabs||[]" :key="item.node.id">
