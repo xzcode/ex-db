@@ -173,6 +173,7 @@ function expandable(node:ExplorerNode) { return node.kind==='sql-category'&&node
 type DatabaseMode='create'|'drop'|'search'|'import'|'export'|'schema'
 const dbMenu=ref<{sessionId:string;node?:ExplorerNode;nodes?:ExplorerNode[];catalog?:boolean;x:number;y:number}>()
 const dbMenuHost=ref<HTMLElement>()
+let dbMenuOrigin:HTMLElement|undefined
 const cliDialog=ref<{sessionId:string;database:string}>()
 const cliSession=computed(()=>sessions.value.find(item=>item.id===cliDialog.value?.sessionId))
 const compareDialog=ref<{sourceId?:string;database?:string;entity?:string}>()
@@ -385,7 +386,7 @@ function executeCommand(action:ShortcutAction){
  }
 }
 function settingsKey(event:KeyboardEvent){
- if(event.defaultPrevented||event.isComposing||event.repeat||visibleModal()||tabMenu.value||dbMenu.value||tabBatchBusy.value||[...document.querySelectorAll<HTMLElement>('[data-ui-tool-menu][role="menu"]')].some(menu=>menu.getClientRects().length>0))return
+ if(event.defaultPrevented||event.isComposing||event.repeat||visibleModal()||tabMenu.value||dbMenu.value||tabBatchBusy.value||[...document.querySelectorAll<HTMLElement>('[data-ui-tool-menu][role="menu"],.connection-context-menu')].some(menu=>menu.getClientRects().length>0&&getComputedStyle(menu).visibility!=='hidden'))return
  for(const [action,,,scope] of shortcutActions){
   if(scope!=='workspace'||!matchesShortcut(event,action))continue
   // Explicit command and settings shortcuts are usable from an editor;
@@ -832,16 +833,28 @@ async function refreshAllConnections(){
  await refreshConnections()
  for(const s of [...sessions.value])if(!sessionBusy(explorers[s.id]))await refreshVisibleTree(s.id)
 }
-function closeDbMenu(){dbMenu.value=undefined}
+function closeDbMenu(restoreFocus=false){
+ const origin=dbMenuOrigin,host=dbMenuHost.value
+ dbMenu.value=undefined;dbMenuOrigin=undefined
+ if(restoreFocus)void nextTick(()=>{
+  if(!origin?.isConnected||!origin.getClientRects().length||getComputedStyle(origin).visibility==='hidden'||origin.matches(':disabled,[aria-disabled=true]')||visibleModal())return
+  const active=document.activeElement
+  // Escape returns to the originating row; pointer dismissal and newly opened
+  // dialogs keep their own focus instead of being pulled back into the tree.
+  if(!active||active===document.body||!active.isConnected||host?.contains(active))origin.focus({preventScroll:true})
+ })
+}
+function closeDbMenuOnResize(){closeDbMenu()}
 function outsideMenu(event:PointerEvent){if(dbMenu.value&&!dbMenuHost.value?.contains(event.target as Node))closeDbMenu();if(tabMenu.value&&!tabMenuHost.value?.contains(event.target as Node))closeTabMenu()}
-function menuKey(event:KeyboardEvent){if(event.defaultPrevented)return;if(tabMenu.value){menuKeyboard(event,tabMenuHost.value,()=>closeTabMenu(true));return}if(dbMenu.value)menuKeyboard(event,dbMenuHost.value,closeDbMenu)}
+function menuKey(event:KeyboardEvent){if(event.defaultPrevented)return;if(tabMenu.value){menuKeyboard(event,tabMenuHost.value,()=>closeTabMenu(true));return}if(dbMenu.value)menuKeyboard(event,dbMenuHost.value,()=>closeDbMenu(true))}
 async function showDbMenu(event:MouseEvent|KeyboardEvent,node?:ExplorerNode,sessionId=current.value||'',nodes?:ExplorerNode[]){
   const session=sessions.value.find(item=>item.id===sessionId)
   if(!session||databaseCapabilities(session.kind).browser==='keyspace'||busy.value||ordinarySessionBusy(explorers[session.id])||dbDialog.value||nativeDialog.value||objectDialog.value||objectBatchDialog.value||tableDialog.value||viewDialog.value||advancedDialog.value||schemaModelDialog.value||programDialog.value||migrationDialog.value)return
   if(node&&node.kind!=='database'&&!objectMenu(session.kind,node,!!session.connectionId,session.transaction).length&&!nodes?.some(objectIdentity))return
   if((!node||node.kind==='database')&&sessionBusy(explorers[session.id]))return
   event.preventDefault();event.stopPropagation();closeTabMenu()
-  const rect=(event.currentTarget as HTMLElement).getBoundingClientRect()
+  dbMenuOrigin=event.currentTarget as HTMLElement
+  const rect=dbMenuOrigin.getBoundingClientRect()
   const mouse='clientX' in event
   current.value=session.id
   dbMenu.value={sessionId:session.id,node,...(nodes?{nodes,catalog:true}:{}),x:Math.max(4,Math.min(mouse?event.clientX:rect.left,window.innerWidth-254)),y:Math.max(4,Math.min(mouse?event.clientY:rect.bottom,window.innerHeight-60))}
@@ -1184,6 +1197,20 @@ function databaseObjectSelected(node:ExplorerNode){
 }
 watch(()=>explorers[current.value||'']?.selected?.id,()=>{located.value=undefined})
 watch(current,(_id,previous)=>{if(previous&&explorers[previous])explorers[previous].pendingCatalogOpen=undefined;located.value=undefined;if(tabMenu.value?.sessionId!==current.value)closeTabMenu();if(dbMenu.value?.sessionId!==current.value)closeDbMenu();const id=activeSession.value?.connectionId;if(id){try{localStorage.setItem('dbex.last-connection',id)}catch{}}})
+function revealActiveTab(barSelector:string,tabSelector:string){
+ const bar=[...document.querySelectorAll<HTMLElement>(barSelector)].find(el=>el.getClientRects().length>0)
+ const tab=bar?.querySelector<HTMLElement>(tabSelector)
+ if(!bar||!tab)return
+ const viewport=bar.getBoundingClientRect(),item=tab.getBoundingClientRect()
+ // Scroll only the owning strip, never the whole workspace or editor. This
+ // also handles RTL scrollLeft coordinates without moving keyboard focus.
+ if(item.left<viewport.left)bar.scrollLeft+=item.left-viewport.left
+ else if(item.right>viewport.right)bar.scrollLeft+=item.right-viewport.right
+}
+watch(current,()=>{void nextTick(()=>revealActiveTab('.tabbar','.session-tab.active'))},{flush:'post'})
+watch(()=>[current.value,explorers[current.value||'']?.activeObject,explorers[current.value||'']?.catalogVisible],()=>{
+ void nextTick(()=>revealActiveTab('.object-tabbar','.object-tab.active,.object-list-tab.active'))
+},{flush:'post'})
 async function toggleRoot(node: ExplorerNode,fromList=false,id=current.value||'') {
   const state=explorers[id],session=sessions.value.find(item=>item.id===id)
   if(!session||!state||sessionBusy(state))return
@@ -1256,7 +1283,7 @@ onMounted(() => {
     if (Number.isFinite(saved.sidebar)) sidebarWidth.value = Math.max(170, Math.min(520, saved.sidebar))
   } catch { /* Ignore invalid preference data. */ }
   document.documentElement.dataset.theme = theme.value
-  window.addEventListener('pointerdown',outsideMenu); window.addEventListener('keydown',menuKey); window.addEventListener('keydown',settingsKey,true); window.addEventListener('resize',closeDbMenu); window.addEventListener('resize',closeTabMenuOnResize)
+  window.addEventListener('pointerdown',outsideMenu); window.addEventListener('keydown',menuKey); window.addEventListener('keydown',settingsKey,true); window.addEventListener('resize',closeDbMenuOnResize); window.addEventListener('resize',closeTabMenuOnResize)
   void (async()=>{
     try{
       const restore=preferences.value.startup==='workspace'
@@ -1278,7 +1305,7 @@ onMounted(() => {
     }catch{}finally{restoringWorkspace=false;workspaceReady.value=true;persistWorkspace();if(window.dbex.restoreWorkspaceWindows)await window.dbex.restoreWorkspaceWindows(preferences.value.startup==='workspace').catch(()=>{})}
   })()
 })
-onBeforeUnmount(() => { stopResize?.(); window.removeEventListener('pointerdown',outsideMenu); window.removeEventListener('keydown',menuKey); window.removeEventListener('keydown',settingsKey,true); window.removeEventListener('resize',closeDbMenu); window.removeEventListener('resize',closeTabMenuOnResize) })
+onBeforeUnmount(() => { stopResize?.(); window.removeEventListener('pointerdown',outsideMenu); window.removeEventListener('keydown',menuKey); window.removeEventListener('keydown',settingsKey,true); window.removeEventListener('resize',closeDbMenuOnResize); window.removeEventListener('resize',closeTabMenuOnResize) })
 </script>
 
 <template>
@@ -1324,7 +1351,7 @@ onBeforeUnmount(() => { stopResize?.(); window.removeEventListener('pointerdown'
 </template></div></div>
       </section>
     </div>
-    <footer class="statusbar workspace-statusbar"><span class="status-dot" :class="{offline:!activeSession}"></span><span class="status-connection" :title="activeSession?.displayHost">{{activeSession?.name||t('未连接数据库')}}<template v-if="activeSession"> · {{activeSession.displayHost}}</template></span><span v-if="activeSession" class="workspace-access" :class="{writable:activeSession.writable}">{{t(activeSession.writable?'写入已启用':'只读')}}</span><span v-if="activeSession?.transaction" class="transaction-text">{{t('事务尚未提交')}}</span><span v-if="activeScope" class="status-scope" :title="activeScope">{{activeScope}}</span><span v-if="workspaceBusyCount" class="status-running">{{t('活动任务连接')}}: {{workspaceBusyCount}}</span><span class="status-right">{{sessions.length}} {{t('连接')}} · EX DB</span></footer>
+    <footer class="statusbar workspace-statusbar"><span class="status-dot" :class="{offline:!activeSession}"></span><span class="status-connection" :title="activeSession?.displayHost">{{activeSession?.name||t('未连接数据库')}}<template v-if="activeSession"> · {{activeSession.displayHost}}</template></span><span v-if="activeSession" class="workspace-access" :class="{writable:activeSession.writable}">{{t(activeSession.writable?'写入已启用':'只读')}}</span><span v-if="activeSession?.transaction" class="transaction-text">{{t('事务尚未提交')}}</span><span v-if="activeScope" class="status-scope" :title="activeScope">{{activeScope}}</span><span v-if="workspaceBusyCount" class="status-running">{{t('活动任务连接')}}: {{workspaceBusyCount}}</span><span class="status-right">{{t('连接数')}} {{sessions.length}} · EX DB</span></footer>
     <Teleport to="body"><div v-if="dbMenu" ref="dbMenuHost" class="connection-context-menu database-context-menu" :style="{left:dbMenu.x+'px',top:dbMenu.y+'px'}" @contextmenu.prevent @pointerdown.stop>
       <div class="context-title"><strong>{{ dbMenu.nodes&&dbMenu.nodes.length>1?t('已选中 {0} 个对象',[dbMenu.nodes.length]):dbMenu.node?objectTabTitle(dbMenu.node):dbMenuSession?.name }}</strong></div>
       <template v-if="isObjectMenu"><template v-for="item in objectMenuItems" :key="item.action"><div v-if="item.divider" class="context-menu-divider"></div><button type="button" :class="['context-action',{danger:item.danger}]" :disabled="item.disabled||sessionBusy(explorers[dbMenu.sessionId])" @click="runObjectMenu(item.action)">{{t(item.label)}}</button></template></template>

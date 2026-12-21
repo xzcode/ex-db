@@ -505,10 +505,23 @@ const cellRows = computed(() => {
 function cellText(row: Record<string, unknown>, index: number, key: string): string {
   return cellRows.value[index]?.[key]?.text ?? display(Object.hasOwn(row, key) ? row[key] : undefined)
 }
+const headerFont=ref('600 12px sans-serif')
+const headerMeasure=document.createElement('canvas').getContext('2d')
+function measureHeaderFont(){
+ const header=scrollHost.value?.querySelector<HTMLElement>('th[data-header-index]')
+ if(header)headerFont.value=getComputedStyle(header).font
+}
+watch([scrollHost,()=>props.columns,()=>preferences.value.layout.fontFamily,()=>preferences.value.records.fontSize],measureHeaderFont,{flush:'post'})
 const autoWidths = computed(() => {
   const out: Record<string, number> = Object.create(null)
+  if(headerMeasure)headerMeasure.font=headerFont.value
   for (const column of props.columns) {
-    let width = Math.min(310, column.length * 8 + (props.actionColumns?.includes(column)?52:22))
+    // Every visible header control takes space, including workspace-only menus
+    // in query results. Persisted/manual widths still take priority below.
+    const label=headerMeasure?.measureText(column.slice(0,200)).width??[...column.slice(0,200)].length*preferences.value.records.fontSize
+    const menu=canUseColumn(column)||props.workspaceTools
+    const sort=directionFor(column)?18+((props.columnSort?.length||0)>1?String((props.columnSort?.findIndex(rule=>rule.field===column)??0)+1).length*7:0):0
+    let width = Math.min(310,Math.ceil(label)+2)+(menu?52:22)+sort
     for (const row of cellRows.value.slice(0, 60)) {
       const cell = row[column]
       if (!cell) continue
@@ -661,7 +674,7 @@ function display(value: unknown): string {
       <colgroup v-if="mongo||resizeAll||workspaceTools"><col v-if="selectable" style="width:38px"/><col style="width: 38px" /><col v-for="column in displayedColumns" :key="column" :style="{ width: columnWidth(column) + 'px' }" /></colgroup>
       <thead><tr>
         <th v-if="selectable" class="number-cell"><input type="checkbox" :aria-label="t('选择当前页')" :checked="checkPageAll" :disabled="!checkPageIndices.length" @change="emit('checkAll')" /></th>
-        <th class="number-cell">#</th><th v-for="column in displayedColumns" :style="pinStyle(column)" :key="column" :title="column" :data-header-index="displayedColumns.indexOf(column)" :class="{'column-active':selectedColumn===column,'column-actionable':canUseColumn(column),'header-drag-target':dragTarget===column}" @dragover="allowHeaderDrop($event,column)" @drop="dropHeader($event,column)" :aria-sort="columnSort?.[0]?.field===column?(directionFor(column)===1?'ascending':'descending'):undefined" @click="selectColumn(column)" @dblclick="canEditColumn?.(column)&&emit('columnEdit',column)" @contextmenu="openColumnMenu($event,column)">
+        <th class="number-cell">#</th><th v-for="column in displayedColumns" :style="pinStyle(column)" :key="column" :title="column" :data-header-index="displayedColumns.indexOf(column)" :class="{'column-active':selectedColumn===column,'column-actionable':canUseColumn(column)||workspaceTools,'header-drag-target':dragTarget===column}" @dragover="allowHeaderDrop($event,column)" @drop="dropHeader($event,column)" :aria-sort="columnSort?.[0]?.field===column?(directionFor(column)===1?'ascending':'descending'):undefined" @click="selectColumn(column)" @dblclick="canEditColumn?.(column)&&emit('columnEdit',column)" @contextmenu="openColumnMenu($event,column)">
           <div class="grid-heading-content"><span class="grid-column-title" :draggable="workspaceTools&&!insertFields" @dragstart="beginHeaderDrag($event,column)" @dragend="endHeaderDrag">{{ column }}</span><span v-if="directionFor(column)" class="column-sort-indicator" aria-hidden="true">{{ directionFor(column)===1?'↑':'↓' }}<small v-if="(columnSort?.length||0)>1">{{ (columnSort?.findIndex(rule=>rule.field===column)??0)+1 }}</small></span><button v-if="canUseColumn(column)||workspaceTools" type="button" class="column-menu-trigger" :title="t('列操作')+': '+column" :aria-label="t('列操作')+': '+column" aria-haspopup="menu" :aria-expanded="columnMenu?.field===column" @click.stop="openColumnMenu($event,column)" @keydown.shift.f10.stop="openColumnMenu($event,column)">···</button></div><div v-if="layout.showTypes" class="grid-header-meta" :title="headerType(column)">{{headerType(column)||"—"}}</div><div v-if="layout.showComments" class="grid-header-meta" :title="columnDetails?.[column]?.comment">{{columnDetails?.[column]?.comment||"—"}}</div><span v-if="mongo||resizeAll||workspaceTools" class="grid-column-resize" role="separator" aria-orientation="vertical" :aria-label="t('调整列宽') + ': ' + column" :aria-valuemin="52" :aria-valuemax="1000" :aria-valuenow="columnWidth(column)" tabindex="0" @pointerdown.stop="resizeColumn($event, column)" @keydown.stop="resizeColumnKey($event, column)" @dblclick.stop="delete widths[column];saveLayout(layout)"></span></th>
       </tr></thead>
       <tbody>

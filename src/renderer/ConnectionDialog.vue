@@ -3,7 +3,9 @@ import {displayOperationError} from "../shared/confirmation-cancel"
 import {extendedSqlKinds,isExtendedSql} from '../shared/extended-sql'
 import { isMysqlFamily } from '../shared/relational-capabilities'
 import { t, localize } from './i18n'
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, nextTick } from 'vue'
+import {useDialogFocus} from './dialog-focus'
+import UiIcon from './components/UiIcon.vue'
 import type { ConnectionConfig, ConnectionDraft, DatabaseKind, SavedConnection, SessionInfo, SshImportResult } from '../shared/types'
 import { databaseNames, defaultPorts, initialAuth, initialEntry, mongoUriAddress, newConnectionConfig, newSshHost, prepareConnection, type DatabaseAuthMode, type EntryMode } from '../shared/connection-form'
 import SshHostFields from './components/SshHostFields.vue'
@@ -14,6 +16,17 @@ const props = defineProps<{ draft?: ConnectionDraft }>()
 const emit = defineEmits<{ close: []; saved: [connection: SavedConnection]; connected: [session: SessionInfo] }>()
 const allPages = [{ key: 'basic', label: '基本设置' }, { key: 'tls', label: 'TLS / SSL' }, { key: 'ssh', label: 'SSH / 多跳' }, { key: 'proxy', label: '代理' }, { key: 'advanced', label: '高级设置' }]
 const page = ref('basic')
+const dialogRoot=ref<HTMLElement>()
+useDialogFocus(dialogRoot,()=>dialogRoot.value?.querySelector<HTMLElement>('[autofocus],.connection-choice')||undefined)
+function close(){if(!busy.value)emit('close')}
+function escape(event:KeyboardEvent){if(event.key!=='Escape'||event.isComposing||event.defaultPrevented)return;event.stopPropagation();close()}
+function pageKey(event:KeyboardEvent){
+ if(event.isComposing||event.defaultPrevented||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||!(event.target instanceof HTMLButtonElement)||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return
+ const host=event.currentTarget as HTMLElement,buttons=[...host.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')],i=buttons.indexOf(event.target),rtl=getComputedStyle(host).direction==='rtl'
+ if(!buttons.length)return
+ const next=event.key==='Home'?0:event.key==='End'?buttons.length-1:(i+(event.key==='ArrowRight'!==rtl?1:-1)+buttons.length)%buttons.length
+ event.preventDefault();event.stopPropagation();buttons[next]?.click();buttons[next]?.focus({preventScroll:true})
+}
 const stage = ref<'choose' | 'form'>(props.draft ? 'form' : 'choose')
 const busy = ref(false)
 const error = ref('')
@@ -32,6 +45,8 @@ const entry = ref<EntryMode>(initialEntry(props.draft))
 const authMode = ref<DatabaseAuthMode>(initialAuth(config.value, props.draft))
 const revealPassword = ref(false)
 const revealUri = ref(false)
+watch([config,entry,authMode,clearSecrets],()=>{notice.value='';error.value=''},{deep:true})
+watch(stage,()=>{void nextTick(()=>{const el=dialogRoot.value?.querySelector<HTMLElement>('[autofocus],.connection-choice');el?.focus({preventScroll:true})})})
 const pages=computed(()=>config.value.kind==='sqlite'?allPages.filter(p=>p.key==='basic'||p.key==='advanced'):allPages)
 const tlsUnavailable=computed(()=>config.value.kind==='dm'||config.value.kind==='yashandb')
 const kinds: DatabaseKind[] = ['mysql','mariadb','mongodb','redis','sqlite','clickhouse',...extendedSqlKinds]
@@ -48,6 +63,7 @@ function chooseKind(kind: DatabaseKind, mode: EntryMode = 'fields') {
     config.value.sqlOptions ||= {}
     authMode.value = initialAuth(config.value)
     clearSecrets.value = []
+    revealPassword.value = false
     sshImport.value = null
     importedAlias.value = ''
   }
@@ -55,6 +71,7 @@ function chooseKind(kind: DatabaseKind, mode: EntryMode = 'fields') {
   page.value = 'basic'; stage.value = 'form'; error.value = ''; notice.value = ''
 }
 function setEntry(mode: EntryMode) {
+  if(busy.value)return
   if (entry.value === 'uri' && mode === 'fields') config.value.uri = ''
   entry.value = mode
   if (mode === 'fields' && !config.value.host) config.value.host = '127.0.0.1'
@@ -74,14 +91,16 @@ function addSeed() {
 }
 function snapshot(allowUnnamed = false) { return prepareConnection(config.value, { entry: entry.value, auth: authMode.value, draft: props.draft, clearSecrets: clearSecrets.value, allowUnnamed }) }
 function failure(reason: unknown) { error.value = displayOperationError(reason) }
-async function chooseSqlite(create=false){try{const path=await window.dbex.pickConnectionFile(create?'sqlite-create':'sqlite');if(path)config.value.filePath=path}catch(reason){failure(reason)}}
-async function chooseDmDriver(){try{const path=await window.dbex.pickConnectionFile('dm-driver-directory');if(path)config.value.sqlOptions!.dmDriverPath=path}catch(reason){failure(reason)}}
+async function chooseSqlite(create=false){if(busy.value)return;busy.value=true;try{const path=await window.dbex.pickConnectionFile(create?'sqlite-create':'sqlite');if(path)config.value.filePath=path}catch(reason){failure(reason)}finally{busy.value=false}}
+async function chooseDmDriver(){if(busy.value)return;busy.value=true;try{const path=await window.dbex.pickConnectionFile('dm-driver-directory');if(path)config.value.sqlOptions!.dmDriverPath=path}catch(reason){failure(reason)}finally{busy.value=false}}
 async function test() {
+  if(busy.value)return
   busy.value = true; error.value = ''; notice.value = ''
   try { const input = snapshot(true); notice.value = await window.dbex.testConnection(input.config, input.clearSecrets) }
   catch (reason) { failure(reason) } finally { busy.value = false }
 }
 async function save(connect = false) {
+  if(busy.value)return
   busy.value = true; error.value = ''; notice.value = ''
   try {
     const input = snapshot()
@@ -92,11 +111,13 @@ async function save(connect = false) {
   } catch (reason) { failure(reason) } finally { busy.value = false }
 }
 async function temporary() {
+  if(busy.value)return
   busy.value = true; error.value = ''; notice.value = ''
   try { const input = snapshot(true); emit('connected', await window.dbex.connectTemporary(input.config, input.clearSecrets)); emit('close') }
   catch (reason) { failure(reason) } finally { busy.value = false }
 }
 async function importSsh() {
+  if(busy.value)return
   busy.value = true; error.value = ''
   try { sshImport.value = await window.dbex.importSshConfig() }
   catch (reason) { failure(reason) } finally { busy.value = false }
@@ -112,25 +133,25 @@ function secretLabel(path: string) {
 }
 </script>
 <template>
-  <div class="modal-backdrop" @keydown.esc="!busy && emit('close')">
-    <section v-if="stage === 'choose'" class="dialog connection-picker-dialog" role="dialog" aria-modal="true" aria-labelledby="picker-title">
-      <header class="dialog-header"><h2 id="picker-title">{{ t('选择数据库类型') }}</h2><button class="icon-button" :aria-label="t('关闭弹窗')" @click="emit('close')">×</button></header>
+  <div class="modal-backdrop" @keydown="escape">
+    <section v-if="stage === 'choose'" ref="dialogRoot" class="dialog connection-picker-dialog" role="dialog" aria-modal="true" aria-labelledby="picker-title">
+      <header class="dialog-header"><h2 id="picker-title">{{ t('选择数据库类型') }}</h2><button class="icon-button" :aria-label="t('关闭弹窗')" @click="close"><UiIcon name="close"/></button></header>
       <div class="connection-picker-body">
         <button v-for="kind in kinds" :key="kind" class="connection-choice" type="button" :aria-label="t(databaseNames[kind])" @click="chooseKind(kind)">
-          <DatabaseIcon :kind="kind" size="large" /><span class="choice-name">{{ t(databaseNames[kind]) }}</span><span class="choice-port">{{ kind==='sqlite'?'Local':defaultPorts[kind] }}</span><span class="choice-arrow">›</span>
+          <DatabaseIcon :kind="kind" size="large" /><span class="choice-name">{{ t(databaseNames[kind]) }}</span><span class="choice-port">{{ kind==='sqlite'?'Local':defaultPorts[kind] }}</span><UiIcon class="choice-arrow" name="chevron-right"/>
         </button>
         <div class="connection-picker-divider"></div>
-        <button class="connection-choice uri-choice" type="button" :aria-label="t('使用 MongoDB URI')" @click="chooseKind('mongodb', 'uri')"><DatabaseIcon kind="mongodb" size="large" /><span class="choice-name">{{ t('使用 MongoDB URI') }}</span><span class="choice-arrow">›</span></button>
+        <button class="connection-choice uri-choice" type="button" :aria-label="t('使用 MongoDB URI')" @click="chooseKind('mongodb', 'uri')"><DatabaseIcon kind="mongodb" size="large" /><span class="choice-name">{{ t('使用 MongoDB URI') }}</span><UiIcon class="choice-arrow" name="chevron-right"/></button>
       </div>
-      <footer class="dialog-footer"><button class="btn secondary" type="button" @click="emit('close')">{{ t('取消') }}</button></footer>
+      <footer class="dialog-footer"><button class="btn secondary" type="button" @click="close">{{ t('取消') }}</button></footer>
     </section>
-    <section v-else class="dialog connection-dialog" role="dialog" aria-modal="true" aria-labelledby="conn-title">
-      <header class="dialog-header"><div class="connection-dialog-title"><DatabaseIcon :kind="config.kind" size="large" /><div><div class="eyebrow">{{ t(databaseNames[config.kind]) }}</div><h2 id="conn-title">{{ props.draft ? t('编辑数据库连接') : t('创建数据库连接') }}</h2></div></div><button class="icon-button" :aria-label="t('关闭弹窗')" :disabled="busy" @click="emit('close')">×</button></header>
-      <nav class="subtabs"><button v-for="item in pages" :key="item.key" type="button" :class="{ active: page === item.key }" :disabled="busy" @click="page = item.key">{{ t(item.label) }}<span v-if="(item.key === 'ssh' && config.ssh.enabled) || (item.key === 'tls' && config.tls.enabled) || (item.key === 'proxy' && config.proxy?.enabled)" class="enabled-dot"></span></button></nav>
+    <section v-else ref="dialogRoot" class="dialog connection-dialog" role="dialog" aria-modal="true" aria-labelledby="conn-title">
+      <header class="dialog-header"><div class="connection-dialog-title"><DatabaseIcon :kind="config.kind" size="large" /><div><div class="eyebrow">{{ t(databaseNames[config.kind]) }}</div><h2 id="conn-title">{{ props.draft ? t('编辑数据库连接') : t('创建数据库连接') }}</h2></div></div><button class="icon-button" :aria-label="t('关闭弹窗')" :disabled="busy" @click="close"><UiIcon name="close"/></button></header>
+      <nav class="subtabs" role="toolbar" :aria-label="t('连接设置')" @keydown="pageKey"><button v-for="item in pages" :key="item.key" type="button" :class="{ active: page === item.key }" :aria-pressed="page===item.key" :tabindex="page===item.key?0:-1" :disabled="busy" @click="page = item.key"><UiIcon :name="({basic:'database',tls:'lock',ssh:'command',proxy:'link',advanced:'settings'} as Record<string,string>)[item.key]!"/>{{ t(item.label) }}<span v-if="(item.key === 'ssh' && config.ssh.enabled) || (item.key === 'tls' && config.tls.enabled) || (item.key === 'proxy' && config.proxy?.enabled)" class="enabled-dot"></span></button></nav>
       <div v-if="error" class="inline-message error connection-error" role="alert">{{ localize(error) }}<p v-if="error.includes('SSH_HOST_KEY')">{{ t('请独立核对提示中的服务器公钥指纹，再在对应 SSH 主机配置中填写；工具不会自动信任未知主机。') }}</p></div>
       <div v-if="notice" class="inline-message notice" role="status">{{ localize(notice) }}</div>
       <form @submit.prevent="save()">
-        <div :class="['dialog-body', { 'general-connection-body': page === 'basic' }]">
+        <fieldset :disabled="busy" :class="['dialog-body','connection-fields', { 'general-connection-body': page === 'basic' }]">
           <template v-if="page === 'basic'">
             <div class="general-connection-fields field-wide">
               <label class="connection-row"><span>{{ t('连接名称') }}</span><input v-model.trim="config.name" required maxlength="100" :placeholder="databaseNames[config.kind]" autofocus /></label>
@@ -202,9 +223,48 @@ function secretLabel(path: string) {
             <div class="field field-wide"><span>{{ t('连接颜色') }}</span><ConnectionColorPicker v-model="config.color" :disabled="busy" /></div>
             <section v-if="savedFields.length" class="secret-settings field-wide"><strong>{{ t('已保存的凭据') }}</strong><p class="compact-help">{{ t('凭据不会回传到界面。输入新值可替换，留空保留；勾选下方项目会在测试与保存时使用清除后的配置。') }}</p><label v-for="path in savedFields" :key="path" class="checkbox-row"><input type="checkbox" :checked="clearSecrets.includes(path)" @change="toggleClear(path)" /> {{ t('清除') }} {{ secretLabel(path) }}</label></section>
           </template>
-        </div>
-        <footer class="dialog-footer connection-dialog-footer"><button v-if="!props.draft && !config.id" class="btn secondary" type="button" :disabled="busy" @click="back">{{ t('返回') }}</button><button class="btn secondary" type="button" :disabled="busy" @click="test">{{ busy ? t('处理中…') : t('测试连接') }}</button><span class="toolbar-spacer"></span><button class="btn secondary" type="button" :disabled="busy" @click="emit('close')">{{ t('取消') }}</button><button v-if="!props.draft" class="btn secondary" type="button" :disabled="busy" @click="temporary">{{ t('临时连接') }}</button><button class="btn secondary" type="submit" :disabled="busy || !config.name.trim()">{{ t('保存') }}</button><button class="btn primary" type="button" :disabled="busy || !config.name.trim()" @click="save(true)">{{ t('保存并连接') }}</button></footer>
+        </fieldset>
+        <footer class="dialog-footer connection-dialog-footer"><button v-if="!props.draft && !config.id" class="btn secondary" type="button" :disabled="busy" @click="back"><UiIcon name="chevron-left"/>{{ t('返回') }}</button><button class="btn secondary" type="button" :disabled="busy" @click="test"><UiIcon :name="busy?'history':'activity'"/>{{ busy ? t('处理中…') : t('测试连接') }}</button><span class="toolbar-spacer"></span><button class="btn secondary" type="button" :disabled="busy" @click="close">{{ t('取消') }}</button><button v-if="!props.draft" class="btn secondary" type="button" :disabled="busy" @click="temporary"><UiIcon name="link"/>{{ t('临时连接') }}</button><button class="btn secondary" type="submit" :disabled="busy || !config.name.trim()"><UiIcon name="save"/>{{ t('保存') }}</button><button class="btn primary" type="button" :disabled="busy || !config.name.trim()" @click="save(true)"><UiIcon name="check"/>{{ t('保存并连接') }}</button></footer>
       </form>
     </section>
   </div>
 </template>
+
+<style scoped>
+.connection-picker-dialog{width:min(660px,calc(100vw - 40px))}
+.connection-picker-body{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:14px 18px;background:var(--toolbar-bg)}
+.connection-choice{min-width:0;min-height:58px;padding:9px 12px;gap:10px;background:var(--panel)}
+.choice-name{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.choice-port{font-size:11px}
+.choice-arrow{width:15px;height:15px;flex:none}
+.connection-picker-divider,.uri-choice{grid-column:1/-1}
+.connection-picker-divider{margin:3px 0}
+.uri-choice{min-height:44px}
+.connection-dialog{width:min(760px,calc(100vw - 40px))}
+.connection-dialog .dialog-header,.connection-picker-dialog .dialog-header{padding:14px 18px;background:var(--chrome-bg)}
+.connection-dialog-title{gap:10px}
+.connection-dialog-title .eyebrow{margin-bottom:3px;font-size:10px}
+.connection-dialog .dialog-header h2,.connection-picker-dialog h2{font-size:17px}
+.connection-dialog .subtabs{gap:2px;padding:5px 14px 0;background:var(--tabs-bg)}
+.connection-dialog .subtabs>button{padding:9px 12px;font-size:12px;gap:7px}
+.connection-dialog .subtabs .ui-icon{width:15px;height:15px}
+.connection-fields{border:0;margin:0;min-inline-size:0;background:var(--panel);padding:18px 22px;gap:14px}
+.connection-fields:disabled{cursor:progress}
+.general-connection-fields{gap:12px}
+.connection-row{grid-template-columns:minmax(100px,27%) minmax(0,1fr);gap:12px}
+.connection-indent{margin-inline-start:calc(27% + 12px)}
+.connection-fields input,.connection-fields select{font-size:12px}
+.connection-dialog-footer{gap:7px;padding:12px 16px;background:var(--toolbar-bg);flex-wrap:wrap}
+.connection-dialog-footer .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:7px 10px;font-size:12px;min-height:32px}
+.connection-dialog-footer .ui-icon{width:15px;height:15px;flex:none}
+.connection-dialog .inline-message{margin:10px 16px 0;padding:9px 12px;border-radius:3px}
+@media(max-width:600px){
+ .connection-picker-body{grid-template-columns:minmax(0,1fr)}
+ .connection-dialog .subtabs{padding-inline:8px}
+ .connection-dialog .subtabs>button{padding-inline:8px}
+ .connection-fields{grid-template-columns:minmax(0,1fr);padding:14px}
+ .connection-row{grid-template-columns:minmax(86px,29%) minmax(0,1fr);gap:8px}
+ .connection-dialog-footer{padding-inline:12px}
+ .connection-dialog-footer .toolbar-spacer{display:none}
+}
+</style>

@@ -22,7 +22,14 @@ export function installModalKeyboard(){
   if(event.key!=='Tab'||event.defaultPrevented||event.isComposing)return
   if(event.target instanceof Element&&event.target.closest('[data-ui-tool-menu]'))return
   const root=modalRoot();if(!root)return
-  const list=focusable(root);if(!list.length)return
+  const list=focusable(root)
+  if(!list.length){
+   // A pending native operation can disable every control. Keep keyboard focus
+   // inside that dialog until its controls become available again.
+   event.preventDefault();event.stopPropagation()
+   if(!root.hasAttribute('tabindex'))root.tabIndex=-1
+   root.focus({preventScroll:true});return
+  }
   const current=document.activeElement,index=list.indexOf(current as HTMLElement)
   if(index<0||event.shiftKey&&index===0||!event.shiftKey&&index===list.length-1){
    event.preventDefault();event.stopPropagation();(event.shiftKey?list[list.length-1]:list[0])?.focus({preventScroll:true})
