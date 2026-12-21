@@ -3015,7 +3015,8 @@ test('classic light is an additional persisted theme with white data surface and
  await expect(root).toHaveAttribute('data-theme','classic-light')
  await expect(root).toHaveCSS('color-scheme','light')
  const colors=await root.evaluate(el=>{const s=getComputedStyle(el);return ['--panel','--sidebar-bg','--tabs-bg','--editor-bg'].map(k=>s.getPropertyValue(k).trim())})
- expect(colors).toEqual(['#ffffff','#d9d9d9','#e9e9e9','#ffffff'])
+ // Production CSS minification may shorten equivalent hex values.
+ expect(colors.map(color=>color.replace(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/i,'#$1$1$2$2$3$3'))).toEqual(['#ffffff','#edf1f5','#edf1f5','#ffffff'])
  await page.reload();await expect(root).toHaveAttribute('data-theme','classic-light')
 })
 

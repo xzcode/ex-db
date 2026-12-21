@@ -162,3 +162,59 @@ test('B15 actual and invalid query result edits stay protected while returning t
   await expect(page.locator('.saved-query-editor:visible')).toHaveCount(0)
   expect(await page.evaluate(() => (window as any).__dbexCalls.filter((call: any) => call.action === 'mysql.updateBatch').length)).toBe(0)
 })
+
+test('B15 SQL and lazy JSON editors keep their services available across cancel and save', async ({ page }) => {
+  const pageErrors: string[] = []
+  page.on('pageerror', error => pageErrors.push(error.message))
+  await installBridge(page)
+  await page.addInitScript(() => localStorage.setItem('dbex.language', 'zh-CN'))
+  await page.goto('/')
+  await page.locator('[data-connection-id="sql"]').getByRole('button', { name: '连接', exact: true }).click()
+  const tree = page.locator('.resource-list[data-active-session="true"]')
+  await tree.locator('.resource-node').filter({ hasText: 'app' }).first().click()
+  await tree.locator('.child-node').filter({ hasText: 'users' }).click()
+  const workbench = page.locator('.workbench:visible')
+  await expect(workbench.locator('.data-table')).toContainText('Ada')
+  await workbench.getByRole('button', { name: 'SQL 编辑器', exact: true }).click()
+
+  async function replace(scope: Locator, text: string) {
+    const input = scope.locator('.monaco-editor').getByRole('textbox')
+    await input.focus()
+    await input.press('ControlOrMeta+A')
+    await input.press('Backspace')
+    await expect.poll(async () => (await scope.locator('.view-lines').textContent() || '').trim()).toBe('')
+    await page.keyboard.insertText(text)
+    await expect.poll(async () => (await scope.locator('.view-lines').textContent() || '').replace(/\u00a0/g, ' ')).toBe(text)
+  }
+
+  await replace(workbench.locator('.query-editor'), 'SELECT * FROM users')
+  await workbench.getByRole('button', { name: '数据', exact: true }).click()
+  await expect(workbench.getByRole('button', { name: '编辑', exact: true })).toBeDisabled()
+  await workbench.getByRole('button', { name: '只读 · 启用写入', exact: true }).click()
+  await workbench.locator('.data-table tbody tr').first().click()
+  await workbench.getByRole('button', { name: '编辑', exact: true }).click()
+  const modal = page.locator('.modal-backdrop:visible').filter({ has: page.locator('.document-editor') })
+  const json = modal.locator('.document-editor')
+
+  // A real JSON diagnostic proves its asynchronous language/worker module has
+  // loaded before creating the next editor. No fixed sleeps or editor internals.
+  await replace(json, '{"id": }')
+  await expect(json.locator('.squiggly-error').first()).toBeVisible()
+  await replace(json, '{"id":"1","name":"Cancelled","email":"ada@example.test"}')
+  await modal.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(modal).toHaveCount(0)
+  expect(await page.evaluate(() => (window as any).__dbexCalls.filter((call: any) => call.action === 'mysql.update').length)).toBe(0)
+
+  await workbench.getByRole('button', { name: '编辑', exact: true }).click()
+  await replace(json, '{"id": }')
+  await expect(json.locator('.squiggly-error').first()).toBeVisible()
+  await replace(json, '{"id":"1","name":"Verified Save","email":"ada@example.test"}')
+  await modal.getByRole('button', { name: '审阅并保存', exact: true }).click()
+  await expect(modal).toHaveCount(0)
+  const updates = await page.evaluate(() => (window as any).__dbexCalls.filter((call: any) => call.action === 'mysql.update'))
+  expect(updates).toHaveLength(1)
+  expect(updates[0]).toMatchObject({ sessionId: 'sql', database: 'app', entity: 'users', key: { id: '1' }, original: { name: 'Ada' }, changes: { name: 'Verified Save' }, confirmed: true })
+  await workbench.getByRole('button', { name: 'SQL 编辑器', exact: true }).click()
+  await expect(workbench.locator('.query-editor .view-lines')).toContainText('SELECT * FROM users')
+  expect(pageErrors).toEqual([])
+})
