@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import ObjectTreeIcon from "./ObjectTreeIcon.vue"
+import UiIcon from './UiIcon.vue'
+import UiToolButton from './UiToolButton.vue'
 import {computed,ref,watch,onMounted,onBeforeUnmount,nextTick} from 'vue'
 import {t,locale} from '../i18n'
 import {catalogWidths,setCatalogWidth} from '../catalog-widths'
@@ -18,6 +20,18 @@ import {collectionColumns,tableColumns,queryColumns,nameColumn,objectMetric,sort
 const props=defineProps<{kind:DatabaseKind;node?:ExplorerNode;nodes:ExplorerNode[];busy?:boolean;openBlocked?:boolean;canSaveQueries?:boolean;selectedId?:string;inspectorAvailable?:boolean;transaction?:boolean;connectionId?:string;groupRequest?:{id:number;nodes:ExplorerNode[]}}>()
 const emit=defineEmits<{select:[node?:ExplorerNode];menu:[event:MouseEvent|KeyboardEvent,node:ExplorerNode,nodes?:ExplorerNode[]];open:[node:ExplorerNode];openBatch:[nodes:ExplorerNode[]];refresh:[];query:[];createObject:[];createView:[];designView:[node:ExplorerNode];dropView:[node:ExplorerNode];programs:[node?:ExplorerNode];designObject:[node:ExplorerNode];queryAction:[action:'copy'|'delete'|'export'|'export-sql'|'import'|'rename',node?:ExplorerNode,name?:string]}>()
 const query=ref(''),selected=computed(()=>props.selectedId||''),selection=ref<string[]>([]),anchor=ref(''),sortKey=ref('name'),direction=ref<1|-1>(1)
+const searchInput=ref<HTMLInputElement>()
+function clearSearch(){query.value='';searchInput.value?.focus()}
+function searchKey(event:KeyboardEvent){if(event.key==='Escape'&&!event.isComposing){event.preventDefault();event.stopPropagation();clearSearch()}}
+function commandKey(event:KeyboardEvent){
+ if(event.defaultPrevented||event.isComposing||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return
+ if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)||!(event.target instanceof HTMLButtonElement))return
+ const host=event.currentTarget as HTMLElement,buttons=Array.from(host.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')).filter(button=>button.getClientRects().length)
+ const index=buttons.indexOf(event.target);if(index<0)return
+ const step=(event.key==='ArrowRight'?1:-1)*(document.documentElement.dir==='rtl'?-1:1)
+ const next=event.key==='Home'?0:event.key==='End'?buttons.length-1:(index+step+buttons.length)%buttons.length
+ event.preventDefault();event.stopPropagation();buttons[next]?.focus({preventScroll:true})
+}
 const scope=computed(()=>[props.kind,props.node?.category||props.node?.kind||'root'].join(':'))
 const scrollHost=ref<HTMLElement>(),viewport=ref(0),draftWidth=ref<{key:string;width:number}>()
 let observer:ResizeObserver|undefined,stopResize:(()=>void)|undefined
@@ -129,24 +143,36 @@ function applyRename(){if(!selectedNode.value||!renameValue.value.trim())return;
 </script>
 <template>
  <section class="object-list-panel">
-  <div class="object-list-toolbar">
-   <button class="btn secondary small" type="button" :disabled="openBlocked||!selectedNodes.length||selectedNodes.length>1&&!selectedNodes.every(batchOpenSupported)" @click="selectedNodes.length>1?emit('openBatch',selectedNodes):open(selectedNode)"><span aria-hidden="true">▱</span>{{ t('打开') }}</button>
-   <button v-if="canCreateObject(kind,node)" class="btn secondary small" type="button" :disabled="busy||transaction" @click="emit('createObject')"><span aria-hidden="true">＋</span>{{t(kind==='mongodb'?'新建集合':'新建表')}}</button>
-   <template v-if="kind==='mongodb'&&node?.category==='views'&&!protectedDatabase(kind,node.database||'')"><button class="btn secondary small" :disabled="busy||transaction" @click="emit('createView')">＋ {{t('新建视图')}}</button><button class="btn secondary small" :disabled="busy||transaction||selectedNode?.kind!=='view'" @click="selectedNode&&emit('designView',selectedNode)">{{t('设计视图')}}</button><button class="btn danger-text small" :disabled="busy||transaction||selectedNode?.kind!=='view'" @click="selectedNode&&emit('dropView',selectedNode)">{{t('删除视图')}}</button></template>
-   <button v-if="designAvailable" class="btn secondary small" type="button" :disabled="busy||transaction||!canDesignObject(kind,selectedNode)" @click="selectedNode&&emit('designObject',selectedNode)">{{t(kind==='mongodb'?'设计集合':'设计表')}}</button>
-   <button v-if="node?.database&&programKinds(kind).length&&!queryCatalog" class="btn secondary small" :disabled="busy||transaction" @click="emit('programs',selectedNode?.kind==='view'||selectedNode?.kind==='sql-program'?selectedNode:node)">{{t('视图与程序对象')}}</button>
-   <button v-if="node?.database" class="btn secondary small" type="button" :disabled="busy" @click="emit('query')"><span aria-hidden="true">＋</span>{{ t('新建查询') }}</button>
-   <template v-if="queryCatalog">
-    <button class="btn secondary small" type="button" :disabled="busy||!selectedNode||!canSaveQueries" @click="rename">{{ t('重命名') }}</button>
-    <button class="btn secondary small" type="button" :disabled="busy||!selectedNode||!canSaveQueries" @click="emit('queryAction','copy',selectedNode)">{{ t('复制') }}</button>
-    <button class="btn danger-text small" type="button" :disabled="busy||!selectedNode||!canSaveQueries" @click="emit('queryAction','delete',selectedNode)">{{ t('删除') }}</button>
-    <button class="btn secondary small" type="button" :disabled="busy||!canSaveQueries" @click="emit('queryAction','import')">{{ t('导入查询') }}</button>
-    <button class="btn secondary small" type="button" :disabled="busy||!selectedNode||!canSaveQueries" @click="emit('queryAction','export',selectedNode)">{{ t('导出查询') }}</button>
-    <button v-if="node&&folderQueryMode(node)==='sql'" class="btn secondary small" type="button" :disabled="busy||!selectedNode||!canSaveQueries" @click="emit('queryAction','export-sql',selectedNode)">{{ t('导出 SQL') }}</button>
-   </template>
-   <button v-if="orgScope" class="btn secondary small" :disabled="busy" @click="showGroups('create')">{{t('新建对象分组')}}</button><button v-if="orgScope" class="btn secondary small" :disabled="busy||!selectedNodes.length||!selectedNodes.every(objectIdentity)" @click="showGroups('move')">{{t('移动到对象分组')}}</button><button v-if="orgScope&&organization.groups.length" class="btn secondary small" :class="{selected:organization.flatten}" @click="saveOrganization({...organization,flatten:!organization.flatten})">{{t('扁平对象列表')}}</button><button class="btn secondary small" type="button" :disabled="busy" @click="emit('refresh')"><span aria-hidden="true">↻</span>{{ t('刷新') }}</button>
-   <span class="toolbar-spacer"></span><template v-if="inspectorAvailable&&!globalInspectorTab"><button class="btn secondary small" @click="openGlobalInspector('info')">{{t('对象信息')}}</button><button class="btn secondary small" @click="openGlobalInspector('ddl')">DDL</button></template>
-   <label class="object-list-search"><span aria-hidden="true">⌕</span><input v-model="query" :placeholder="t('查找数据库对象')" :aria-label="t('查找数据库对象')" /></label>
+  <header class="object-list-heading">
+   <div class="catalog-breadcrumb"><ObjectTreeIcon v-if="node" :node="node"/><UiIcon v-else name="database"/><span v-if="node?.database&&node.database!==node.label" class="catalog-database" :title="node.database">{{node.database}}</span><UiIcon v-if="node?.database&&node.database!==node.label" class="catalog-path-separator" name="chevron-right"/><strong :title="node?title(node):t('对象')">{{node?title(node):t('对象')}}</strong><span class="catalog-count">{{nodes.length}}</span></div>
+   <label class="object-list-search"><UiIcon name="search"/><input ref="searchInput" v-model="query" :placeholder="t('查找数据库对象')" :aria-label="t('查找数据库对象')" @keydown="searchKey"/><button v-if="query" type="button" class="ghost-icon" :aria-label="t('清除搜索')" :title="t('清除搜索')" @click="clearSearch"><UiIcon name="close"/></button></label>
+  </header>
+  <div class="object-list-toolbar ui-toolbar" role="toolbar" :aria-label="t('对象工具栏')" @keydown="commandKey">
+   <div class="ui-tool-group">
+    <UiToolButton icon="view" :label="t('打开')" :disabled="openBlocked||!selectedNodes.length||selectedNodes.length>1&&!selectedNodes.every(batchOpenSupported)" @click="selectedNodes.length>1?emit('openBatch',selectedNodes):open(selectedNode)"/>
+    <UiToolButton v-if="canCreateObject(kind,node)" icon="add" :label="t(kind==='mongodb'?'新建集合':'新建表')" :disabled="busy||transaction" @click="emit('createObject')"/>
+    <template v-if="kind==='mongodb'&&node?.category==='views'&&!protectedDatabase(kind,node.database||'')"><UiToolButton icon="add" :label="t('新建视图')" :disabled="busy||transaction" @click="emit('createView')"/><UiToolButton icon="edit" :label="t('设计视图')" :disabled="busy||transaction||selectedNode?.kind!=='view'" @click="selectedNode&&emit('designView',selectedNode)"/><UiToolButton icon="trash" variant="danger" :label="t('删除视图')" :disabled="busy||transaction||selectedNode?.kind!=='view'" @click="selectedNode&&emit('dropView',selectedNode)"/></template>
+    <UiToolButton v-if="designAvailable" icon="edit" :label="t(kind==='mongodb'?'设计集合':'设计表')" :disabled="busy||transaction||!canDesignObject(kind,selectedNode)" @click="selectedNode&&emit('designObject',selectedNode)"/>
+    <UiToolButton v-if="node?.database&&programKinds(kind).length&&!queryCatalog" icon="code" :label="t('视图与程序对象')" :disabled="busy||transaction" @click="emit('programs',selectedNode?.kind==='view'||selectedNode?.kind==='sql-program'?selectedNode:node)"/>
+    <UiToolButton v-if="node?.database" icon="document" :label="t('新建查询')" :disabled="busy" @click="emit('query')"/>
+   </div>
+   <template v-if="queryCatalog"><span class="ui-tool-separator" aria-hidden="true"/><div class="ui-tool-group">
+    <UiToolButton icon="edit" :label="t('重命名')" :disabled="busy||!selectedNode||!canSaveQueries" @click="rename"/>
+    <UiToolButton icon="copy" :label="t('复制')" :disabled="busy||!selectedNode||!canSaveQueries" @click="emit('queryAction','copy',selectedNode)"/>
+    <UiToolButton icon="trash" variant="danger" :label="t('删除')" :disabled="busy||!selectedNode||!canSaveQueries" @click="emit('queryAction','delete',selectedNode)"/>
+    <UiToolButton icon="import" :label="t('导入查询')" :disabled="busy||!canSaveQueries" @click="emit('queryAction','import')"/>
+    <UiToolButton icon="export" :label="t('导出查询')" :disabled="busy||!selectedNode||!canSaveQueries" @click="emit('queryAction','export',selectedNode)"/>
+    <UiToolButton v-if="node&&folderQueryMode(node)==='sql'" icon="code" :label="t('导出 SQL')" :disabled="busy||!selectedNode||!canSaveQueries" @click="emit('queryAction','export-sql',selectedNode)"/>
+   </div></template>
+   <template v-if="orgScope"><span class="ui-tool-separator" aria-hidden="true"/><div class="ui-tool-group">
+    <UiToolButton icon="folder" :label="t('新建对象分组')" :disabled="busy" @click="showGroups('create')"/>
+    <UiToolButton icon="transfer" :label="t('移动到对象分组')" :disabled="busy||!selectedNodes.length||!selectedNodes.every(objectIdentity)" @click="showGroups('move')"/>
+    <UiToolButton v-if="organization.groups.length" icon="columns" :label="t('扁平对象列表')" :active="organization.flatten" @click="saveOrganization({...organization,flatten:!organization.flatten})"/>
+   </div></template>
+   <span class="toolbar-spacer"/><div class="ui-tool-group catalog-view-tools">
+    <UiToolButton icon="refresh" :label="t('刷新')" :disabled="busy" @click="emit('refresh')"/>
+    <template v-if="inspectorAvailable&&!globalInspectorTab"><UiToolButton icon="info" :label="t('对象信息')" @click="openGlobalInspector('info')"/><UiToolButton icon="code" label="DDL" @click="openGlobalInspector('ddl')"/></template>
+   </div>
   </div>
   <div ref="scrollHost" class="object-list-scroll">
    <table class="object-list-table" :style="{width:tableWidth+'px'}">
@@ -162,7 +188,7 @@ function applyRename(){if(!selectedNode.value||!renameValue.value.trim())return;
        </td>
       </tr>
       </template></template>
-      <tr v-if="!rows.length&&!organization.groups.length" @contextmenu="node&&menu($event,node)"><td :colspan="columns.length" class="empty-grid">{{ busy?t('正在加载资源…'):t('无可见对象') }}</td></tr>
+      <tr v-if="!rows.length" @contextmenu="node&&menu($event,node)"><td :colspan="columns.length" class="empty-grid"><div class="catalog-empty-state"><UiIcon :name="query.trim()?'search':'folder'"/><strong>{{busy?t('正在加载资源…'):t('无可见对象')}}</strong><UiToolButton v-if="query.trim()" icon="close" :label="t('清除搜索')" @click="clearSearch"/></div></td></tr>
     </tbody>
    </table>
   </div>
@@ -172,10 +198,21 @@ function applyRename(){if(!selectedNode.value||!renameValue.value.trim())return;
  </section>
 </template>
 <style scoped>
-.object-list-panel{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;background:var(--panel)}
-.object-list-toolbar{display:flex;gap:8px;align-items:center;padding:7px 10px;flex-wrap:wrap;border-bottom:1px solid var(--border-soft);flex:none}
-.object-list-search{display:flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:4px;padding-inline-start:8px;max-width:240px;min-width:100px}
-.object-list-search input{border:0;background:transparent;min-width:0;width:100%}
+.object-list-panel{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;background:var(--panel);container:object-catalog / inline-size}
+.object-list-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px;padding:7px 10px;border-bottom:1px solid var(--border-soft);flex:none}
+.catalog-breadcrumb{display:flex;align-items:center;gap:7px;min-width:0;font-size:12px}
+.catalog-breadcrumb>.ui-icon{width:17px;height:17px;flex:none;color:var(--accent)}
+.catalog-breadcrumb strong,.catalog-database{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.catalog-database{color:var(--muted);max-width:170px}
+.catalog-breadcrumb .catalog-path-separator{color:var(--muted);width:11px;height:11px}
+.catalog-count{flex:none;padding:1px 5px;min-width:22px;text-align:center;background:var(--panel-raised);border:1px solid var(--border-soft);border-radius:3px;color:var(--muted);font-size:10px;font-variant-numeric:tabular-nums}
+.object-list-toolbar{display:flex;gap:3px;align-items:center;padding:4px 8px;min-height:38px;flex-wrap:wrap;border-bottom:1px solid var(--border);background:var(--toolbar-bg);flex:none}
+.object-list-search{display:flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:4px;padding-inline-start:8px;width:220px;max-width:48%;min-width:100px;flex:none;background:var(--input)}
+.object-list-search>.ui-icon{width:14px;height:14px;color:var(--muted);flex:none}
+.object-list-search:focus-within{outline:1px solid var(--accent);border-color:var(--accent)}
+.object-list-search input{border:0;background:transparent;min-width:0;width:100%;padding:5px 3px;font-size:12px;outline:0}
+.object-list-search .ghost-icon{width:23px;height:25px;margin-inline-end:2px}
+.object-list-search .ghost-icon .ui-icon{width:13px;height:13px}
 .object-list-scroll{min-height:0;overflow:auto;flex:1}
 .object-list-table{table-layout:fixed;min-width:0;border-collapse:separate;border-spacing:0;font-size:12px}
 .object-list-table th{position:sticky;top:0;background:var(--header-bg);text-align:start;z-index:1;border-bottom:1px solid var(--border);border-inline-end:1px solid var(--border-soft)}
@@ -189,4 +226,29 @@ function applyRename(){if(!selectedNode.value||!renameValue.value.trim())return;
 .catalog-numeric{font-variant-numeric:tabular-nums;text-align:end}
 .catalog-object-icon{display:inline-grid;place-items:center;color:var(--accent);margin-inline-end:9px;font-size:16px}
 .catalog-group-heading td{background:var(--header-bg);padding:2px 8px}.catalog-group-line{display:flex;align-items:center;gap:6px}.catalog-group-line>button:first-child{background:none;border:0;color:var(--text);font-weight:600;text-align:start}.object-list-footer{display:flex;justify-content:space-between;padding:6px 10px;font-size:11px;color:var(--muted);border-top:1px solid var(--border)}
+.object-list-footer{gap:10px;min-height:28px;background:var(--toolbar-bg);font-variant-numeric:tabular-nums;flex-wrap:wrap}
+.object-list-footer>span:last-child:not(:first-child){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.catalog-empty-state{display:flex;flex-direction:column;align-items:center;gap:12px;padding:36px 10px;color:var(--muted);white-space:normal}
+.catalog-empty-state>.ui-icon{height:30px;width:30px;opacity:.65}
+.catalog-empty-state strong{font-size:12px;font-weight:400}
+@container object-catalog (max-width:1000px){
+ .object-list-toolbar :deep(.ui-tool-label){display:none}
+ .object-list-toolbar :deep(.ui-tool-button){width:30px;padding-inline:5px}
+ .object-list-toolbar .ui-tool-group:first-child :deep(.ui-tool-button){width:auto}
+ .object-list-toolbar .ui-tool-group:first-child :deep(.ui-tool-label){display:inline}
+}
+@container object-catalog (max-width:700px){
+ .object-list-toolbar .ui-tool-group:first-child :deep(.ui-tool-button){width:30px}
+ .object-list-toolbar .ui-tool-group:first-child :deep(.ui-tool-label){display:none}
+ .object-list-toolbar .ui-tool-group:first-child :deep(.ui-tool-button:first-child){width:auto}
+ .object-list-toolbar .ui-tool-group:first-child :deep(.ui-tool-button:first-child .ui-tool-label){display:inline}
+}
+@container object-catalog (max-width:480px){
+ .catalog-database,.catalog-path-separator{display:none}
+ .object-list-heading{gap:6px;padding-inline:8px}
+ .object-list-toolbar{padding-inline:5px;gap:2px}
+ .object-list-toolbar .ui-tool-separator{margin-inline:2px}
+ .object-list-toolbar .ui-tool-group{gap:0;max-width:100%;flex-wrap:wrap}
+ .object-list-search{max-width:52%;min-width:100px;width:180px}
+}
 </style>

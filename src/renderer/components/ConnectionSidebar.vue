@@ -5,6 +5,7 @@ import {bindingLabel} from '../shortcuts'
 import {menuKeyboard} from '../menu-keyboard'
 import type { ConnectionAppearancePatch, SavedConnection, SessionInfo } from '../../shared/types'
 import {databaseCapabilities} from '../../shared/database-capabilities'
+import {databaseNames} from '../../shared/connection-form'
 import { colorStyle } from '../../shared/connection-appearance'
 import {connectionMatches,sessionMatches} from '../../shared/navigation-tree'
 import type {DatabaseKind} from '../../shared/types'
@@ -23,10 +24,13 @@ const navigationInput=ref<HTMLInputElement>()
 function focusSearch(){navigationInput.value?.focus();navigationInput.value?.select()}
 const filter = ref('')
 const filtersOpen=ref(false),engineFilter=ref<DatabaseKind|'all'>('all'),starredOnly=ref(false),activeOnly=ref(false),flatten=ref(false)
-const engines:DatabaseKind[]=['mysql','mariadb','mongodb','redis','sqlite','clickhouse']
+const engines=Object.keys(databaseNames) as DatabaseKind[]
 const filterActive=computed(()=>engineFilter.value!=='all'||starredOnly.value||activeOnly.value)
+const hasFilters=computed(()=>filterActive.value||!!filter.value.trim())
 const navKey='dbex.navigation-preferences.v1'
-function clearFilters(){filter.value='';engineFilter.value='all';starredOnly.value=false;activeOnly.value=false}
+function clearFilters(restoreFocus=false){filter.value='';engineFilter.value='all';starredOnly.value=false;activeOnly.value=false;if(restoreFocus)focusSearch()}
+function clearSearch(){filter.value='';focusSearch()}
+function searchKey(event:KeyboardEvent){if(event.key==='Escape'&&!event.isComposing){event.preventDefault();event.stopPropagation();clearSearch()}}
 function collapseAll(){
  filter.value='';activeOnly.value=false
  collapsed.value=[...groupNames.value];collapsedSessions.value=props.sessions.map(s=>s.id);emit('collapseAll')
@@ -44,6 +48,12 @@ function toggleStar(c:SavedConnection){if(!props.busy&&!c.locked)emit('appearanc
 
 const managerOpen=ref(false),managerFilter=ref('')
 const rootMenu=ref<{x:number;y:number}>(),rootHost=ref<HTMLElement>()
+let rootOrigin:HTMLElement|undefined,groupOrigin:HTMLElement|undefined,menuOrigin:HTMLElement|undefined
+function restoreOrigin(origin:HTMLElement|undefined){
+ if(origin?.isConnected&&origin.getClientRects().length&&!origin.matches(':disabled'))origin.focus({preventScroll:true})
+}
+function closeRootMenu(restore=false){rootMenu.value=undefined;if(restore)restoreOrigin(rootOrigin);rootOrigin=undefined}
+function closeGroupMenu(restore=false){groupMenu.value=undefined;if(restore)restoreOrigin(groupOrigin);groupOrigin=undefined}
 const newGroupOpen=ref(false),newGroupName=ref(''),groupError=ref(''),renamingGroup=ref(''),groupMenu=ref<{name:string;x:number;y:number}>(),groupMenuHost=ref<HTMLElement>(),groupSaving=ref(false)
 const emptyGroups=ref<string[]>([])
 const groupStorageKey='dbex.connection-groups.v1'
@@ -55,12 +65,12 @@ function persistGroups(){try{localStorage.setItem(groupStorageKey,JSON.stringify
 const managed=computed(()=>props.connections.filter(c=>connectionMatches(c,managerFilter.value)))
 async function showRootMenu(event:MouseEvent){
  if(props.busy)return
- closeMenu();groupMenu.value=undefined;const point={x:event.clientX,y:event.clientY};rootMenu.value=point
+ closeMenu();closeGroupMenu();rootOrigin=(event.target as HTMLElement)?.closest<HTMLElement>('button,[tabindex]')||navigationInput.value;const point={x:event.clientX,y:event.clientY};rootMenu.value=point
  await nextTick()
  if(rootMenu.value&&rootHost.value){const r=rootHost.value.getBoundingClientRect();rootMenu.value={x:Math.max(4,Math.min(point.x,window.innerWidth-r.width-4)),y:Math.max(4,Math.min(point.y,window.innerHeight-r.height-4))};rootHost.value.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({preventScroll:true})}
 }
 function rootAction(action:'new'|'close'|'manage'|'group'|'refresh'){
- rootMenu.value=undefined
+ closeRootMenu(true)
  if(props.busy)return
  if(action==='new')emit('create')
  else if(action==='close')emit('closeAll')
@@ -71,7 +81,7 @@ function rootAction(action:'new'|'close'|'manage'|'group'|'refresh'){
 function removeEmptyGroup(name:string){if(props.busy||props.connections.some(c=>c.group===name))return;emptyGroups.value=emptyGroups.value.filter(x=>x!==name);persistGroups()}
 async function showGroupMenu(event:MouseEvent|KeyboardEvent,name:string){
  if(props.busy)return
- event.preventDefault();event.stopPropagation();rootMenu.value=undefined;closeMenu()
+ event.preventDefault();event.stopPropagation();closeRootMenu();closeMenu();groupOrigin=event.currentTarget as HTMLElement
  const rect=(event.currentTarget as HTMLElement).getBoundingClientRect(),point={x:'clientX' in event?event.clientX:rect.left,y:'clientY' in event?event.clientY:rect.bottom}
  groupMenu.value={name,...point};await nextTick()
  if(groupMenu.value&&groupMenuHost.value){const bounds=groupMenuHost.value.getBoundingClientRect();groupMenu.value={name,x:Math.max(4,Math.min(point.x,window.innerWidth-bounds.width-4)),y:Math.max(4,Math.min(point.y,window.innerHeight-bounds.height-4))};groupMenuHost.value.querySelector<HTMLButtonElement>('button')?.focus({preventScroll:true})}
@@ -108,6 +118,9 @@ function managerAction(action:'open'|'edit'|'remove'|'export'|'group',c:SavedCon
 }
 
 const selected = ref('')
+// A tree selection is singular; changing workspace tabs also updates its row.
+// Selecting an offline connection can still inspect that row without connecting.
+watch(()=>props.current,id=>{selected.value=props.sessions.find(session=>session.id===id)?.connectionId||''},{immediate:true})
 const menu = ref<{ id: string; x: number; y: number }>()
 const menuHost = ref<HTMLElement>()
 const colorHost=ref<HTMLElement>()
@@ -179,7 +192,7 @@ function toggleGroup(group: string) {
   collapsed.value = collapsed.value.includes(group) ? collapsed.value.filter(x => x !== group) : [...collapsed.value, group]
 }
 function closeColorMenu(){colorMenu.value=undefined}
-function closeMenu() { closeColorMenu();menu.value = undefined }
+function closeMenu(restore=false) { closeColorMenu();menu.value = undefined;if(restore)restoreOrigin(menuOrigin);menuOrigin=undefined }
 async function showColorMenu(event:MouseEvent|KeyboardEvent){
  if(!menu.value||menuConnection.value?.locked||props.busy)return
  const anchor=(event.currentTarget as HTMLElement).getBoundingClientRect()
@@ -196,7 +209,7 @@ async function showColorMenu(event:MouseEvent|KeyboardEvent){
 async function showMenu(event: MouseEvent, connection: SavedConnection, button = false) {
   if (props.busy) return
   selected.value = connection.id
-  groupMenu.value=undefined;rootMenu.value=undefined
+  closeGroupMenu();closeRootMenu();menuOrigin=event.currentTarget as HTMLElement
   closeColorMenu()
   const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect()
   const x = button ? bounds.left : event.clientX
@@ -210,7 +223,7 @@ async function showMenu(event: MouseEvent, connection: SavedConnection, button =
 }
 function menuAction(action: 'open' | 'disconnect' | 'edit' | 'export' | 'remove' | 'group' | 'star') {
   const connection = menuConnection.value
-  closeMenu()
+  closeMenu(true)
   if (!connection || props.busy) return
   if (action === 'open') open(connection)
   else if (action === 'disconnect') { const session = active(connection); if (session) emit('disconnect', session.id) }
@@ -249,29 +262,44 @@ function dropGroup(event: DragEvent, group: string) {
   collapsed.value = collapsed.value.filter(x => x !== group)
   emit('appearance', id, { group: group || null })
 }
+function resizeMenus(){closeMenu();closeRootMenu();closeGroupMenu()}
 function outside(event: PointerEvent) { if(groupMenu.value&&!groupMenuHost.value?.contains(event.target as Node))groupMenu.value=undefined; if(rootMenu.value&&!rootHost.value?.contains(event.target as Node))rootMenu.value=undefined; if (menu.value && !menuHost.value?.contains(event.target as Node)&&!colorHost.value?.contains(event.target as Node)) closeMenu() }
-function key(event: KeyboardEvent) { if(event.defaultPrevented)return
- if(rootMenu.value){menuKeyboard(event,rootHost.value,()=>{rootMenu.value=undefined});return}
- if(groupMenu.value){menuKeyboard(event,groupMenuHost.value,()=>{groupMenu.value=undefined});return}
- if(menu.value&&!colorMenu.value&&['ArrowUp','ArrowDown','Home','End','Escape'].includes(event.key)){menuKeyboard(event,menuHost.value,closeMenu);return}if(event.key==='Escape'&&newGroupOpen.value){if(!groupSaving.value)newGroupOpen.value=false;return}if(event.key==='Escape'&&managerOpen.value){managerOpen.value=false;return} if (event.key === 'Escape') {if(colorMenu.value){closeColorMenu();menuHost.value?.querySelector<HTMLButtonElement>('.context-color-trigger')?.focus();return}closeMenu(); groupTarget.value = undefined } }
+function key(event: KeyboardEvent) { if(event.defaultPrevented||event.isComposing)return
+ if(event.key==='Tab'&&(rootMenu.value||groupMenu.value||menu.value)){
+  // Return to the trigger before the browser performs its normal Tab movement.
+  if(rootMenu.value)closeRootMenu(true);else if(groupMenu.value)closeGroupMenu(true);else closeMenu(true)
+  event.stopPropagation();return
+ }
+ if(rootMenu.value){menuKeyboard(event,rootHost.value,()=>closeRootMenu(true));return}
+ if(groupMenu.value){menuKeyboard(event,groupMenuHost.value,()=>closeGroupMenu(true));return}
+ if(menu.value&&!colorMenu.value&&['ArrowUp','ArrowDown','Home','End','Escape'].includes(event.key)){menuKeyboard(event,menuHost.value,()=>closeMenu(true));return}
+ if(event.key==='Escape'&&newGroupOpen.value){if(!groupSaving.value)newGroupOpen.value=false;return}
+ if(event.key==='Escape'&&managerOpen.value){managerOpen.value=false;return}
+ if(event.key==='Escape'){
+  if(colorMenu.value){event.preventDefault();event.stopPropagation();closeColorMenu();menuHost.value?.querySelector<HTMLButtonElement>('.context-color-trigger')?.focus();return}
+  closeMenu();groupTarget.value=undefined
+ }
+}
 onMounted(() => {
   loadGroups();window.addEventListener('storage',groupStorageChanged)
   try{const saved=JSON.parse(localStorage.getItem(navKey)||'{}');flatten.value=saved.flatten===true}catch{}
   try { const saved = JSON.parse(localStorage.getItem('dbex.collapsed-groups') || '[]'); if (Array.isArray(saved)) collapsed.value = saved.filter(x => typeof x === 'string').slice(0, 200) } catch { /* Optional preference. */ }
   window.addEventListener('pointerdown', outside)
   window.addEventListener('keydown', key)
-  window.addEventListener('resize', closeMenu)
+  window.addEventListener('resize', resizeMenus)
 })
 watch(flatten,value=>{try{localStorage.setItem(navKey,JSON.stringify({flatten:value}))}catch{}})
 watch(collapsed, value => { try { localStorage.setItem('dbex.collapsed-groups', JSON.stringify(value)) } catch { /* Optional preference. */ } })
-onBeforeUnmount(() => { window.removeEventListener('storage',groupStorageChanged);window.removeEventListener('pointerdown', outside); window.removeEventListener('keydown', key); window.removeEventListener('resize', closeMenu) })
+onBeforeUnmount(() => { window.removeEventListener('storage',groupStorageChanged);window.removeEventListener('pointerdown', outside); window.removeEventListener('keydown', key); window.removeEventListener('resize', resizeMenus) })
 </script>
 <template>
   <aside class="sidebar connection-sidebar" @contextmenu.prevent="showRootMenu">
-    <div class="sidebar-label"><span>{{ t('连接列表') }}</span><div class="sidebar-heading-actions"><button class="ghost-icon" :title="t('管理连接')" :aria-label="t('管理连接')" :disabled="busy" @click="rootAction('manage')">⚙</button><button class="ghost-icon" :title="t('＋ 新建连接')" :aria-label="t('＋ 新建连接')" :disabled="busy" @click="emit('create')">+</button><button class="ghost-icon" :title="t('刷新连接')" :disabled="busy" @click="emit('refresh')">↻</button></div></div>
-    <div class="sidebar-search navigation-search"><div class="navigation-search-input"><input ref="navigationInput" v-model="filter" :aria-label="t('筛选连接')" :placeholder="t('搜索连接 / 已加载对象')" /><button v-if="filter" type="button" class="ghost-icon" :title="t('清除搜索')" :aria-label="t('清除搜索')" @click="filter=''">×</button></div>
-      <div class="navigation-tools"><button type="button" class="ghost-icon" :class="{selected:filtersOpen||filterActive}" :aria-expanded="filtersOpen" :title="t('导航筛选')" :aria-label="t('导航筛选')" @click="filtersOpen=!filtersOpen"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 3h12L10 8v5l-4-2V8Z"/></svg></button><button type="button" class="ghost-icon" :class="{selected:starredOnly}" :aria-pressed="starredOnly" :title="t('仅收藏连接')" :aria-label="t('仅收藏连接')" @click="starredOnly=!starredOnly">{{starredOnly?'★':'☆'}}</button><button type="button" class="ghost-icon" :disabled="busy||!canLocate" :title="t('定位当前对象')" :aria-label="t('定位当前对象')" @click="emit('locate')"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="4.5"/><circle cx="8" cy="8" r="1.5"/><path d="M8 0v3m0 10v3M0 8h3m10 0h3"/></svg></button><button type="button" class="ghost-icon" :title="t('折叠全部')" :aria-label="t('折叠全部')" :disabled="busy" @click="collapseAll"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 6h10M5 3h6M3 10h10M5 13h6"/></svg></button></div>
-      <div v-if="filtersOpen" class="navigation-filters"><label class="inline-field">{{t('数据库类型')}}<select v-model="engineFilter" :aria-label="t('导航数据库类型')"><option value="all">{{t('全部')}}</option><option v-for="kind in engines" :key="kind" :value="kind">{{kind}}</option></select></label><label class="inline-field"><input type="checkbox" v-model="activeOnly"/>{{t('仅活动对象')}}</label><label class="inline-field"><input type="checkbox" v-model="flatten"/>{{t('扁平连接显示')}}</label><button class="btn secondary small" @click="clearFilters">{{t('清除筛选')}}</button></div>
+    <div class="sidebar-label"><span class="sidebar-heading-title"><UiIcon name="database"/>{{ t('连接列表') }}</span><div class="sidebar-heading-actions"><button type="button" class="ghost-icon" :title="t('管理连接')" :aria-label="t('管理连接')" :disabled="busy" @click="rootAction('manage')"><UiIcon name="settings"/></button><button type="button" class="ghost-icon" :title="t('＋ 新建连接')" :aria-label="t('＋ 新建连接')" :disabled="busy" @click="emit('create')"><UiIcon name="add"/></button><button type="button" class="ghost-icon" :title="t('刷新连接')" :aria-label="t('刷新连接')" :disabled="busy" @click="emit('refresh')"><UiIcon name="refresh"/></button></div></div>
+    <div class="sidebar-search navigation-search">
+      <div class="navigation-search-input"><UiIcon name="search"/><input ref="navigationInput" v-model="filter" :aria-label="t('筛选连接')" :placeholder="t('搜索连接 / 已加载对象')" @keydown="searchKey"/><button v-if="filter" type="button" class="ghost-icon" :title="t('清除搜索')" :aria-label="t('清除搜索')" @click="clearSearch"><UiIcon name="close"/></button></div>
+      <div class="navigation-tools"><span class="navigation-result-count">{{t('连接数')}} {{filtered.length+temporary.length}}</span><button type="button" class="ghost-icon" :class="{selected:filtersOpen||filterActive}" :aria-expanded="filtersOpen" :title="t('导航筛选')" :aria-label="t('导航筛选')" @click="filtersOpen=!filtersOpen"><UiIcon name="filter"/></button><button type="button" class="ghost-icon" :class="{selected:starredOnly}" :aria-pressed="starredOnly" :title="t('仅收藏连接')" :aria-label="t('仅收藏连接')" @click="starredOnly=!starredOnly"><UiIcon name="star"/></button><button type="button" class="ghost-icon" :disabled="busy||!canLocate" :title="t('定位当前对象')" :aria-label="t('定位当前对象')" @click="emit('locate')"><UiIcon name="locate"/></button><button type="button" class="ghost-icon" :title="t('折叠全部')" :aria-label="t('折叠全部')" :disabled="busy" @click="collapseAll"><UiIcon name="collapse"/></button></div>
+      <div v-if="filtersOpen" class="navigation-filters"><label class="inline-field navigation-engine-filter">{{t('数据库类型')}}<select v-model="engineFilter" :aria-label="t('导航数据库类型')"><option value="all">{{t('全部')}}</option><option v-for="kind in engines" :key="kind" :value="kind">{{t(databaseNames[kind])}}</option></select></label><label class="inline-field"><input type="checkbox" v-model="activeOnly"/>{{t('仅活动对象')}}</label><label class="inline-field"><input type="checkbox" v-model="flatten"/>{{t('扁平连接显示')}}</label></div>
+      <div v-if="hasFilters" class="navigation-filter-summary" role="status"><span v-if="engineFilter!=='all'" class="navigation-filter-chip">{{t(databaseNames[engineFilter])}}</span><span v-if="starredOnly" class="navigation-filter-chip">{{t('仅收藏连接')}}</span><span v-if="activeOnly" class="navigation-filter-chip">{{t('仅活动对象')}}</span><span v-if="filter.trim()" class="navigation-filter-query" :title="filter.trim()">{{filter.trim()}}</span><button type="button" class="navigation-clear-filters" @click="clearFilters(true)">{{t('清除筛选')}}</button></div>
       <small v-if="filter.trim()" class="navigation-search-hint">{{t('仅搜索已加载的对象，不自动连接或扫描数据库。')}}</small>
     </div>
     <div class="saved-list connection-tree" @scroll="closeMenu();rootMenu=undefined;groupMenu=undefined">
@@ -281,7 +309,7 @@ onBeforeUnmount(() => { window.removeEventListener('storage',groupStorageChanged
         </div>
         <template v-if="!group || expanded(group)">
           <template v-for="connection in items" :key="connection.id">
-          <div class="connection-item" :class="{ 'has-color': !!connection.color, 'is-selected': selected === connection.id || active(connection)?.id === current, 'in-group': !!group, 'is-open': !!active(connection) }" :style="colorStyle(connection.color)" :data-connection-id="connection.id" :data-color="connection.color || ''" :title="connectionTooltip(connection)" tabindex="0" :draggable="!connection.locked && !busy" @click="select(connection)" @dblclick="open(connection)" @keydown.enter.self.prevent="open(connection)" @keydown.shift.f10.prevent="showMenu($event as unknown as MouseEvent, connection, true)" @contextmenu.prevent.stop="showMenu($event, connection)" @dragstart="startDrag($event, connection)" @dragend="dragging = ''">
+          <div class="connection-item" :class="{ 'has-color': !!connection.color, 'is-selected': selected === connection.id, 'in-group': !!group, 'is-open': !!active(connection) }" :style="colorStyle(connection.color)" :data-connection-id="connection.id" :data-color="connection.color || ''" :title="connectionTooltip(connection)" tabindex="0" :draggable="!connection.locked && !busy" @click="select(connection)" @dblclick="open(connection)" @keydown.enter.self.prevent="open(connection)" @keydown.shift.f10.prevent="showMenu($event as unknown as MouseEvent, connection, true)" @contextmenu.prevent.stop="showMenu($event, connection)" @dragstart="startDrag($event, connection)" @dragend="dragging = ''">
             <button type="button" class="tree-chevron connection-chevron" :class="{expanded:!!active(connection)&&resourcesVisible(active(connection)!,resourceQuery(connection))}" :aria-expanded="!!active(connection)&&resourcesVisible(active(connection)!,resourceQuery(connection))" :aria-label="t(active(connection)&&sessionExpanded(active(connection)!.id)?'折叠连接':'展开连接')+' '+connection.name" :disabled="busy||connection.locked" @click.stop="toggleConnection(connection)" @dblclick.stop>›</button>
             <DatabaseIcon :kind="connection.kind" size="small" />
             <div class="connection-description"><div class="connection-title"><strong :title="connectionTooltip(connection)">{{ connection.name }}</strong><span :class="['connection-indicator',{online:!!active(connection)}]" :title="t(active(connection)?'已连接':'未连接')"></span><span v-if="connection.starred" class="connection-star" :title="t('已收藏连接')">★</span><span v-if="connection.locked" class="tiny-badge">{{ t('待迁移') }}</span><span v-if="active(connection)?.transaction" class="tiny-badge">TX</span><span v-if="active(connection)?.writable" class="tiny-badge write">RW</span></div></div>
@@ -303,7 +331,7 @@ onBeforeUnmount(() => { window.removeEventListener('storage',groupStorageChanged
         </template>
       </template>
       <div v-if="dragging" class="ungroup-drop" @dragover.prevent @drop.prevent="dropGroup($event, '')">{{ t('移出分组') }}</div>
-      <div v-if="!filtered.length&&!temporary.length&&!groups.some(([name])=>!!name)" class="sidebar-empty">{{ connections.length ? t('没有匹配的连接') : t('创建连接，或导入已有连接备份。') }}</div>
+      <div v-if="!filtered.length&&!temporary.length&&!groups.some(([name])=>!!name)" class="sidebar-empty"><UiIcon :name="hasFilters?'search':'database'"/><strong>{{ connections.length ? t('没有匹配的连接') : t('创建连接，或导入已有连接备份。') }}</strong><button v-if="hasFilters" type="button" class="btn secondary small" @click="clearFilters(true)">{{t('清除筛选')}}</button></div>
     </div>
 
     <div class="sidebar-bottom"><button class="btn secondary small" :disabled="busy" @click="emit('import')">{{ t('导入连接') }}</button><button class="btn secondary small" :disabled="busy || !connections.length" :title="t('导出全部连接及加密凭据')" @click="emit('export')">{{ t('导出连接') }}</button></div>
@@ -370,4 +398,28 @@ onBeforeUnmount(() => { window.removeEventListener('storage',groupStorageChanged
 .navigation-search-hint{font-size:10px;color:var(--muted)}
 .connection-star,.manager-star[aria-pressed=true]{color:#d5a74b}
 .manager-star{margin-inline-start:3px}
+.sidebar-heading-title{display:flex;align-items:center;gap:7px;font-weight:600;color:var(--text)}
+.sidebar-heading-title .ui-icon{width:15px;height:15px;color:var(--accent)}
+.sidebar-heading-actions .ghost-icon{height:25px;width:25px}
+.sidebar-heading-actions .ui-icon{width:15px;height:15px}
+.navigation-search-input>.ui-icon{position:absolute;inset-inline-start:9px;width:14px;height:14px;color:var(--muted);pointer-events:none}
+.navigation-search-input input{padding-inline-start:29px;min-height:31px;background:var(--input)}
+.navigation-search-input .ghost-icon .ui-icon{width:13px;height:13px}
+.navigation-tools{gap:2px}
+.navigation-tools .ui-icon{width:15px;height:15px}
+.navigation-tools [aria-pressed=true] .ui-icon{fill:color-mix(in srgb,var(--accent) 20%,transparent)}
+.navigation-result-count{margin-inline-end:auto;padding-inline-start:2px;font-size:10px;color:var(--muted);font-variant-numeric:tabular-nums}
+.navigation-filters{padding:8px;background:var(--panel);border-radius:4px;gap:8px}
+.navigation-engine-filter{flex:1 1 100%;min-width:0;justify-content:space-between}
+.navigation-engine-filter select{flex:1;min-width:75px;max-width:150px;padding:5px 6px}
+.navigation-filter-summary{display:flex;gap:4px;flex-wrap:wrap;align-items:center;min-width:0;font-size:10px}
+.navigation-filter-chip{padding:2px 5px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:var(--selected);border:1px solid var(--border-soft);border-radius:3px;color:var(--accent)}
+.navigation-filter-query{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px;color:var(--text)}
+.navigation-clear-filters{margin-inline-start:auto;padding:2px 3px;flex:none;border:0;background:transparent;color:var(--accent);font-size:10px}
+.navigation-clear-filters:hover{text-decoration:underline}
+.navigation-search-hint{line-height:1.5;padding:2px}
+.sidebar-empty{display:flex;flex-direction:column;align-items:center;gap:10px;padding:28px 8px;text-align:center}
+.sidebar-empty>.ui-icon{width:28px;height:28px;color:var(--muted);opacity:.7}
+.sidebar-empty strong{font-size:12px;font-weight:400;line-height:1.6}
+.connection-item.is-selected .connection-title strong{font-weight:600}
 </style>

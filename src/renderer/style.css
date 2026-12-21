@@ -775,13 +775,13 @@ html[dir=rtl] .tree-chevron:not(.expanded) { transform: rotate(180deg); }
  * blue focus and selected objects. Separate opt-in theme, not a replacement. */
 :root[data-theme='classic-light']{
  color-scheme:light;
- --bg:#f7f7f7;--panel:#ffffff;--panel-raised:#f0f0f0;--input:#ffffff;
- --border:#d2d2d2;--border-soft:#e7e7e7;--text:#222222;--muted:#666b70;
+ --bg:#f5f7fa;--panel:#ffffff;--panel-raised:#eef2f6;--input:#ffffff;
+ --border:#cdd5df;--border-soft:#e4e9ef;--text:#263244;--muted:#637083;
  --accent:#087ad7;--accent-bg:#dcecfb;--accent-button:#0872c8;--selected:#dceefb;
  --tab-active-bg:#ffffff;--tab-active-fg:#172c42;
  --danger:#bd333b;--danger-bg:#fff0f0;--warning:#86560a;--success:#19754b;--shadow:0 18px 70px #0003;
- --sidebar-bg:#d9d9d9;--chrome-bg:#f8f8f8;--tabs-bg:#e9e9e9;--toolbar-bg:#fafafa;
- --header-bg:#f3f3f3;--inspector-bg:#ffffff;--menu-bg:#ffffff;--editor-bg:#ffffff;
+ --sidebar-bg:#edf1f5;--chrome-bg:#f8fafc;--tabs-bg:#edf1f5;--toolbar-bg:#f9fafc;
+ --header-bg:#f2f5f8;--inspector-bg:#ffffff;--menu-bg:#ffffff;--editor-bg:#ffffff;
 }
 :root[data-theme='classic-light'] .connection-sidebar .connection-item.has-color{background:color-mix(in srgb,var(--connection-color) 16%,var(--sidebar-bg))}
 :root[data-theme='classic-light'] .connection-sidebar .connection-item.is-selected{background:var(--selected);color:var(--text)}

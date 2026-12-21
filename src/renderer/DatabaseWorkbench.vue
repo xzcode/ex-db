@@ -14,6 +14,7 @@ import {duplicateInsertDraft,cloneInsertFields,type PreparedInsertBatch} from '.
 import GridInsertBatchDialog from './components/GridInsertBatchDialog.vue'
 import {GRID_DELETE_LIMIT,gridDeleteRow,prepareGridDelete,gridDeleteOutcomes,type GridDeleteSelection} from '../shared/grid-delete'
 import {gridCellSpec,fieldCellSpec,prepareGridEdits,cellDraftKey,sqlNullable,sqlTextField,type CellDraft} from '../shared/grid-edit'
+import {changedGridDrafts} from '../shared/grid-draft-state'
 import { canActOnColumn,changeColumnSort,mongoSortRules,mongoSortText,type ColumnAction } from '../shared/column-actions'
 import { databaseCapabilities } from '../shared/database-capabilities'
 import { t, localize, locale } from './i18n'
@@ -323,6 +324,11 @@ function setMongoInsertType(name:string,type:MongoGridType){
 }
 const bsonCellDialog=ref<{row:number;field:string;type:MongoGridType;text:string;error:string}>()
 const fieldDialog=ref<{row:number;field:string;type:string;value:string;editable:boolean;exact:boolean;bsonType?:string;preferredMode?:'tree'|'array';sqlBinary?:boolean;nullable?:boolean;initialNull?:boolean}>()
+const fieldDialogProps=computed(()=>{
+ if(!fieldDialog.value)return undefined
+ const {row:_row,...dialogProps}=fieldDialog.value
+ return dialogProps
+})
 const binaryDrafts=computed(()=>Object.fromEntries(gridDrafts.value.filter(d=>d.format==='binary').map(d=>[cellDraftKey(d.row,d.field),parseSqlBinaryDraft(d.text,binaryFieldType(d.field))])))
 function pendingBinary(row:number,field:string){return gridDrafts.value.find(d=>d.row===row&&d.field===field&&d.format==='binary')}
 const fkPicker=ref<{row:number;field:string;references:ForeignKeyReference[];version:number}>()
@@ -492,9 +498,9 @@ function stageField(text:string,format:'ejson'|'extended'|'null'){
  if(!gridCanWrite.value)return
  try{
   const draft:CellDraft={row:d.row,field:d.field,text,format}
-  prepareGridEdits(result.value,structure.value,props.session.kind,primaryKeys.value,[draft])
-  gridDrafts.value=[...gridDrafts.value.filter(item=>cellDraftKey(item.row,item.field)!==cellDraftKey(d.row,d.field)),draft]
-  selectedRow.value=d.row;gridScope.value={kind:'row',row:d.row};fieldDialog.value=undefined
+  const changed=changedGridDrafts(result.value,structure.value,props.session.kind,primaryKeys.value,[draft])
+  gridDrafts.value=[...gridDrafts.value.filter(item=>cellDraftKey(item.row,item.field)!==cellDraftKey(d.row,d.field)),...changed]
+  selectedRow.value=d.row;gridScope.value={kind:'row',row:d.row};fieldDialog.value=undefined;error.value=''
  }catch(e){setError(e)}
 }
 function stageCells(cells:CellDraft[]){
@@ -506,11 +512,12 @@ function stageCells(cells:CellDraft[]){
   // to accept a new value without guessing a BSON type for MongoDB.
   cells=cells.map(d=>!d.format&&!isMongo.value&&!spec(d.row,d.field)&&contextSpec(d.row,d.field)?{...d,format:'extended' as const}:d)
   const incoming=new Set(cells.map(d=>cellDraftKey(d.row,d.field)))
-  const proposed=[...gridDrafts.value.filter(d=>!incoming.has(cellDraftKey(d.row,d.field))),...cells.filter(d=>d.format||d.text!==spec(d.row,d.field)?.text)]
+  const changed=changedGridDrafts(result.value,structure.value,props.session.kind,primaryKeys.value,cells)
+  const proposed=[...gridDrafts.value.filter(d=>!incoming.has(cellDraftKey(d.row,d.field))),...changed]
   // Validate the whole combined draft, not only the newest clipboard rectangle.
   if(proposed.length){validateGridDraftBatch(proposed);prepareGridEdits(result.value,structure.value,props.session.kind,primaryKeys.value,proposed)}
   gridDrafts.value=proposed
-  notice.value=t('已暂存修改')+' · '+cells.length;error.value=''
+  notice.value=changed.length?t('已暂存修改')+' · '+changed.length:'';error.value=''
  }catch(e){setError(e)}
 }
 const inlineCell=ref<CellDraft>()
@@ -561,7 +568,23 @@ async function closeGridDelete(){
  gridDeleteReview.value=undefined
  if(attempted)await loadData(0)
 }
-const gridDirty=computed(()=>!!insertBatchDraft.value||multiGeneration.value||!!generator.value||!!clipboardAppend.value||!!sqlInsertFields.value||gridDrafts.value.length>0||!!inlineCell.value||!!columnDraft.value)
+// Include the value currently being typed, replacing its staged predecessor.
+// Merely opening an editor is not an unsaved change; reverting to the loaded
+// value must also clear the dirty badge before the editor loses focus.
+const pendingGridDrafts=computed(()=>{
+ const pending=new Map(gridDrafts.value.map(draft=>[cellDraftKey(draft.row,draft.field),draft]))
+ const overlay=(draft:CellDraft)=>{
+  const key=cellDraftKey(draft.row,draft.field)
+  pending.delete(key)
+  if(draft.text!==spec(draft.row,draft.field)?.text)pending.set(key,draft)
+ }
+ if(inlineCell.value)overlay(inlineCell.value)
+ const column=columnDraft.value
+ if(column?.changed&&result.value)result.value.rows.forEach((_,row)=>overlay({row,field:column.field,text:column.text}))
+ return [...pending.values()]
+})
+const pendingGridCount=computed(()=>pendingGridDrafts.value.length)
+const gridDirty=computed(()=>!!insertBatchDraft.value||multiGeneration.value||!!generator.value||!!clipboardAppend.value||!!sqlInsertFields.value||pendingGridCount.value>0)
 const inlineDraftMap=computed(()=>Object.fromEntries(gridDrafts.value.map(d=>[cellDraftKey(d.row,d.field),d.text])))
 const gridEditingEnabled=computed(()=>gridCanWrite.value&&browseView.value==='grid')
 function spec(row:number,field:string){return result.value&&!committedGridRows.value.includes(row)?gridCellSpec(result.value,structure.value,props.session.kind,primaryKeys.value,row,field):undefined}
@@ -575,16 +598,16 @@ function canEditColumn(field:string){
 function stageDraft(draft:CellDraft){
  const original=spec(draft.row,draft.field)
  if(!original)throw new Error('表格编辑值与原始字段类型不匹配。')
- if(draft.text!==original.text)prepareGridEdits(result.value!,structure.value,props.session.kind,primaryKeys.value,[draft])
+ const changed=draft.text===original.text?[]:changedGridDrafts(result.value!,structure.value,props.session.kind,primaryKeys.value,[draft])
  const key=cellDraftKey(draft.row,draft.field)
  const rest=gridDrafts.value.filter(item=>cellDraftKey(item.row,item.field)!==key)
- if(draft.text!==original.text)rest.push({...draft})
+ if(changed.length)rest.push({...draft})
  gridDrafts.value=rest
 }
 function finishInline(cancel=false):boolean{
  const draft=inlineCell.value
  if(!draft)return true
- if(cancel){inlineCell.value=undefined;return true}
+ if(cancel){inlineCell.value=undefined;error.value='';return true}
  try{stageDraft(draft);inlineCell.value=undefined;error.value='';return true}catch(reason){setError(reason);return false}
 }
 function contextSpec(row:number,field?:string){
@@ -646,8 +669,8 @@ function canGridMenu(action:GridMenuAction,row:number,field?:string):boolean{
 }
 function stageMenuDraft(draft:CellDraft){
  if(!result.value||!gridEditingEnabled.value||!finishInline()||columnDraft.value)return
- prepareGridEdits(result.value,structure.value,props.session.kind,primaryKeys.value,[draft])
- gridDrafts.value=[...gridDrafts.value.filter(d=>cellDraftKey(d.row,d.field)!==cellDraftKey(draft.row,draft.field)),draft]
+ const changed=changedGridDrafts(result.value,structure.value,props.session.kind,primaryKeys.value,[draft])
+ gridDrafts.value=[...gridDrafts.value.filter(d=>cellDraftKey(d.row,d.field)!==cellDraftKey(draft.row,draft.field)),...changed]
  selectedRow.value=draft.row;gridScope.value={kind:'row',row:draft.row};error.value=''
 }
 function stageBsonCell(){
@@ -813,8 +836,8 @@ function stageColumn(){
  try{
   if(!canEditColumn(draft.field))throw new Error('表格编辑值与原始字段类型不匹配。')
   const items=result.value!.rows.map((_,row)=>({row,field:draft.field,text:draft.text}))
-  prepareGridEdits(result.value!,structure.value,props.session.kind,primaryKeys.value,items)
-  gridDrafts.value=[...gridDrafts.value.filter(d=>d.field!==draft.field),...items.filter(d=>d.text!==spec(d.row,d.field)!.text)]
+  const changed=changedGridDrafts(result.value!,structure.value,props.session.kind,primaryKeys.value,items)
+  gridDrafts.value=[...gridDrafts.value.filter(d=>d.field!==draft.field),...changed]
   columnDraft.value=undefined;error.value='';return true
  }catch(reason){setError(reason);return false}
 }
@@ -845,8 +868,8 @@ const previewDraftMap=computed(()=>{
  return map
 })
 function inGridScope(draft:CellDraft){const scope=gridScope.value;return scope.kind==='row'?draft.row===scope.row:draft.field===scope.field}
-const scopedDraftCount=computed(()=>new Set(gridDrafts.value.filter(inGridScope).map(d=>d.row)).size)
-const scopeHasEdits=computed(()=>!!sqlInsertFields.value||!!inlineCell.value||!!columnDraft.value||scopedDraftCount.value>0)
+const scopeHasEdits=computed(()=>!!sqlInsertFields.value||pendingGridDrafts.value.some(inGridScope))
+const scopeCanDiscard=computed(()=>scopeHasEdits.value||!!inlineCell.value||!!columnDraft.value)
 function discardGridScope(){
  if(busy.value)return
  if(sqlInsertFields.value){void discardSqlInsert();return}
@@ -863,7 +886,11 @@ function discardAllGrid(){
  if(uncertain)void loadData(offset.value)
 }
 function guardGridDraft():boolean{
- if(!gridDirty.value&&!gridUncertain.value)return true
+ if(!gridDirty.value&&!gridUncertain.value){
+  // Retire unchanged editors before a refresh or page switch can replace the
+  // original page beneath them. Staging here never performs a database write.
+  return finishInline()&&stageColumn()
+ }
  error.value='请先保存或取消表格修改。';return false
 }
 async function saveGridScope(all=false){
@@ -2119,7 +2146,7 @@ onBeforeUnmount(() => { disposed = true; generation++; if (inspectionTimer) clea
         </div>
         <div v-else class="mongo-filters"><label>Filter<textarea v-model="filter" rows="3" spellcheck="false" /></label><label>Projection<textarea v-model="projection" rows="3" spellcheck="false" /></label><label>Sort<textarea v-model="sort" rows="3" spellcheck="false" /></label><button class="btn primary" :disabled="busy || !hasEntity" @click="applyTextFilter">{{ t('查询') }}</button><button class="btn secondary" :disabled="busy || !hasEntity" @click="resetBrowseFilter">{{ t('重置筛选') }}</button></div>
       </section>
-      <div v-if="columnDraft" class="editor-toolbar grid-batch-editor"><strong>{{ columnDraft.field }}</strong><span class="muted-text">{{ t('当前页') }} · {{ result?.rows.length||0 }} {{ t('条记录') }}</span><input :value="columnDraft.text" :aria-label="t('整列修改值')" spellcheck="false" @input="columnDraft.text=($event.target as HTMLInputElement).value;columnDraft.changed=true" @keydown.enter.prevent="stageColumn" @keydown.esc.prevent="columnDraft=undefined" /><button class="btn secondary small" @click="stageColumn">{{ t('暂存修改') }}</button></div>
+      <div v-if="columnDraft" class="editor-toolbar grid-batch-editor"><strong>{{ columnDraft.field }}</strong><span class="muted-text">{{ t('当前页') }} · {{ result?.rows.length||0 }} {{ t('条记录') }}</span><input :value="columnDraft.text" :aria-label="t('整列修改值')" spellcheck="false" @input="columnDraft.text=($event.target as HTMLInputElement).value;columnDraft.changed=true" @keydown.enter.prevent.stop="stageColumn" @keydown.esc.prevent.stop="columnDraft=undefined;error=''" /><button class="btn secondary small" @click="stageColumn">{{ t('暂存修改') }}</button></div>
       <BrowseRecordView v-if="result && tab === 'data' && !isRedis && browseView !== 'grid'" :result="result" :selected="selectedRow" :mongo="isMongo" :mode="browseView" :offset="offset" @select="selectedRow = $event" @open="viewMongoDocument" @field="openField" @edit-tree="editMongoTree" />
       <template v-else-if="result"><div v-if="sqlInsertFields&&isMongo" class="editor-toolbar"><input v-model="mongoInsertName" :aria-label="t('字段名称')" :placeholder="t('字段名称')" :disabled="busy||!canWrite||gridUncertain" @keydown.enter.prevent="addMongoInsertField"/><button class="btn secondary small" :disabled="busy||!canWrite||gridUncertain||!mongoInsertName.trim()" @click="addMongoInsertField">{{t('新增字段')}}</button><span class="muted-text">{{t('未设置的字段不会写入文档')}}</span></div><ResultGrid :insert-fields="sqlInsertFields" :mongo-insert="isMongo&&!!sqlInsertFields" @insert-type="setMongoInsertType" :cell-menu="tab==='data'&&(scalarInlineInsert||isMongo)" :cell-menu-can="canGridMenu" @cell-menu-action="gridContextAction" :insert-busy="busy||!canWrite||gridUncertain" @insert-value="setInsertValue" @insert-mode="setInsertMode" @insert-save="saveSqlInsert" @insert-cancel="discardSqlInsert" :selectable="gridDeleteEligible" :checkable="gridDeleteCanSelect" :check-limit="GRID_DELETE_LIMIT" :checked="checked" @check="toggleGridDeleteRow" @check-all="toggleGridDeletePage" :workspace-tools="tab==='data'&&!isRedis" :layout-scope="tab==='data'?gridLayoutScope:undefined" :layout-value="gridLayout" :column-details="columnDetails" :export-selection="tab==='data'&&!gridDirty" @export-rows="exportRows" :exact-cell="exactCell" :marked-cell-text="tab==='data'&&!gridDirty?markedCellText:undefined" :can-undo-draft="!!draftJournal.undo.length&&!inlineCell&&!columnDraft&&!gridUncertain" :can-redo-draft="!!draftJournal.redo.length&&!inlineCell&&!columnDraft&&!gridUncertain" @undo-draft="moveDraft('undo')" @redo-draft="moveDraft('redo')" :editable-cell-text="gridEditingEnabled?(row,field)=>spec(row,field)?.text:undefined" @layout-change="rememberGridLayout" @stage-cells="stageCells" @cell-view="openField" :columns="insertColumns" :rows="result.rows" :column-types="isMysql ? result.columnTypes : undefined" :relational-kind="session.kind==='mongodb'||session.kind==='redis'||session.kind==='sqlite'?undefined:session.kind" :sqlite-types="result.sqliteTypes" :null-cells="result.nullCells" :redis-row-types="isRedis ? result.redisRowTypes : undefined" :selected="selectedRow" :offset="offset" :bson-types="isMongo ? result.bsonTypes : undefined"  :documents="isMongo ? result.documents : undefined" :document-menu="isMongo && !!result.documents?.length && !busy" :can-edit-document="isMongo && tab === 'data' && editableRows && canWrite && !busy" :can-add-document="isMongo && tab === 'data' && hasEntity && canWrite && !busy" :can-filter-document="isMongo && tab === 'data' && hasEntity && !busy" :active="active!==false" :action-columns="columnActionFields" :column-sort="tab==='data'?activeSortRules:[]" @column-action="handleColumnAction" :inline-cell="inlineCell" :inline-drafts="previewDraftMap"   :foreign-fields="foreignFields" :binary-cells="result.binaryCells" :binary-drafts="binaryDrafts" :special-cell="specialCell" @special-cell-view="openSpecialCell" @insert-editor="openInsertField" :can-inline-edit="canInlineEdit" :can-edit-column="canEditColumn" @inline-begin="beginInline" @inline-input="text=>{if(inlineCell)inlineCell.text=text}" @inline-finish="finishInline" @column-selected="selectGridColumn" @column-edit="beginColumn" @document-action="mongoContextAction" @document-edit="editMongoRow" @document-view="viewMongoDocument" @select="selectGridRow" @open="openResultRow" /></template>
       <div v-else class="empty-state"><span class="empty-icon">▤</span><strong>{{ hasEntity ? t('运行查询查看结果') : t('选择数据库中的表或集合') }}</strong><span>{{ isMysql ? t('可直接切换到 SQL 编辑器执行查询。') : t('使用左侧资源树选择目标。') }}</span></div>
@@ -2129,13 +2156,13 @@ onBeforeUnmount(() => { disposed = true; generation++; if (inspectionTimer) clea
           <button class="browse-icon" type="button" :title="t('新增')" :aria-label="t('新增')" :disabled="busy || !hasEntity || !canInsertRecord || gridDirty || gridUncertain || !!edit" @click="openInsert"><UiIcon name="add"/></button>
           <button class="browse-icon" type="button" :title="t('删除')" :aria-label="t('删除')" :disabled="busy || !canEditRow || !canWrite || !!sqlInsertFields" @click="deleteRow"><UiIcon name="remove"/></button>
           <button class="browse-icon grid-save" type="button" :aria-label="t('保存表格修改')" :title="t('保存表格修改')" :disabled="busy||!scopeHasEdits||!canWrite||gridUncertain" @click="saveGridScope()"><UiIcon name="check"/></button>
-          <button class="browse-icon grid-discard" type="button" :aria-label="t('取消表格修改')" :title="t('取消表格修改')" :disabled="busy||!scopeHasEdits" @click="discardGridScope"><UiIcon name="close"/></button>
+          <button class="browse-icon grid-discard" type="button" :aria-label="t('取消表格修改')" :title="t('取消表格修改')" :disabled="busy||!scopeCanDiscard" @click="discardGridScope"><UiIcon name="close"/></button>
           <UiToolMenu v-if="recordToolbarActions.length" class="record-tools-menu" icon="more" compact :label="t('记录操作')" :items="recordToolbarActions" @select="runWorkbenchAction"/>
-          <UiToolButton v-if="gridDrafts.length>0" icon="check" variant="primary" :label="t('保存全部修改')" :disabled="busy||!gridCanWrite" @click="saveGridScope(true)"/><UiToolButton v-if="gridDrafts.length>0||gridUncertain" icon="undo" :label="t('取消全部修改')" :disabled="busy" @click="discardAllGrid"/>
+          <UiToolButton v-if="pendingGridCount>0" icon="check" variant="primary" :label="t('保存全部修改')" :disabled="busy||!gridCanWrite" @click="saveGridScope(true)"/><UiToolButton v-if="pendingGridCount>0||gridDrafts.length>0||gridUncertain" icon="undo" :label="t('取消全部修改')" :disabled="busy" @click="discardAllGrid"/>
           <button class="browse-icon" type="button" :title="t('刷新')" :aria-label="t('刷新')" :disabled="busy || !hasEntity" @click="loadData(offset)"><UiIcon name="refresh"/></button>
           <button class="browse-icon" type="button" :title="t('取消并断开')" :aria-label="t('取消并断开')" :disabled="!busy" @click="cancel"><UiIcon name="stop"/></button>
         </div>
-        <span v-if="gridDirty" class="grid-pending-indicator" :title="t('待保存修改')">{{ t('待保存修改') }} · {{ sqlInsertFields?1:gridDrafts.length }}<template v-if="sqlInsertFields"> · {{t('新增记录')}}</template><template v-else-if="gridScope.kind==='column'"> · {{ gridScope.field }}</template></span>
+        <span v-if="sqlInsertFields||pendingGridCount>0" class="grid-pending-indicator" role="status" :title="t('待保存修改')">{{ t('待保存修改') }} · {{ sqlInsertFields?1:pendingGridCount }}<template v-if="sqlInsertFields"> · {{t('新增记录')}}</template><template v-else-if="gridScope.kind==='column'"> · {{ gridScope.field }}</template></span>
         <span v-if="isMongo && mongoQuery" class="mongo-query-summary" dir="ltr" :title="mongoQuery">{{ mongoQuery }}</span><span v-else-if="isMysql && sqlQuerySummary" class="mongo-query-summary" dir="ltr" :title="sqlQuerySummary + (sqlQueryParameters.length ? '\n' + JSON.stringify(sqlQueryParameters) : '')">{{ sqlQuerySummary }}</span><span v-else class="toolbar-spacer"></span>
         <span class="browse-count">{{ result?.rows.length || 0 }} {{ t('条记录') }}<template v-if="totalRows"> / {{ countLimited ? '≥' : '' }}{{ totalRows }}</template></span>
         <div class="browse-page-buttons">
@@ -2178,7 +2205,7 @@ onBeforeUnmount(() => { disposed = true; generation++; if (inspectionTimer) clea
     <DataMaskingDialog v-if="masking&&active!==false" :result="masking" :mongo="isMongo" :types="columnDetails" :target="entityTitle()" :profile-scope="dataToolProfileScope" :source-database="entity.database" :source-entity="entity.entity" :session-id="session.id" :source-connection-id="session.connectionId" :transfer="transferMasked" :writable="canWrite&&!session.transaction" @close="masking=undefined"/>
     <ClipboardAppendDialog v-if="clipboardAppend&&active!==false" :initial-text="clipboardAppend.initialText" :fields="clipboardAppend.fields" :visible-fields="clipboardAppend.visibleFields" :mongo="isMongo" :busy="busy" :uncertain="clipboardAppend.uncertain" :error="clipboardAppend.error" @save="saveClipboardAppend" @close="closeClipboardAppend"/>
     <GridInsertBatchDialog v-if="insertBatchDraft" :kind="session.kind" :target="entityTitle()" :initial="insertBatchDraft.initial" :template="insertBatchDraft.template" :keys="primaryKeys" :busy="busy" :active="active!==false" :submit="submitInsertBatch" @close="closeInsertBatch"/>
-    <FieldValueDialog v-if="fieldDialog&&active!==false" v-bind="fieldDialog" :mongo="isMongo" :database-kind="session.kind" @stage="stageField" @close="fieldDialog=undefined"/>
+    <FieldValueDialog v-if="fieldDialog&&active!==false" v-bind="fieldDialogProps!" :mongo="isMongo" :database-kind="session.kind" @stage="stageField" @close="fieldDialog=undefined"/>
     <div v-if="documentView" class="modal-backdrop" @keydown.esc.stop="documentView = undefined">
       <section class="dialog document-dialog bson-view-dialog" role="dialog" aria-modal="true" :aria-label="t('查看文档')">
         <header class="dialog-header"><div><span class="eyebrow">{{ entityTitle() }}</span><h2>{{ t('查看文档') }}</h2></div><button class="icon-button" :aria-label="t('关闭弹窗')" @click="documentView = undefined">×</button></header>
