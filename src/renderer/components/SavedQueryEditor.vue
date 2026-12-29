@@ -10,6 +10,8 @@ import {pageSizeFor} from '../../shared/preferences'
 import {querySummary,type QueryMode,type QueryDraft,type SavedQuery,type QuerySummary} from '../../shared/saved-query'
 import type {SessionInfo,ExplorerNode,QuerySnippet,DatabaseOperation,OperationResult,SqlValue,SqlGridEdit} from '../../shared/types'
 import CodeEditor from './CodeEditor.vue'
+import UiToolButton from './UiToolButton.vue'
+import UiIcon from './UiIcon.vue'
 import QuerySplit,{type QueryLayout} from './QuerySplit.vue'
 import QueryResultPanel from './QueryResultPanel.vue'
 import QueryPlanDialog from './QueryPlanDialog.vue'
@@ -21,6 +23,7 @@ import {resultTabLabel} from '../../shared/query-result-names'
 import SqlResultEditDialog from './SqlResultEditDialog.vue'
 import {sqlResultTarget,canEditSqlRow,sqlResultFields,stageSqlResultDrafts,type SqlResultTarget} from '../../shared/sql-result-edit'
 import {gridCellSpec,prepareGridEdits,cellDraftKey,type CellDraft} from '../../shared/grid-edit'
+import {changedGridDrafts} from '../../shared/grid-draft-state'
 import {editableMongoResult} from '../../shared/query-results'
 import {ordinaryMongoCollection} from '../../shared/object-menu'
 import {protectedDatabase} from '../../shared/database-admin'
@@ -51,12 +54,34 @@ const clickhouse=executionSession.value.kind==='clickhouse'
 const currentId=ref(props.node.queryId),revision=ref('')
 const name=ref(''),sql=ref(''),parameters=ref(clickhouse?'{}':'[]'),script=ref('')
 const layout=ref<QueryLayout>('bottom')
+const queryLayouts:readonly {id:QueryLayout;label:string;drawing:string}[]=[
+ {id:'bottom',label:'结果在下方',drawing:'M3 4h18v16H3zM3 12h18M6 16h3M12 16h6'},
+ {id:'right',label:'结果在右侧',drawing:'M3 4h18v16H3zM12 4v16M15 8h3M15 12h3M15 16h3'},
+ {id:'editor',label:'仅编辑器',drawing:'M3 4h18v16H3zM9 8l-3 4 3 4M15 8l3 4-3 4'},
+ {id:'result',label:'仅结果集',drawing:'M3 4h18v16H3zM3 9h18M3 14h18M9 4v16M15 4v16'},
+]
 const executedQuery=ref(''),runId=ref(0),visited=ref<number[]>([])
 const resultEdit=ref<{mode:'insert'|'update';original?:string;index:number;entity:string;text:string;syntax:'typed'|'ejson';error:string}>()
 const sqlEditSource=shallowRef<{target:SqlResultTarget;structure:OperationResult;result:OperationResult}>()
 const sqlEdit=ref<{index:number;run:number;error:string}>()
 const sqlGridMode=ref(false),sqlGridDrafts=ref<CellDraft[]>([]),sqlInlineCell=ref<CellDraft>(),sqlGridError=ref(''),sqlGridBlocked=ref(false)
-const sqlGridDirty=computed(()=>sqlGridDrafts.value.length>0||!!sqlInlineCell.value)
+const sqlGridPendingDrafts=computed(()=>{
+ const pending=new Map(sqlGridDrafts.value.map(d=>[cellDraftKey(d.row,d.field),d]))
+ const inline=sqlInlineCell.value,source=sqlEditSource.value,snapshot=result.value
+ if(inline){
+  const key=cellDraftKey(inline.row,inline.field)
+  // Compare against the loaded value without depending on busy/write UI gates.
+  const spec=source&&source.result===snapshot&&snapshot?gridCellSpec(snapshot,source.structure,executionSession.value.kind,source.structure.primaryKeys!,inline.row,inline.field):undefined
+  if(spec&&inline.text===spec.text)pending.delete(key)
+  else pending.set(key,inline)
+ }
+ const drafts=[...pending.values()]
+ if(!drafts.length||!source||source.result!==snapshot||!snapshot)return drafts
+ try{return changedGridDrafts(snapshot,source.structure,executionSession.value.kind,source.structure.primaryKeys!,drafts)}
+ catch{return drafts} // Invalid changed text must keep close/refresh protection.
+})
+const sqlGridPendingCount=computed(()=>sqlGridPendingDrafts.value.length)
+const sqlGridDirty=computed(()=>sqlGridBlocked.value||sqlGridPendingCount.value>0)
 const sqlGridMap=computed(()=>Object.fromEntries(sqlGridDrafts.value.map(d=>[cellDraftKey(d.row,d.field),d.text])))
 const editDialogOpen=computed(()=>!!resultEdit.value||!!sqlEdit.value||sqlGridMode.value)
 const batchResults=ref<QueryBatchResult>(),batchIndex=ref(0),continueReadErrors=ref(false)
@@ -234,12 +259,17 @@ function clearSqlGrid(){sqlGridMode.value=false;sqlGridDrafts.value=[];sqlInline
 function stageSqlGrid(incoming:CellDraft[]):boolean{
  const source=sqlEditSource.value
  if(!sqlGridMode.value||sqlGridBlocked.value||!sqlGridCanStart.value||!source||!result.value)return false
- try{sqlGridDrafts.value=stageSqlResultDrafts(result.value,source.structure,executionSession.value.kind,sqlGridDrafts.value,incoming);sqlGridError.value='';return true}
+ try{
+  const staged=stageSqlResultDrafts(result.value,source.structure,executionSession.value.kind,sqlGridDrafts.value,incoming)
+  sqlGridDrafts.value=changedGridDrafts(result.value,source.structure,executionSession.value.kind,source.structure.primaryKeys!,staged)
+  sqlGridError.value='';return true
+ }
  catch(e){sqlGridError.value=displayOperationError(e);return false}
 }
 function finishSqlInline(cancel=false):boolean{
  const d=sqlInlineCell.value;if(!d)return true
  if(!cancel&&!stageSqlGrid([d]))return false
+ if(cancel&&!sqlGridBlocked.value)sqlGridError.value=''
  sqlInlineCell.value=undefined;return true
 }
 function beginSqlInline(row:number,field:string){
@@ -313,7 +343,11 @@ function capMongoPage(next:OperationResult,plan:MongoScriptPlan|undefined,op:Dat
 }
 const canRefresh=computed(()=>executionAvailable.value&&!!applied.value&&result.value?.queryReadOnly===true)
 function page(direction:'first'|'prev'|'next'|'refresh'){
- if(!executionAvailable.value||busy.value||editDialogOpen.value)return
+ if(!executionAvailable.value||busy.value||resultEdit.value||sqlEdit.value)return
+ if(sqlGridMode.value){
+  if(direction!=='refresh'||!canRefresh.value||sqlGridDirty.value)return
+  clearSqlGrid()
+ }
  if(direction==='first')void execute(appliedMongoPlan.value?.baseOffset||0)
  else if(direction==='prev')void execute(previousOffset.value)
  else if(direction==='next'&&result.value?.nextOffset!==undefined)void execute(result.value.nextOffset)
@@ -332,7 +366,7 @@ const draft=computed<QueryDraft>(()=>({name:name.value.trim(),mode,text:mode==='
 const fingerprint=computed(()=>JSON.stringify(draft.value))
 const queryDirty=computed(()=>loaded.value&&fingerprint.value!==baseline.value)
 const dirty=computed(()=>queryDirty.value||sqlGridDirty.value)
-const canCloseSave=computed(()=>canPersist.value&&!sqlGridDirty.value&&!editDialogOpen.value)
+const canCloseSave=computed(()=>canPersist.value&&!sqlGridDirty.value&&!resultEdit.value&&!sqlEdit.value)
 const canPersist=computed(()=>!!props.session.connectionId&&!!homeDatabase)
 let busyTarget=''
 watch(busy,value=>{
@@ -666,42 +700,67 @@ async function cancel(){
 async function exportQuery(format:'json'|'sql'){if(!currentId.value)return;await task(async()=>{if(await window.dbex.exportSavedQuery(props.session.id,homeDatabase,currentId.value!,format))notice.value='操作已完成'})}
 </script>
 <template>
- <section :class="['workbench','saved-query-editor',{'mongo-library':mode!=='sql'}]">
-  <header class="workbench-header query-context-header"><div class="query-context-label"><strong>{{executionSession.name}}</strong><span> / </span><strong>{{database}}</strong><span v-if="!executionAvailable" class="danger-text"> · {{t('执行目标已断开')}}</span><span v-else-if="!isHomeTarget" class="muted-text" :title="session.name+' / '+homeDatabase"> · {{t('保存位置')}}: {{session.name}} / {{homeDatabase}}</span></div><div class="header-tools"><button class="btn secondary small" :disabled="busy||!loaded||executionSession.transaction||editDialogOpen" @click="openTarget">{{t('切换执行目标')}}</button><span v-if="executionSession.transaction" class="transaction-badge">{{ t('事务进行中') }}</span><button :class="['btn',executionSession.writable?'warning':'secondary']" :disabled="busy||!executionAvailable||sqlGridMode" @click="toggleWrite">{{ executionSession.writable?t('写入已启用 · 锁定'):t('只读 · 启用写入') }}</button></div></header>
-  <div class="editor-toolbar query-object-toolbar">
-   <button class="btn primary small" :disabled="busy||!loaded||!canPersist" :title="bindingLabel('saveQuery')" @click="save()"><span aria-hidden="true">▣</span> {{ t('保存') }}</button>
-   <button class="btn secondary small" :disabled="busy||!loaded" @click="beautify">{{ t('美化语句') }}</button><button v-if="mode==='sql'" class="btn secondary small" :disabled="busy||!loaded||sqlGridMode" @click="beautifySelection">{{t('美化选中语句')}}</button>
-   <button class="btn secondary small" :disabled="busy||!loaded||!canPersist" @click="openSaveAs">{{ t('另存为') }}</button>
-   <button class="btn secondary small" :disabled="busy||!currentId" @click="exportQuery('json')">{{ t('导出查询') }}</button>
-   <button v-if="mode==='sql'" class="btn secondary small" :disabled="busy||!currentId" @click="exportQuery('sql')">{{ t('导出 SQL') }}</button>
-   <button class="btn secondary small" :disabled="busy||!loaded||!executionAvailable" @click="historyDialog=true">{{t('查询执行历史')}}</button><span class="toolbar-spacer"></span><label class="inline-field" v-if="legacy.length">{{ t('历史 / 收藏') }}<select v-model="legacySelected" :disabled="busy"><option value="">{{ t('未选择对象') }}</option><option v-for="item in legacy" :key="item.id" :value="item.id">{{ item.name }}</option></select></label><button v-if="legacy.length" class="btn secondary small" :disabled="busy||!legacySelected" @click="loadLegacy">{{ t('载入') }}</button>
+ <section :class="['workbench','saved-query-editor',{'mongo-library':mode!=='sql','query-toolbar-compact':!preferences.layout.showToolbarLabels}]">
+  <header class="workbench-header query-context-header"><div class="query-context-label"><UiIcon name="database"/><span class="query-context-path" :title="executionSession.name+' / '+database"><strong>{{executionSession.name}}</strong><span class="query-context-divider"> / </span><strong>{{database}}</strong><span v-if="!executionAvailable" class="danger-text"> · {{t('执行目标已断开')}}</span><span v-else-if="!isHomeTarget" class="muted-text" :title="session.name+' / '+homeDatabase"> · {{t('保存位置')}}: {{session.name}} / {{homeDatabase}}</span></span></div><div class="header-tools"><UiToolButton class="query-target-button" icon="transfer" :label="t('切换执行目标')" :disabled="busy||!loaded||executionSession.transaction||editDialogOpen" @click="openTarget"/><span v-if="executionSession.transaction" class="transaction-badge">{{ t('事务进行中') }}</span><UiToolButton class="query-write-toggle" :class="{'is-writable':executionSession.writable}" :icon="executionSession.writable?'unlock':'lock'" :label="executionSession.writable?t('写入已启用 · 锁定'):t('只读 · 启用写入')" :active="executionSession.writable" :disabled="busy||!executionAvailable||sqlGridMode" @click="toggleWrite"/></div></header>
+  <div class="editor-toolbar query-commandbar query-object-toolbar ui-toolbar" role="toolbar" :aria-label="t('查询')">
+   <div class="ui-tool-group">
+    <UiToolButton class="query-save-button" icon="save" :label="t('保存')" :disabled="busy||!loaded||!canPersist" :title="t('保存')+' · '+bindingLabel('saveQuery')" @click="save()"/>
+    <UiToolButton class="query-secondary-action" icon="copy" :label="t('另存为')" :disabled="busy||!loaded||!canPersist" :title="t('另存为')+' · '+bindingLabel('saveQueryAs')" @click="openSaveAs"/>
+   </div><span class="ui-tool-separator" role="separator" aria-orientation="vertical"/>
+   <div class="ui-tool-group">
+    <UiToolButton class="query-secondary-action" icon="code" :label="t('美化语句')" :disabled="busy||!loaded" @click="beautify"/>
+    <UiToolButton v-if="mode==='sql'" class="query-secondary-action" icon="edit" :label="t('美化选中语句')" :disabled="busy||!loaded||sqlGridMode" @click="beautifySelection"/>
+   </div><span class="ui-tool-separator" role="separator" aria-orientation="vertical"/>
+   <div class="ui-tool-group">
+    <UiToolButton class="query-secondary-action" icon="file-json" :label="t('导出查询')" :disabled="busy||!currentId" @click="exportQuery('json')"/>
+    <UiToolButton v-if="mode==='sql'" class="query-secondary-action" icon="export" :label="t('导出 SQL')" :disabled="busy||!currentId" @click="exportQuery('sql')"/>
+    <UiToolButton class="query-secondary-action" icon="history" :label="t('查询执行历史')" :disabled="busy||!loaded||!executionAvailable" @click="historyDialog=true"/>
+   </div>
+   <label v-if="legacy.length" class="inline-field query-legacy-select"><span>{{ t('历史 / 收藏') }}</span><select v-model="legacySelected" :aria-label="t('历史 / 收藏')" :disabled="busy"><option value="">{{ t('未选择对象') }}</option><option v-for="item in legacy" :key="item.id" :value="item.id">{{ item.name }}</option></select></label><UiToolButton v-if="legacy.length" class="query-secondary-action" icon="import" :label="t('载入')" :disabled="busy||!legacySelected" @click="loadLegacy"/>
+   <span class="toolbar-spacer"></span>
+   <div class="query-metadata-tools ui-tool-group">
+    <span v-if="mode==='sql'&&selectedMetadataTable" class="query-metadata-source" :title="t('字段补全来源')+': '+selectedMetadataTable">{{t('字段补全来源')}}: {{selectedMetadataTable}}</span>
+    <UiToolButton v-if="mode==='sql'" icon="refresh" compact :label="t('刷新补全')" :title="t('刷新补全')+(selectedMetadataTable?' · '+t('字段补全来源')+': '+selectedMetadataTable:'')" :disabled="busy||!selectedMetadataTable||!executionAvailable" @click="loadMetadata(true)"/>
+    <UiToolButton v-else icon="refresh" compact :label="t('刷新字段样本')" :disabled="busy||!loaded||!executionAvailable" @click="sampleMongoFields"/>
+   </div>
+   <div class="query-layout-controls ui-tool-group" role="group" :aria-label="t('对象视图')">
+    <UiToolButton v-for="item in queryLayouts" :key="item.id" compact :label="t(item.label)" :active="layout===item.id" :disabled="sqlGridMode" @click="setLayout(item.id)"><svg class="query-layout-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path :d="item.drawing"/></svg></UiToolButton>
+   </div>
   </div>
   <div v-if="error" class="inline-message error" role="alert">{{ localize(error) }}</div><div v-if="notice" class="inline-message notice" role="status">{{ localize(notice) }}</div>
   <div v-if="!canPersist" class="compact-help">{{ t('请先保存数据库连接，再保存查询。') }}</div>
   <div v-if="recovery.available.value" class="recovery-banner"><span>{{ t('发现未恢复的查询草稿') }}</span><button class="btn secondary small" @click="recovery.restore">{{ t('恢复草稿') }}</button><button class="btn secondary small" @click="recovery.dismiss">{{ t('放弃草稿') }}</button></div>
-  <div class="editor-toolbar">
-   <button class="btn primary small" :disabled="busy||!loaded||!executionAvailable||sqlGridMode" @click="execute(undefined,true)">{{ t('运行选中 / 全部') }}</button>
-   <button v-if="mode==='sql'" class="btn secondary small" :disabled="busy||!loaded||!executionAvailable||sqlGridMode" @click="execute(undefined,false,true)">{{t('运行当前语句')}}</button><button v-if="mode==='sql'&&supportsQueryPlan(executionSession.kind)||mode!=='sql'&&executionSession.kind==='mongodb'" class="btn secondary small" :disabled="!canExplain" @click="explain">{{t('执行计划')}}</button><button v-if="mode==='sql'" class="btn secondary small" :disabled="busy||!loaded||executionSession.transaction||!executionAvailable||sqlGridMode" @click="executeBatch()">{{t('批量查询（只读）')}}</button><label v-if="mode==='sql'" class="inline-field" :title="t('仅在可识别的普通数据库错误后继续；取消、超时和连接错误仍停止。')"><input v-model="continueReadErrors" type="checkbox" :disabled="busy||!loaded||executionSession.transaction"/>{{t('只读批次出错后继续')}}</label><button v-if="mode==='sql'&&!clickhouse" class="btn secondary small" :disabled="busy||!loaded||!executionAvailable||!executionSession.writable||executionSession.transaction||sqlGridMode" @click="executeBatch(true)">{{t('执行读写脚本')}}</button><button v-if="running" class="btn secondary small" :disabled="stopRequested" @click="cancel">{{t(scriptRunning?(stopRequested?'正在等待当前语句结束':'停止后续语句'):disconnectRequired?'取消并断开':'停止查询')}}</button>
-   <button v-if="mode!=='sql'" class="btn secondary small" :disabled="busy||!loaded||!executionAvailable||editDialogOpen" @click="openPipelineDesigner">{{t('聚合管道设计器')}}</button>
+  <div class="editor-toolbar query-commandbar query-execution-toolbar ui-toolbar" role="toolbar" :aria-label="t('执行查询')">
+   <div class="ui-tool-group query-run-actions">
+    <UiToolButton class="query-run-button" icon="play" variant="primary" :label="t('运行选中 / 全部')" :title="t('运行选中 / 全部')+' · '+bindingLabel('execute')" :disabled="busy||!loaded||!executionAvailable||sqlGridMode" @click="execute(undefined,true)"/>
+    <UiToolButton v-if="mode==='sql'" class="query-secondary-action" icon="terminal" :label="t('运行当前语句')" :title="t('运行当前语句')+' · '+bindingLabel('executeCurrent')" :disabled="busy||!loaded||!executionAvailable||sqlGridMode" @click="execute(undefined,false,true)"/>
+    <UiToolButton v-if="mode==='sql'&&supportsQueryPlan(executionSession.kind)||mode!=='sql'&&executionSession.kind==='mongodb'" class="query-secondary-action" icon="analytics" :label="t('执行计划')" :disabled="!canExplain" @click="explain"/>
+    <UiToolButton v-if="running" class="query-stop-button" icon="stop" variant="danger" :label="t(scriptRunning?(stopRequested?'正在等待当前语句结束':'停止后续语句'):disconnectRequired?'取消并断开':'停止查询')" :disabled="stopRequested" @click="cancel"/>
+   </div>
+   <template v-if="mode==='sql'"><span class="ui-tool-separator" role="separator" aria-orientation="vertical"/><div class="ui-tool-group query-batch-actions">
+    <UiToolButton class="query-secondary-action" icon="document" :label="t('批量查询（只读）')" :disabled="busy||!loaded||executionSession.transaction||!executionAvailable||sqlGridMode" @click="executeBatch()"/>
+    <UiToolButton v-if="!clickhouse" class="query-secondary-action" icon="code" :label="t('执行读写脚本')" :disabled="busy||!loaded||!executionAvailable||!executionSession.writable||executionSession.transaction||sqlGridMode" @click="executeBatch(true)"/>
+    <label class="inline-field query-continue-errors" :title="t('只读批次出错后继续')+' · '+t('仅在可识别的普通数据库错误后继续；取消、超时和连接错误仍停止。')"><input v-model="continueReadErrors" type="checkbox" :aria-label="t('只读批次出错后继续')" :disabled="busy||!loaded||executionSession.transaction"/><span>{{t('只读批次出错后继续')}}</span></label>
+   </div></template>
+   <UiToolButton v-if="mode!=='sql'" class="query-secondary-action" icon="model" :label="t('聚合管道设计器')" :disabled="busy||!loaded||!executionAvailable||editDialogOpen" @click="openPipelineDesigner"/>
    <label class="inline-field query-page-size"><span>{{ t('每页') }}</span><input v-model.number="limit" type="number" min="1" max="500" :aria-label="t('每页')" :disabled="busy"/></label>
    <span class="toolbar-spacer"></span>
-   <template v-if="mode==='sql'&&!clickhouse"><button class="btn secondary small" :disabled="busy||!executionAvailable||!executionSession.writable||executionSession.transaction||sqlGridMode" @click="transaction('mysql.begin')">{{ t('开始事务') }}</button><button class="btn secondary small" :disabled="busy||!executionAvailable||!executionSession.transaction||sqlGridMode" @click="transaction('mysql.commit')">{{ t('提交') }}</button><button class="btn secondary small" :disabled="busy||!executionAvailable||!executionSession.transaction||sqlGridMode" @click="transaction('mysql.rollback')">{{ t('回滚') }}</button></template>
-   <span class="query-layout-buttons">
-   <span v-if="mode==='sql'&&selectedMetadataTable" class="muted-text">{{t('字段补全来源')}}: {{selectedMetadataTable}}</span>
-   <button v-if="mode==='sql'" class="btn secondary small" :disabled="busy||!selectedMetadataTable||!executionAvailable" @click="loadMetadata(true)">{{t('刷新补全')}}</button><button v-else class="btn secondary small" :disabled="busy||!loaded||!executionAvailable" @click="sampleMongoFields">{{t('刷新字段样本')}}</button>
-
-   <button v-for="item in [{id:'bottom',label:'结果在下方',symbol:'⊟'},{id:'right',label:'结果在右侧',symbol:'◧'},{id:'editor',label:'仅编辑器',symbol:'□'},{id:'result',label:'仅结果集',symbol:'▣'}]" :key="item.id" type="button" :class="['btn','secondary','small',{selected:layout===item.id}]" :aria-label="t(item.label)" :title="t(item.label)" :disabled="sqlGridMode" @click="setLayout(item.id as QueryLayout)">{{item.symbol}}</button></span>
+   <template v-if="mode==='sql'&&!clickhouse"><span class="ui-tool-separator" role="separator" aria-orientation="vertical"/><div class="ui-tool-group query-transaction-actions" role="group" :aria-label="t('事务操作')">
+    <UiToolButton class="query-secondary-action" icon="transaction" :label="t('开始事务')" :disabled="busy||!executionAvailable||!executionSession.writable||executionSession.transaction||sqlGridMode" @click="transaction('mysql.begin')"/>
+    <UiToolButton class="query-secondary-action query-commit-button" icon="check" :label="t('提交')" :disabled="busy||!executionAvailable||!executionSession.transaction||sqlGridMode" @click="transaction('mysql.commit')"/>
+    <UiToolButton class="query-secondary-action" icon="undo" :label="t('回滚')" :disabled="busy||!executionAvailable||!executionSession.transaction||sqlGridMode" @click="transaction('mysql.rollback')"/>
+   </div></template>
   </div>
 
   <QuerySplit v-model:layout="layout" :active="active">
    <template #editor>
     <template v-if="mode==='sql'">
      <div class="query-editor"><CodeEditor ref="editor" v-model="sql" language="sql" :sql-dialect="executionSession.kind==='mongodb'||executionSession.kind==='redis'?undefined:executionSession.kind" :readonly="running||saving||!loaded||!!nameDialog||closeDialog" :suggestions="sqlFields" :qualified-suggestions="completionQualified" :server-version="executionSession.serverVersion" :table-suggestions="completionTables" query-shortcuts @execute="execute(undefined,true)" @execute-current="execute(undefined,false,true)" @stop="running&&cancel()" /></div>
-     <p v-if="executionSession.kind==='sqlserver'" class="compact-help">{{t('当前数据库采用模式 / 所有者层级。查询中请使用完整的模式和对象名称。')}}</p><label class="parameter-line">{{ t('参数') }}<input v-model="parameters" :aria-label="clickhouse?t('ClickHouse 参数 JSON 对象'):t('SQL 参数 JSON 数组')" spellcheck="false" :disabled="busy||!loaded" /><button class="btn secondary small" :disabled="busy||!loaded" @click="parameterDialog=true">{{t('参数编辑器')}}</button><span v-if="isExtendedSql(executionSession.kind)">{{t('绑定参数按数组顺序对应 {0}',[sqlParameterHint(executionSession.kind)])}}</span></label>
+     <p v-if="executionSession.kind==='sqlserver'" class="compact-help">{{t('当前数据库采用模式 / 所有者层级。查询中请使用完整的模式和对象名称。')}}</p><label class="parameter-line">{{ t('参数') }}<input v-model="parameters" :aria-label="clickhouse?t('ClickHouse 参数 JSON 对象'):t('SQL 参数 JSON 数组')" spellcheck="false" :disabled="busy||!loaded" /><UiToolButton icon="settings" :label="t('参数编辑器')" :disabled="busy||!loaded" @click="parameterDialog=true"/><span v-if="isExtendedSql(executionSession.kind)">{{t('绑定参数按数组顺序对应 {0}',[sqlParameterHint(executionSession.kind)])}}</span></label>
     </template>
     <div v-else class="query-editor native-mongo-editor"><CodeEditor ref="editor" v-model="script" language="dbex-mongo-script" completion-kind="mongodb" :readonly="busy||!loaded||!!nameDialog||closeDialog" :table-suggestions="targets.map(item=>item.entity||item.label)" :suggestions="fieldSuggestions" @execute="execute(undefined,true)" /></div>
    </template>
-   <template #result><div v-if="batchResults" class="batch-results-strip"><button v-for="(item,i) in batchResults.items" :key="i" :title="item.sql" :class="['btn','secondary','small',{selected:batchIndex===i}]" @click="selectBatch(i)">{{resultTabLabel(item.sql,item.statement||i+1,t('语句结果'))}}<template v-if="batchResults.script&&item.write"> · {{t('写入')}} {{item.result.affectedRows??'—'}}</template><template v-else-if="batchResults.script"> · {{item.result.rows.length}}</template></button><span class="muted-text">{{batchResults.items.length}} / {{batchResults.total}}</span><span v-if="batchResults.script" class="muted-text">{{t('逐条执行，非整体事务')}}</span><span v-if="batchResults.failedAt" class="danger-text">{{t('停止于语句')}} {{batchResults.failedAt}}</span><span v-if="batchResults.errors?.length" class="danger-text">{{t('{0} 条语句失败',[batchResults.errors.length])}}</span></div><details v-if="batchResults?.errors?.length" class="read-batch-errors"><summary>{{t('失败语句详情')}}</summary><div v-for="failure in batchResults.errors" :key="failure.statement"><strong>{{t('语句')}} {{failure.statement}} · {{localize(failure.error)}}</strong><pre>{{failure.sql}}</pre></div></details><QueryResultPanel ref="resultPanel" :result="result" :kind="executionSession.kind" :offset="offset" :query-text="executedQuery" :busy="busy||!executionAvailable" :active="active" :error="error" :notice="notice" :can-back="!batchResults&&!clickhouse&&canPageBack" :can-first="!batchResults&&!clickhouse&&canPageBack" :can-next="!batchResults&&!clickhouse&&result?.nextOffset!==undefined" :can-refresh="!batchResults&&canRefresh" :editable="canEditResult" :can-remove="mode!=='sql'" :can-add="canAddResult" :run-id="runId" :source-label="sourceLabel" :bulk-available="sqlGridCanStart" :bulk-mode="sqlGridMode" :bulk-count="sqlGridDrafts.length" :bulk-blocked="sqlGridBlocked" :bulk-error="sqlGridError" :bulk-inline="sqlInlineCell" :bulk-drafts="sqlGridMap" :bulk-cell-text="(row,field)=>sqlGridSpec(row,field)?.text" @bulk-start="startSqlGrid" @bulk-save="saveSqlGrid" @bulk-discard="discardSqlGrid" @bulk-stage="pasteSqlGrid" @bulk-inline-begin="beginSqlInline" @bulk-inline-input="value=>{if(sqlInlineCell)sqlInlineCell.text=value}" @bulk-inline-finish="finishSqlInline" @page="page" @edit="editResult" @add="addResult" @remove="removeResult" @draft="draftResult" @collapse="setLayout('editor')"/></template>
+   <template #result><div v-if="batchResults" class="batch-results-strip"><button v-for="(item,i) in batchResults.items" :key="i" :title="item.sql" :class="['btn','secondary','small',{selected:batchIndex===i}]" @click="selectBatch(i)">{{resultTabLabel(item.sql,item.statement||i+1,t('语句结果'))}}<template v-if="batchResults.script&&item.write"> · {{t('写入')}} {{item.result.affectedRows??'—'}}</template><template v-else-if="batchResults.script"> · {{item.result.rows.length}}</template></button><span class="muted-text">{{batchResults.items.length}} / {{batchResults.total}}</span><span v-if="batchResults.script" class="muted-text">{{t('逐条执行，非整体事务')}}</span><span v-if="batchResults.failedAt" class="danger-text">{{t('停止于语句')}} {{batchResults.failedAt}}</span><span v-if="batchResults.errors?.length" class="danger-text">{{t('{0} 条语句失败',[batchResults.errors.length])}}</span></div><details v-if="batchResults?.errors?.length" class="read-batch-errors"><summary>{{t('失败语句详情')}}</summary><div v-for="failure in batchResults.errors" :key="failure.statement"><strong>{{t('语句')}} {{failure.statement}} · {{localize(failure.error)}}</strong><pre>{{failure.sql}}</pre></div></details><QueryResultPanel ref="resultPanel" :result="result" :kind="executionSession.kind" :offset="offset" :query-text="executedQuery" :busy="busy||!executionAvailable" :active="active" :error="error" :notice="notice" :can-back="!batchResults&&!clickhouse&&canPageBack" :can-first="!batchResults&&!clickhouse&&canPageBack" :can-next="!batchResults&&!clickhouse&&result?.nextOffset!==undefined" :can-refresh="!batchResults&&canRefresh" :editable="canEditResult" :can-remove="mode!=='sql'" :can-add="canAddResult" :run-id="runId" :source-label="sourceLabel" :bulk-available="sqlGridCanStart" :bulk-mode="sqlGridMode" :bulk-count="sqlGridDrafts.length" :bulk-pending-count="sqlGridPendingCount" :bulk-blocked="sqlGridBlocked" :bulk-error="sqlGridError" :bulk-inline="sqlInlineCell" :bulk-drafts="sqlGridMap" :bulk-cell-text="(row,field)=>sqlGridSpec(row,field)?.text" @bulk-start="startSqlGrid" @bulk-save="saveSqlGrid" @bulk-discard="discardSqlGrid" @bulk-stage="pasteSqlGrid" @bulk-inline-begin="beginSqlInline" @bulk-inline-input="value=>{if(sqlInlineCell)sqlInlineCell.text=value}" @bulk-inline-finish="finishSqlInline" @page="page" @edit="editResult" @add="addResult" @remove="removeResult" @draft="draftResult" @collapse="setLayout('editor')"/></template>
   </QuerySplit>
 
   <Teleport to="body"><div v-if="targetDialog&&active" class="modal-backdrop"><section class="dialog query-target-dialog" role="dialog" :aria-label="t('切换执行目标')">
@@ -733,14 +792,64 @@ async function exportQuery(format:'json'|'sql'){if(!currentId.value)return;await
    </section></div>
    <div v-if="closeDialog" class="modal-backdrop" @keydown.esc.stop.prevent="!busy&&finishClose(false)"><section class="dialog query-close-dialog" role="alertdialog" aria-modal="true" :aria-label="t('保存修改？')">
     <header class="dialog-header"><h2>{{t('保存修改？')}}</h2></header>
-    <div class="confirm-body"><p>{{t('是否保存对“{0}”的修改？',[name||t('未命名查询')])}}</p><p class="helper">{{t('不保存将丢弃此次修改。')}}</p><p v-if="sqlGridDirty||editDialogOpen" class="helper">{{t('查询结果的修改需要单独保存；请先处理结果修改。')}}</p><p v-else-if="!canPersist" class="helper">{{t('请先保存数据库连接，再保存查询。')}}</p><p v-if="closeError" class="inline-message error" role="alert">{{localize(closeError)}}</p></div>
+    <div class="confirm-body"><p>{{t('是否保存对“{0}”的修改？',[name||t('未命名查询')])}}</p><p class="helper">{{t('不保存将丢弃此次修改。')}}</p><p v-if="sqlGridDirty||resultEdit||sqlEdit" class="helper">{{t('查询结果的修改需要单独保存；请先处理结果修改。')}}</p><p v-else-if="!canPersist" class="helper">{{t('请先保存数据库连接，再保存查询。')}}</p><p v-if="closeError" class="inline-message error" role="alert">{{localize(closeError)}}</p></div>
     <footer class="dialog-footer"><button ref="closeCancel" class="btn secondary" :disabled="busy" @click="finishClose(false)">{{t('取消')}}</button><button class="btn secondary danger-text" :disabled="busy" @click="discardAndClose">{{t('不保存')}}</button><button class="btn primary" :disabled="busy||!canCloseSave" @click="saveAndClose">{{t('保存')}}</button></footer>
    </section></div>
   </Teleport>
  </section>
 </template>
 <style scoped>
-.query-object-toolbar{gap:6px}.query-page-size{flex:none;white-space:nowrap;gap:6px}.query-page-size input{width:66px;min-width:0;font-size:12px;padding:4px 6px}.query-close-dialog,.query-name-dialog{width:min(460px,90vw)}.saved-query-editor .workbench-header h2{margin:0} .query-context-header{padding:5px 10px;min-height:34px;border-bottom:1px solid var(--border-soft)}.query-context-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--text)}.query-context-label span{color:var(--muted)}.query-layout-buttons{display:flex;align-items:center;gap:4px;padding:3px 8px;background:var(--toolbar-bg);border-bottom:1px solid var(--border);flex:none}.query-layout-buttons .selected{background:var(--selected)}.query-result-edit{width:min(900px,90vw);height:min(620px,85vh);display:flex;flex-direction:column}.query-result-edit-code{flex:1;min-height:0}
+.saved-query-editor{container-name:query-editor;container-type:inline-size}
+.query-commandbar.editor-toolbar{flex-wrap:nowrap;min-height:37px;padding:4px 8px;gap:4px;overflow-x:auto;overflow-y:hidden}
+.query-commandbar .ui-tool-group{gap:1px}
+.query-commandbar .ui-tool-separator{margin-inline:3px;height:18px}
+.query-commandbar .toolbar-spacer{min-width:2px}
+.query-commandbar :deep(.ui-tool-button){padding-inline:6px}
+.query-commandbar :deep(.ui-tool-button.is-compact){padding-inline:4px}
+.query-save-button :deep(.ui-icon){color:var(--accent)}
+.query-commit-button :deep(.ui-icon){color:var(--success)}
+.query-page-size{flex:none;white-space:nowrap;gap:5px;margin-inline:5px;color:var(--muted);font-size:11px}
+.query-page-size input{width:58px;min-width:0;font-size:12px;padding:3px 5px;min-height:26px}
+.query-continue-errors{gap:4px;margin-inline:4px;white-space:nowrap;color:var(--muted);font-size:11px}
+.query-continue-errors input{margin:0;flex:none}
+.query-legacy-select{flex:0 1 auto;min-width:0;max-width:210px;margin-inline-start:4px;font-size:11px;color:var(--muted)}
+.query-legacy-select>span{white-space:nowrap}
+.query-legacy-select select{min-width:70px;max-width:140px;padding:3px 5px;font-size:11px}
+.query-metadata-source{max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--muted)}
+.query-layout-controls{gap:0!important;border:1px solid var(--border-soft);border-radius:4px;padding:1px;background:var(--panel)}
+.query-layout-controls :deep(.ui-tool-button){min-height:26px;width:27px;min-width:27px;border-radius:2px}
+.query-layout-icon{width:17px;height:17px;flex:none;color:var(--muted);pointer-events:none}
+.query-layout-controls :deep(.ui-tool-button.is-active) .query-layout-icon{color:var(--accent)}
+.query-context-header{padding:4px 10px;min-height:34px;border-bottom:1px solid var(--border-soft);gap:8px}
+.query-context-label{display:flex;align-items:center;gap:7px;min-width:0;font-size:12px;color:var(--text)}
+.query-context-label>.ui-icon{width:15px;height:15px;color:var(--accent)}
+.query-context-path{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.query-context-divider{color:var(--muted);padding-inline:3px}
+.query-context-header .header-tools{flex-direction:row;flex:none;gap:4px;align-items:center}
+.query-write-toggle{border-color:var(--border-soft);background:var(--panel);font-size:11px}
+.query-write-toggle.is-writable{color:var(--warning);border-color:color-mix(in srgb,var(--warning) 35%,var(--border-soft));background:color-mix(in srgb,var(--warning) 8%,var(--panel))}
+.query-write-toggle.is-writable :deep(.ui-icon){color:var(--warning)}
+.parameter-line{padding:4px 8px;gap:7px;min-width:0;flex:none}
+.parameter-line>input{min-width:0;padding:4px 7px}
+.query-close-dialog,.query-name-dialog{width:min(460px,90vw)}
+.saved-query-editor .workbench-header h2{margin:0}
+.query-result-edit{width:min(900px,90vw);height:min(620px,85vh);display:flex;flex-direction:column}.query-result-edit-code{flex:1;min-height:0}
+.query-toolbar-compact .query-commandbar :deep(.ui-tool-label){display:none}
+@container query-editor (max-width:1100px){
+ .query-commandbar .query-secondary-action :deep(.ui-tool-label){display:none}
+ .query-continue-errors>span{display:none}
+ .query-continue-errors{min-width:24px;justify-content:center}
+ .query-metadata-source{max-width:160px}
+}
+@container query-editor (max-width:760px){
+ .query-metadata-source,.query-legacy-select>span{display:none}
+ .query-commandbar.editor-toolbar{padding-inline:6px;gap:3px}
+ .query-commandbar .ui-tool-separator{margin-inline:2px}
+ .query-context-header .query-target-button :deep(.ui-tool-label){display:none}
+ .query-context-header .transaction-badge{max-width:76px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .query-legacy-select{max-width:110px}
+ .query-legacy-select select{max-width:110px}
+}
 .batch-results-strip{display:flex;align-items:center;gap:5px;padding:4px 8px;overflow-x:auto;flex:none;background:var(--toolbar-bg);border-bottom:1px solid var(--border)}.batch-results-strip .selected{background:var(--selected)}
 </style>
 <style scoped>.read-batch-errors{flex:none;max-height:120px;overflow:auto;border-bottom:1px solid var(--border);padding:5px 10px;color:var(--danger);font-size:12px}.read-batch-errors pre{margin:4px 0 8px;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;color:var(--text)}</style>

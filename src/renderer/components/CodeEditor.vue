@@ -11,6 +11,12 @@ import { preferences } from '../preferences'
 import {matchesShortcut,visibleModal} from '../shortcuts'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as monaco from 'monaco-editor/editor/editor.api'
+// Monaco 0.57's lazy JSON worker imports these editor contributions after the
+// first editor exists. Register their services before StandaloneServices takes
+// its one-time snapshot; late registration otherwise leaves later editors broken.
+import 'monaco-editor/editor/contrib/codelens/browser/codeLensCache'
+import 'monaco-editor/editor/contrib/inlayHints/browser/inlayHintsController'
+import 'monaco-editor/editor/common/services/treeViewsDndService'
 import 'monaco-editor/editor/browser/coreCommands'
 import 'monaco-editor/editor/contrib/dropOrPasteInto/browser/copyPasteContribution'
 import 'monaco-editor/editor/contrib/find/browser/findController'

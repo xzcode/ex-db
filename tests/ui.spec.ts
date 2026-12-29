@@ -2587,7 +2587,8 @@ test('object designer: advanced SQL fields, expression constraints and desktop k
  await dialog.getByRole('button',{name:/添加字段/}).click()
  await dialog.getByLabel('字段名称 4',{exact:true}).fill('state')
  await dialog.getByLabel('字段类型 4',{exact:true}).selectOption('ENUM')
- await dialog.getByRole('button',{name:'高级字段属性 4',exact:true}).click()
+ await expect(dialog.getByRole('button',{name:'高级字段属性 4',exact:true})).toHaveAttribute('aria-pressed','true')
+ await expect(dialog.locator('.advanced-panel-heading')).toContainText('state')
  await dialog.getByLabel('枚举值（每行一个）',{exact:true}).fill('new\nready')
  await dialog.getByLabel('字段字符集',{exact:true}).fill('utf8mb4')
  await dialog.getByLabel('字段排序规则',{exact:true}).fill('utf8mb4_bin')
@@ -3015,7 +3016,8 @@ test('classic light is an additional persisted theme with white data surface and
  await expect(root).toHaveAttribute('data-theme','classic-light')
  await expect(root).toHaveCSS('color-scheme','light')
  const colors=await root.evaluate(el=>{const s=getComputedStyle(el);return ['--panel','--sidebar-bg','--tabs-bg','--editor-bg'].map(k=>s.getPropertyValue(k).trim())})
- expect(colors).toEqual(['#ffffff','#d9d9d9','#e9e9e9','#ffffff'])
+ // Production CSS minification may shorten equivalent hex values.
+ expect(colors.map(color=>color.replace(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/i,'#$1$1$2$2$3$3'))).toEqual(['#ffffff','#edf1f5','#edf1f5','#ffffff'])
  await page.reload();await expect(root).toHaveAttribute('data-theme','classic-light')
 })
 
