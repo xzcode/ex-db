@@ -5,6 +5,8 @@ import {activityEnglish} from './catalog-server-activity'
 import {dataSearchEnglish} from './catalog-data-search'
 import {schemaModelEnglish} from './catalog-schema-model'
 import {toolbarEnglish} from './catalog-toolbars'
+import {b17FilesEnglish} from './catalog-b17-files'
+import {migrationEnglish as b17MigrationEnglish} from './catalog-b17-migration'
 import {programDesignEnglish} from './catalog-program-design'
 import {designerAdvancedEnglish} from './catalog-designer-advanced'
 import {mongoSchemaEnglish} from './catalog-mongo-schema'
@@ -2173,6 +2175,8 @@ const coreEnglish: Readonly<Record<string, string>> = {
 // feature keys also belong to the canonical catalog used by coverage checks.
 export const en:Readonly<Record<string,string>>={
   ...coreEnglish,
+  ...b17FilesEnglish,
+  ...b17MigrationEnglish,
   ...Object.fromEntries(Object.entries(automationEnglish).filter(([key])=>!Object.hasOwn(coreEnglish,key))),
   ...extendedSqlEnglish,
 }

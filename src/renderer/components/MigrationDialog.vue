@@ -4,11 +4,17 @@ import {computed,nextTick,onBeforeUnmount,onMounted,ref,watch} from 'vue'
 import {t,localize} from '../i18n'
 import {isExtendedSql} from '../../shared/extended-sql'
 import {nativeMigration,migrationStructureAvailable,migrationUiMode,migrationUiPolicies,migrationObjectEligible,nativeMigrationRequestAllowed} from '../migration-ui'
-import {automaticMongoTransfer,migrationSupported,migrationPairSupported,migrationNativePair,migrationConditions,migrationRemaining,migrationPolicyLabel,type MigrationCondition,type MigrationPolicy,type MigrationCatalog,type MigrationJob,type MigrationMode,type MigrationPlan,type MigrationRequest,type MigrationObjectMap,type MigrationTemplate} from '../../shared/migration'
+import {automaticMongoTransfer,migrationSupported,migrationPairSupported,migrationNativePair,migrationConditions,migrationRemaining,migrationPolicyLabel,normalizeMigrationRequest,type MigrationCondition,type MigrationPolicy,type MigrationCatalog,type MigrationJob,type MigrationMode,type MigrationPlan,type MigrationRequest,type MigrationObjectMap,type MigrationTemplate} from '../../shared/migration'
 import MigrationMappingPanel from './MigrationMappingPanel.vue'
+import DatabaseIcon from './DatabaseIcon.vue'
+import UiIcon from './UiIcon.vue'
+import UiToolButton from './UiToolButton.vue'
+import {useDialogFocus} from '../dialog-focus'
 import type {SavedConnection} from '../../shared/types'
 const props=defineProps<{connections:SavedConnection[];initialMode:MigrationMode;sourceId?:string;database?:string;initialObjects?:string[]}>()
 const emit=defineEmits<{close:[]}>()
+const root=ref<HTMLElement>()
+useDialogFocus(root,()=>root.value?.querySelector<HTMLSelectElement>('.migration-endpoint select:not(:disabled)')||undefined)
 const profiles=computed(()=>props.connections.filter(c=>!c.locked&&migrationSupported(c.kind)))
 const sourceId=ref(props.sourceId&&profiles.value.some(c=>c.id===props.sourceId)?props.sourceId:'')
 const targetId=ref(''),sourceDb=ref(props.database||''),targetDb=ref('')
@@ -37,21 +43,34 @@ const conditionTypes=computed<MigrationCondition['type'][]>(()=>sourceKind.value
 const transactional=computed(()=>['mysql','mariadb','sqlite'].includes(targetKind.value||sourceKind.value||'')||isExtendedSql(targetKind.value||sourceKind.value))
 const nonSql=computed(()=>nativePair.value||mapped.value||sourceKind.value==='mongodb'||sourceKind.value==='redis')
 const sourceCatalog=ref<MigrationCatalog>(),targetCatalog=ref<MigrationCatalog>()
+const sourceCatalogScope=ref(''),targetCatalogScope=ref('')
+const catalogScope=(id:string,database:string)=>JSON.stringify([id,database])
+const sourceReady=computed(()=>!!sourceDb.value&&sourceCatalogScope.value===catalogScope(sourceId.value,sourceDb.value))
+const targetReady=computed(()=>!!targetDb.value&&targetCatalogScope.value===catalogScope(targetId.value,targetDb.value))
 mode.value=sourceKind.value==='redis'?'data':migrationUiMode(mode.value,sourceKind.value,targetKind.value)
 const allSchema=ref(mode.value==='schema'&&!props.initialObjects?.length),objects=ref<string[]>(props.initialObjects?.slice(0,100)||[])
 const conditionAllowed=computed(()=>!!sourceKind.value&&(migrationConditions(sourceKind.value)||mapped.value&&sourceKind.value==='clickhouse')&&policy.value!=='replace'&&mode.value!=='schema'&&objects.value.length===1)
 const plan=ref<MigrationPlan>(),selected=ref<string[]>([]),detail=ref('')
 const busy=ref(false),error=ref(''),jobs=ref<MigrationJob[]>([]),history=ref(false)
+const cancelling=ref(false),clock=ref(Date.now()),planKey=ref('')
+let inputRevision=0,jobsRevision=0
+const catalogRevision={source:0,target:0}
 const active=computed(()=>jobs.value.find(j=>j.state==='running'))
+const blocked=computed(()=>busy.value||mappingBusy.value||cancelling.value)
+const editingBlocked=computed(()=>blocked.value||!!active.value)
 const displayedJob=computed(()=>active.value||jobs.value.find(j=>j.id===historyId.value)||jobs.value[0])
 const same=computed(()=>sourceId.value===targetId.value&&sourceDb.value===targetDb.value)
-const available=computed(()=>sourceCatalog.value?.objects||[])
+const available=computed(()=>sourceReady.value?sourceCatalog.value?.objects||[]:[])
 const eligible=computed(()=>available.value.filter(o=>migrationObjectEligible(sourceKind.value,o,mode.value)))
-const targetObjects=computed(()=>(targetCatalog.value?.objects||[]).filter(o=>migrationObjectEligible(targetKind.value,o)).map(o=>o.name))
+const targetObjects=computed(()=>(targetReady.value?targetCatalog.value?.objects||[]:[]).filter(o=>migrationObjectEligible(targetKind.value,o)).map(o=>o.name))
 const remaining=computed(()=>displayedJob.value?migrationRemaining(displayedJob.value):[])
 const allSteps=computed(()=>plan.value?.steps.filter(s=>s.executable)||[])
 const sqlPreview=computed(()=>plan.value?.steps.filter(s=>s.executable&&selected.value.includes(s.id)).flatMap(s=>s.sql).map(sql=>sql+';').join('\n\n')||'')
-const canCompare=computed(()=>!!sourceKind.value&&targetProfiles.value.some(p=>p.id===targetId.value)&&!busy.value&&!mappingBusy.value&&!active.value&&(!mapped.value||mappingReady.value)&&!!sourceId.value&&!!targetId.value&&!!sourceDb.value&&!!targetDb.value&&!same.value&&(!conditionEnabled.value||conditionAllowed.value&&!!condition.value.field.trim())&&(mode.value==='schema'&&allSchema.value||objects.value.length>0))
+const canCompare=computed(()=>!!sourceKind.value&&targetProfiles.value.some(p=>p.id===targetId.value)&&!editingBlocked.value&&sourceReady.value&&targetReady.value&&(!mapped.value||mappingReady.value)&&!same.value&&(!conditionEnabled.value||conditionAllowed.value&&!!condition.value.field.trim())&&(mode.value==='schema'&&allSchema.value||objects.value.length>0&&objects.value.every(name=>eligible.value.some(o=>o.name===name))))
+const planExpired=computed(()=>!!plan.value&&clock.value>=plan.value.expiresAt)
+const canExecute=computed(()=>!history.value&&canCompare.value&&!!plan.value&&!planExpired.value&&planKey.value===JSON.stringify(buildRequest())&&selected.value.length>0&&selected.value.every(id=>allSteps.value.some(step=>step.id===id)))
+const sourceLabel=computed(()=>[profiles.value.find(p=>p.id===sourceId.value)?.name,sourceDb.value].filter(Boolean).join(' / '))
+const targetLabel=computed(()=>[profiles.value.find(p=>p.id===targetId.value)?.name,targetDb.value].filter(Boolean).join(' / '))
 const modeLabels:Record<MigrationMode,string>={schema:'仅结构',data:'仅数据','structure-data':'结构和数据'}
 const actionLabels:Record<string,string>={create:'创建',alter:'修改',copy:'复制数据',same:'相同','target-only':'仅目标存在',review:'人工审核'}
 function changeLabel(value:string){
@@ -62,8 +81,8 @@ function changeLabel(value:string){
 }
 const phaseLabels:Record<string,string>={checking:'检查结构',structure:'结构变更',copying:'正在传输',committing:'提交事务',finished:'已结束'}
 const stateLabels:Record<string,string>={running:'正在执行',completed:'操作已完成',failed:'失败',cancelled:'已取消',uncertain:'结果不确定'}
-function invalidate(){plan.value=undefined;selected.value=[];detail.value=''}
-watch([sourceId,targetId,sourceDb,targetDb,mode,allSchema,objects,policy,conditionEnabled,condition,mapped,mappings,includeDependencies],invalidate,{deep:true})
+function invalidate(){inputRevision++;plan.value=undefined;planKey.value='';selected.value=[];detail.value=''}
+watch([sourceId,targetId,sourceDb,targetDb,mode,allSchema,objects,policy,conditionEnabled,condition,mapped,mappings,includeDependencies],invalidate,{deep:true,flush:'sync'})
 watch([sourceKind,targetKind,mode],()=>{mode.value=migrationUiMode(mode.value,sourceKind.value,targetKind.value);if(!policies.value.includes(policy.value)||mode.value==='schema')policy.value='append';if(!conditionTypes.value.includes(condition.value.type))condition.value.type='String'})
 watch(conditionAllowed,allowed=>{if(!allowed)conditionEnabled.value=false})
 watch(canDependencies,v=>{if(!v)includeDependencies.value=false})
@@ -79,35 +98,46 @@ watch(templateId,()=>{if(selectedTemplate.value)templateName.value=selectedTempl
 
 
 async function act(fn:()=>Promise<void>){
- if(busy.value||active.value)return
+ if(blocked.value||active.value||closed)return
  busy.value=true;error.value=''
- try{await fn()}catch(e){error.value=displayOperationError(e)}finally{busy.value=false}
+ try{await fn()}catch(e){if(!closed)error.value=displayOperationError(e)}finally{busy.value=false}
 }
 async function catalog(which:'source'|'target',database?:string){
  const id=which==='source'?sourceId.value:targetId.value
  if(!id)return
- const result=await window.dbex.migrationCatalog(id,database||undefined)
+ const version=++catalogRevision[which],requestedDb=database??(which==='source'?sourceDb.value:targetDb.value)
+ const current=()=>!closed&&version===catalogRevision[which]&&id===(which==='source'?sourceId.value:targetId.value)&&requestedDb===(which==='source'?sourceDb.value:targetDb.value)
+ const target=which==='source'?sourceCatalog:targetCatalog,scope=which==='source'?sourceCatalogScope:targetCatalogScope
+ scope.value=''
+ if(target.value)target.value={...target.value,objects:undefined}
+ let result:MigrationCatalog
+ try{result=await window.dbex.migrationCatalog(id,database||undefined)}catch(e){if(current())throw e;return}
+ if(!current())return
  if(which==='source'){
   sourceCatalog.value=result
-  if(database){objects.value=objects.value.filter(name=>result.objects?.some(o=>o.name===name))}
+  if(database){sourceCatalogScope.value=catalogScope(id,database);objects.value=objects.value.filter(name=>result.objects?.some(o=>o.name===name))}
   else{sourceDb.value=result.databases.includes(sourceDb.value)?sourceDb.value:'';if(sourceDb.value)await catalog('source',sourceDb.value)}
  }else{
   targetCatalog.value=result;targetDb.value=targetKind.value==='mongodb'||result.databases.includes(targetDb.value)?targetDb.value:''
+  if(database&&targetDb.value===database)targetCatalogScope.value=catalogScope(id,database)
   if(!database&&targetDb.value)await catalog('target',targetDb.value)
  }
 }
+async function refreshCatalog(which:'source'|'target'){if(editingBlocked.value)return;invalidate();await act(()=>catalog(which))}
 function changeProfile(which:'source'|'target'){
+ if(editingBlocked.value)return
  mappings.value=[];mappingReady.value=false
  mode.value=sourceKind.value==='redis'?'data':migrationUiMode(mode.value,sourceKind.value,targetKind.value)
  if(which==='source'){sourceDb.value='';sourceCatalog.value=undefined;objects.value=[];if(!targetProfiles.value.some(p=>p.id===targetId.value)){targetId.value='';targetDb.value='';targetCatalog.value=undefined}}
  else{targetDb.value='';targetCatalog.value=undefined}
  invalidate();void act(()=>catalog(which))
 }
-function changeSourceDatabase(){objects.value=[];mappings.value=[];invalidate();void act(()=>catalog('source',sourceDb.value))}
-function changeTargetDatabase(){mappings.value=[];mappingReady.value=false;invalidate();void act(()=>catalog('target',targetDb.value))}
-function toggleObjects(all:boolean){objects.value=all?eligible.value.slice(0,100).map(o=>o.name):[]}
-function toggleSteps(all:boolean){selected.value=all?allSteps.value.map(s=>s.id):[]}
+function changeSourceDatabase(){if(editingBlocked.value)return;objects.value=[];mappings.value=[];mappingReady.value=false;invalidate();void act(()=>catalog('source',sourceDb.value))}
+function changeTargetDatabase(){if(editingBlocked.value)return;mappings.value=[];mappingReady.value=false;invalidate();void act(()=>catalog('target',targetDb.value))}
+function toggleObjects(all:boolean){if(!editingBlocked.value)objects.value=all?eligible.value.slice(0,100).map(o=>o.name):[]}
+function toggleSteps(all:boolean){if(!editingBlocked.value)selected.value=all?allSteps.value.map(s=>s.id):[]}
 function selectStep(id:string,checked:boolean){
+ if(editingBlocked.value)return
  const steps=plan.value?.steps||[],ids=new Set(selected.value)
  if(checked){const visit=(key:string)=>{if(ids.has(key))return;const step=steps.find(s=>s.id===key&&s.executable);if(!step)return;ids.add(key);for(const dep of step.dependsOn||[])visit(dep)};visit(id)}
  else {ids.delete(id);let changed=true;while(changed){changed=false;for(const step of steps)if(ids.has(step.id)&&step.dependsOn?.some(dep=>!ids.has(dep))){ids.delete(step.id);changed=true}}}
@@ -117,42 +147,66 @@ function buildRequest():MigrationRequest{
  return {source:{connectionId:sourceId.value,database:sourceDb.value},target:{connectionId:targetId.value,database:targetDb.value},mode:mode.value,...(mode.value==='schema'&&allSchema.value?{}:{objects:[...objects.value]}),...(mode.value!=='schema'&&policy.value!=='append'?{policy:policy.value}:{}),...(conditionEnabled.value&&conditionAllowed.value?{condition:{...condition.value}}:{}),...(mapped.value?{mappings:JSON.parse(JSON.stringify(mappings.value))}:{}),...(canDependencies.value&&includeDependencies.value?{includeDependencies:true}:{})}
 }
 async function compare(){
+ if(!canCompare.value)return
  await act(async()=>{
   invalidate()
-  const request=buildRequest()
-  plan.value=await window.dbex.previewMigration(request)
-  selected.value=policy.value==='append'&&!mapped.value?plan.value.steps.filter(s=>s.executable).map(s=>s.id):[]
+  const request=buildRequest(),key=JSON.stringify(request),revision=inputRevision
+  const result=await window.dbex.previewMigration(request)
+  if(closed||revision!==inputRevision||key!==JSON.stringify(buildRequest()))return
+  plan.value=result;planKey.value=key;clock.value=Date.now()
+  selected.value=(!request.policy||request.policy==='append')&&!request.mappings?result.steps.filter(s=>s.executable).map(s=>s.id):[]
+  detail.value=result.steps[0]?.id||''
  })
 }
 async function execute(){
+ clock.value=Date.now()
+ if(!canExecute.value)return
+ const id=plan.value!.id,steps=[...selected.value]
  await act(async()=>{
-  if(!plan.value||!selected.value.length)return
-  const job=await window.dbex.runMigration(plan.value.id,selected.value)
+  const job=await window.dbex.runMigration(id,steps)
+  if(closed)return
+  jobsRevision++
   jobs.value=[job,...jobs.value.filter(j=>j.id!==job.id)].slice(0,20)
   historyId.value=job.id;history.value=true;invalidate()
  })
 }
 async function exportSql(){await act(async()=>{if(sqlPreview.value)await window.dbex.exportFile('ex-db-structure-sync.sql',sqlPreview.value,'text')})}
-async function removeHistory(){if(!displayedJob.value||displayedJob.value.state==='running')return;await act(async()=>{await window.dbex.removeMigrationHistory(displayedJob.value!.id);await poll()})}
-async function cancel(){if(!active.value)return;try{await window.dbex.cancelMigration(active.value.id)}catch(e){error.value=displayOperationError(e)}}
+async function removeHistory(){if(!displayedJob.value||displayedJob.value.state==='running')return;const id=displayedJob.value.id;await act(async()=>{await window.dbex.removeMigrationHistory(id);jobsRevision++;jobs.value=jobs.value.filter(job=>job.id!==id);await poll()})}
+async function cancel(){
+ if(!active.value||blocked.value||closed)return
+ const id=active.value.id;cancelling.value=true;error.value=''
+ try{await window.dbex.cancelMigration(id);jobsRevision++;await poll()}catch(e){if(!closed)error.value=displayOperationError(e)}finally{cancelling.value=false}
+}
 let polling=false,timer:ReturnType<typeof setInterval>|undefined,closed=false
 async function poll(){
+ clock.value=Date.now()
  if(polling||closed)return
- polling=true
- try{const result=await window.dbex.listMigrationJobs();if(!closed)jobs.value=result}
- catch(e){if(!closed)error.value=displayOperationError(e)}
+ polling=true;const revision=jobsRevision
+ try{const result=await window.dbex.listMigrationJobs();if(!closed&&revision===jobsRevision)jobs.value=result}
+ catch(e){if(!closed&&revision===jobsRevision)error.value=displayOperationError(e)}
  finally{polling=false}
 }
 onMounted(async()=>{
  await poll()
+ if(closed)return
  try{await reloadTemplates()}catch(e){error.value=displayOperationError(e)}
+ if(closed)return
  if(active.value){history.value=true}
  else if(sourceId.value)await act(()=>catalog('source'))
  if(!closed)timer=setInterval(()=>{void poll()},700)
 })
-onBeforeUnmount(()=>{closed=true;if(timer)clearInterval(timer)})
-function setMode(value:MigrationMode){mode.value=migrationUiMode(value,sourceKind.value,targetKind.value);allSchema.value=mode.value==='schema';objects.value=[];if(mode.value==='schema'&&sourceKind.value==='redis'){sourceId.value='';sourceDb.value='';sourceCatalog.value=undefined;targetId.value='';targetDb.value='';targetCatalog.value=undefined}}
-async function reloadTemplates(){templates.value=await window.dbex.listMigrationTemplates();templatesReady.value=true}
+onBeforeUnmount(()=>{closed=true;catalogRevision.source++;catalogRevision.target++;if(timer)clearInterval(timer)})
+function setMode(value:MigrationMode){
+ if(editingBlocked.value)return
+ history.value=false
+ if((value==='schema')===(mode.value==='schema'))return
+ mode.value=migrationUiMode(value,sourceKind.value,targetKind.value);allSchema.value=mode.value==='schema';objects.value=[]
+ if(mode.value==='schema'&&sourceKind.value==='redis'){sourceId.value='';sourceDb.value='';sourceCatalog.value=undefined;targetId.value='';targetDb.value='';targetCatalog.value=undefined}
+}
+function showHistory(){if(!blocked.value)history.value=true}
+function close(){if(!blocked.value)emit('close')}
+function keydown(event:KeyboardEvent){if(event.defaultPrevented||event.isComposing)return;if(event.key==='Escape'){event.preventDefault();event.stopPropagation();close()}}
+async function reloadTemplates(){const result=await window.dbex.listMigrationTemplates();if(!closed){templates.value=result;templatesReady.value=true}}
 async function saveTemplate(update=false){
  await act(async()=>{
   const item=await window.dbex.saveMigrationTemplate({name:templateName.value,request:buildRequest()},update?templateId.value:undefined)
@@ -192,71 +246,82 @@ async function resume(){
   if(!displayedJob.value||!selectedTemplate.value)return
   const next=await window.dbex.resumeMigrationPreview(displayedJob.value.id,selectedTemplate.value.request)
   await applyRequest(next.request);history.value=false;await nextTick()
-  plan.value=next;selected.value=[]
+  const expected=normalizeMigrationRequest(next.request),actual=normalizeMigrationRequest(buildRequest())
+  if(expected.policy==='append')delete expected.policy
+  if(actual.policy==='append')delete actual.policy
+  if(JSON.stringify(expected)!==JSON.stringify(actual))throw Error('MIGRATION_STALE: 结构已变化，请重新比较')
+  plan.value=next;planKey.value=JSON.stringify(buildRequest());clock.value=Date.now();selected.value=[]
  })
 }
 </script>
 <template>
- <Teleport to="body"><div class="modal-backdrop"><section class="dialog migration-dialog" role="dialog" aria-modal="true" :aria-label="t('数据库同步与迁移')">
-  <header class="dialog-header"><h2>{{ t('数据库同步与迁移') }}</h2><button class="icon-button" :aria-label="t('关闭')" :disabled="busy" @click="emit('close')">×</button></header>
+ <Teleport to="body"><div class="modal-backdrop" @keydown="keydown"><section ref="root" class="dialog migration-dialog" role="dialog" aria-modal="true" :aria-label="t('数据库同步与迁移')">
+  <header class="dialog-header"><UiIcon name="transfer"/><h2>{{ t('数据库同步与迁移') }}</h2><UiToolButton icon="close" :label="t('关闭')" compact variant="quiet" :disabled="blocked" @click="close"/></header>
   <nav class="migration-tabs">
-   <button v-if="!nativePair" :class="{active:!history&&mode==='schema'}" :disabled="busy||!!active" @click="history=false;setMode('schema')">{{t('结构同步')}}</button>
-   <button :class="{active:!history&&mode!=='schema'}" :disabled="busy||!!active" @click="history=false;setMode('structure-data')">{{t('数据传输')}}</button>
-   <button :class="{active:history}" @click="history=true">{{t('任务记录')}}<span v-if="active"> · {{t('正在执行')}}</span></button>
+   <button v-if="!nativePair" :aria-pressed="!history&&mode==='schema'" :class="{active:!history&&mode==='schema'}" :disabled="editingBlocked" @click="setMode('schema')"><UiIcon name="schema-sync"/>{{t('结构同步')}}</button>
+   <button :aria-pressed="!history&&mode!=='schema'" :class="{active:!history&&mode!=='schema'}" :disabled="editingBlocked" @click="setMode('structure-data')"><UiIcon name="transfer"/>{{t('数据传输')}}</button>
+   <button :aria-pressed="history" :class="{active:history}" :disabled="blocked" @click="showHistory"><UiIcon name="history"/>{{t('任务记录')}}<span v-if="active"> · {{t('正在执行')}}</span></button>
   </nav>
-  <div class="migration-template-bar" v-if="!active">
-   <label class="field">{{t('迁移配置')}}<select v-model="templateId" :aria-label="t('迁移配置')" :disabled="busy||mappingBusy"><option value="">{{t('选择配置')}}</option><option v-for="item in templates" :key="item.id" :value="item.id">{{item.name}}</option></select></label>
-   <template v-if="!history"><input v-model="templateName" :aria-label="t('配置名称')" :placeholder="t('配置名称')" :disabled="busy||mappingBusy"/><button class="btn secondary small" :disabled="!canCompare||!templateName.trim()||!templatesReady" @click="saveTemplate(false)">{{t('另存当前配置')}}</button><button class="btn secondary small" :disabled="!canCompare||!selectedTemplate||!templateName.trim()" @click="saveTemplate(true)">{{t('更新配置')}}</button><button class="btn secondary small" :disabled="busy||mappingBusy" @click="loadTemplate">{{t('载入配置')}}</button><button class="btn secondary small" :disabled="busy||mappingBusy||!selectedTemplate" @click="removeTemplate">{{t('删除配置')}}</button></template>
-   <button v-else-if="remaining.length" class="btn secondary small" :disabled="busy||!selectedTemplate" @click="resume">{{t('续传未完成对象')}}</button>
+  <div v-if="!history" class="migration-context" :aria-label="t('传输上下文')">
+   <span class="migration-context-endpoint" :title="sourceLabel"><DatabaseIcon v-if="sourceKind" :kind="sourceKind" size="small"/><span>{{sourceLabel||t('源数据库')}}</span></span>
+   <UiIcon name="chevron-right"/>
+   <span class="migration-context-endpoint" :title="targetLabel"><DatabaseIcon v-if="targetKind" :kind="targetKind" size="small"/><span>{{targetLabel||t('目标数据库')}}</span></span>
+   <span class="migration-context-mode">{{t(modeLabels[mode])}}<template v-if="mode!=='schema'"> · {{t(migrationPolicyLabel(policy,targetKind||sourceKind))}}</template></span>
   </div>
-  <div v-if="!history" class="migration-body">
+  <div class="migration-template-bar" role="toolbar" :aria-label="t('迁移配置工具栏')" v-if="!active">
+   <label class="field">{{t('迁移配置')}}<select v-model="templateId" :aria-label="t('迁移配置')" :disabled="editingBlocked"><option value="">{{t('选择配置')}}</option><option v-for="item in templates" :key="item.id" :value="item.id">{{item.name}}</option></select></label>
+   <template v-if="!history"><input v-model="templateName" :aria-label="t('配置名称')" :placeholder="t('配置名称')" :disabled="editingBlocked"/><button class="btn secondary small" :disabled="!canCompare||!templateName.trim()||!templatesReady" @click="saveTemplate(false)">{{t('另存当前配置')}}</button><button class="btn secondary small" :disabled="!canCompare||!selectedTemplate||!templateName.trim()" @click="saveTemplate(true)">{{t('更新配置')}}</button><button class="btn secondary small" :disabled="editingBlocked" @click="loadTemplate">{{t('载入配置')}}</button><button class="btn secondary small" :disabled="editingBlocked||!selectedTemplate" @click="removeTemplate">{{t('删除配置')}}</button></template>
+   <button v-else-if="remaining.length" class="btn secondary small" :disabled="editingBlocked||!selectedTemplate" @click="resume">{{t('续传未完成对象')}}</button>
+  </div>
+  <div v-show="!history" class="migration-body">
    <div class="migration-endpoints">
     <section v-for="which in (['source','target'] as const)" :key="which" class="migration-endpoint">
-     <h3>{{t(which==='source'?'源数据库':'目标数据库')}}</h3>
+     <h3><UiIcon :name="which==='source'?'export':'import'"/>{{t(which==='source'?'源数据库':'目标数据库')}}</h3>
      <label class="field">{{t('连接名称')}}
-      <select v-if="which==='source'" v-model="sourceId" :aria-label="t('连接名称')" :disabled="busy||mappingBusy" @change="changeProfile('source')"><option value="">{{t('请选择连接')}}</option><option v-for="item in sourceProfiles" :key="item.id" :value="item.id">{{item.name}} · {{item.kind}} · {{item.host}}:{{item.port}}</option></select>
-      <select v-else v-model="targetId" :aria-label="t('连接名称')" :disabled="busy||mappingBusy" @change="changeProfile('target')"><option value="">{{t('请选择连接')}}</option><option v-for="item in targetProfiles" :key="item.id" :value="item.id">{{item.name}} · {{item.kind}} · {{item.host}}:{{item.port}}</option></select>
+      <select v-if="which==='source'" v-model="sourceId" :aria-label="t('连接名称')" :disabled="editingBlocked" @change="changeProfile('source')"><option value="">{{t('请选择连接')}}</option><option v-for="item in sourceProfiles" :key="item.id" :value="item.id">{{item.name}} · {{item.kind}} · {{item.host}}:{{item.port}}</option></select>
+      <select v-else v-model="targetId" :aria-label="t('连接名称')" :disabled="editingBlocked" @change="changeProfile('target')"><option value="">{{t('请选择连接')}}</option><option v-for="item in targetProfiles" :key="item.id" :value="item.id">{{item.name}} · {{item.kind}} · {{item.host}}:{{item.port}}</option></select>
      </label>
      <div class="migration-database-row">
       <label class="field">{{t(isExtendedSql(which==='source'?sourceKind:targetKind)?'模式 / 所有者':'数据库')}}
-       <select v-if="which==='source'" v-model="sourceDb" :aria-label="t(isExtendedSql(sourceKind)?'模式 / 所有者':'数据库')" :disabled="busy||mappingBusy||!sourceCatalog" @change="changeSourceDatabase"><option value="">{{t(isExtendedSql(sourceKind)?'选择模式 / 所有者':'请选择数据库')}}</option><option v-for="db in sourceCatalog?.databases||[]" :key="db" :value="db">{{db}}</option></select>
-       <template v-else-if="targetKind==='mongodb'"><input v-model.trim="targetDb" :aria-label="t('数据库')" list="migration-mongo-target-databases" :disabled="busy||mappingBusy||!targetCatalog" :placeholder="t('选择或输入目标数据库')" @change="changeTargetDatabase"/><datalist id="migration-mongo-target-databases"><option v-for="db in targetCatalog?.databases||[]" :key="db" :value="db"/></datalist></template><select v-else v-model="targetDb" :aria-label="t(isExtendedSql(targetKind)?'模式 / 所有者':'数据库')" :disabled="busy||mappingBusy||!targetCatalog" @change="changeTargetDatabase"><option value="">{{t(isExtendedSql(targetKind)?'选择模式 / 所有者':'请选择数据库')}}</option><option v-for="db in targetCatalog?.databases||[]" :key="db" :value="db">{{db}}</option></select>
+       <select v-if="which==='source'" v-model="sourceDb" :aria-label="t(isExtendedSql(sourceKind)?'模式 / 所有者':'数据库')" :disabled="editingBlocked||!sourceCatalog" @change="changeSourceDatabase"><option value="">{{t(isExtendedSql(sourceKind)?'选择模式 / 所有者':'请选择数据库')}}</option><option v-for="db in sourceCatalog?.databases||[]" :key="db" :value="db">{{db}}</option></select>
+       <template v-else-if="targetKind==='mongodb'"><input v-model.trim="targetDb" :aria-label="t('数据库')" list="migration-mongo-target-databases" :disabled="editingBlocked||!targetCatalog" :placeholder="t('选择或输入目标数据库')" @change="changeTargetDatabase"/><datalist id="migration-mongo-target-databases"><option v-for="db in targetCatalog?.databases||[]" :key="db" :value="db"/></datalist></template><select v-else v-model="targetDb" :aria-label="t(isExtendedSql(targetKind)?'模式 / 所有者':'数据库')" :disabled="editingBlocked||!targetCatalog" @change="changeTargetDatabase"><option value="">{{t(isExtendedSql(targetKind)?'选择模式 / 所有者':'请选择数据库')}}</option><option v-for="db in targetCatalog?.databases||[]" :key="db" :value="db">{{db}}</option></select>
       </label>
-      <button class="btn secondary" :disabled="busy||!(which==='source'?sourceId:targetId)" @click="act(()=>catalog(which))">{{t('刷新')}}</button>
+      <UiToolButton icon="refresh" :label="t('刷新')" compact :disabled="editingBlocked||!(which==='source'?sourceId:targetId)" @click="refreshCatalog(which)"/>
      </div>
     </section>
    </div>
    <div class="migration-options">
-    <label v-if="mode!=='schema'" class="field">{{t('传输模式')}}<select v-model="mode" :aria-label="t('传输模式')" :disabled="busy||mappingBusy"><option v-if="sourceKind!=='redis'&&!nativePair" value="structure-data">{{t(modeLabels['structure-data'])}}</option><option value="data">{{t(modeLabels.data)}}</option></select></label>
-    <label v-else class="migration-check"><input v-model="allSchema" type="checkbox" :disabled="busy"/>{{t('比较全部对象（包含仅目标存在的对象）')}}</label>
-    <label v-if="mode!=='schema'" class="field">{{t('写入模式')}}<select v-model="policy" :disabled="busy" :aria-label="t('写入模式')"><option v-for="p in policies" :key="p" :value="p">{{t(migrationPolicyLabel(p,targetKind||sourceKind))}}</option></select></label>
+    <label v-if="mode!=='schema'" class="field">{{t('传输模式')}}<select v-model="mode" :aria-label="t('传输模式')" :disabled="editingBlocked"><option v-if="sourceKind!=='redis'&&!nativePair" value="structure-data">{{t(modeLabels['structure-data'])}}</option><option value="data">{{t(modeLabels.data)}}</option></select></label>
+    <label v-else class="migration-check"><input v-model="allSchema" type="checkbox" :disabled="editingBlocked"/>{{t('比较全部对象（包含仅目标存在的对象）')}}</label>
+    <label v-if="mode!=='schema'" class="field">{{t('写入模式')}}<select v-model="policy" :disabled="editingBlocked" :aria-label="t('写入模式')"><option v-for="p in policies" :key="p" :value="p">{{t(migrationPolicyLabel(p,targetKind||sourceKind))}}</option></select></label>
     <span class="migration-hint">{{t(nativePair?'原生数据库仅向已有兼容表追加数据；复杂字段和结构修改需要人工处理。':'支持六种数据库的基础迁移；复杂对象需要人工审核。')}}</span>
    </div>
    <div v-if="mode!=='schema'||!allSchema" class="migration-object-picker">
-    <div class="migration-section-heading"><strong>{{t('选择源对象')}} · {{objects.length}} / {{eligible.length}}</strong><button class="btn secondary" :disabled="busy||!eligible.length" @click="toggleObjects(objects.length===0)">{{t(objects.length?'取消全选':'全选')}}</button></div>
+    <div class="migration-section-heading"><strong>{{t('选择源对象')}} · {{objects.length}} / {{eligible.length}}</strong><button class="btn secondary" :disabled="editingBlocked||!eligible.length" @click="toggleObjects(objects.length===0)">{{t(objects.length?'取消全选':'全选')}}</button></div>
     <div class="migration-object-list">
-     <label v-for="object in eligible" :key="object.name" class="migration-check"><input v-model="objects" :value="object.name" type="checkbox" :disabled="busy||(!objects.includes(object.name)&&objects.length>=100)"/><span>{{object.name}}</span><small>{{object.engine||object.type}}</small></label>
+     <label v-for="object in eligible" :key="object.name" class="migration-check"><input v-model="objects" :value="object.name" type="checkbox" :disabled="editingBlocked||(!objects.includes(object.name)&&objects.length>=100)"/><span>{{object.name}}</span><small>{{object.engine||object.type}}</small></label>
      <span v-if="!eligible.length" class="migration-hint">{{t('未选择对象')}}</span>
     </div>
    </div>
-   <label v-if="canDependencies" class="migration-check"><input v-model="includeDependencies" type="checkbox" :disabled="busy||mappingBusy"/>{{t('包含普通外键及依赖顺序')}}</label>
-   <label v-if="mode!=='schema'&&(mode==='data'||targetKind==='mongodb')&&sourceKind&&targetKind" class="migration-check"><input type="checkbox" :checked="mapped" :disabled="busy||mappingBusy||mappedRequired" @change="mappedEnabled=($event.target as HTMLInputElement).checked"/>{{t('启用对象及字段映射')}}</label>
-   <MigrationMappingPanel v-if="mapped&&sourceKind&&targetKind&&sourceDb&&targetDb&&objects.length" v-model="mappings" :source-id="sourceId" :source-db="sourceDb" :target-id="targetId" :target-db="targetDb" :source-kind="sourceKind" :target-kind="targetKind" :target-objects="targetObjects" :busy="busy" :allow-filters="policy!=='replace'&&!conditionEnabled" @ready="mappingReady=$event" @busy-change="mappingBusy=$event"/>
+   <label v-if="canDependencies" class="migration-check"><input v-model="includeDependencies" type="checkbox" :disabled="editingBlocked"/>{{t('包含普通外键及依赖顺序')}}</label>
+   <label v-if="mode!=='schema'&&(mode==='data'||targetKind==='mongodb')&&sourceKind&&targetKind" class="migration-check"><input type="checkbox" :checked="mapped" :disabled="editingBlocked||mappedRequired" @change="mappedEnabled=($event.target as HTMLInputElement).checked"/>{{t('启用对象及字段映射')}}</label>
+   <MigrationMappingPanel v-if="sourceKind&&targetKind&&sourceDb&&targetDb&&objects.length&&mappings.length" v-show="mapped" v-model="mappings" :source-id="sourceId" :source-db="sourceDb" :target-id="targetId" :target-db="targetDb" :source-kind="sourceKind" :target-kind="targetKind" :target-objects="targetObjects" :busy="editingBlocked" :allow-filters="policy!=='replace'&&!conditionEnabled" @ready="mappingReady=$event" @busy-change="mappingBusy=$event"/>
    <p v-if="autoMongo&&!mapped" class="migration-hint">{{t('自动将源表复制为同名 MongoDB 集合；不存在时创建集合，保留原字段及受支持的 BSON 类型。关系型索引、外键和触发器不会复制。')}}</p>
    <div v-if="conditionAllowed" class="migration-condition">
-    <label class="migration-check"><input v-model="conditionEnabled" type="checkbox" :disabled="busy"/>{{t('源记录条件')}}</label>
-    <template v-if="conditionEnabled"><input v-model="condition.field" :disabled="busy" :aria-label="t('筛选字段')" :placeholder="t('筛选字段')" maxlength="200"/>
-    <select v-model="condition.operator" :disabled="busy" :aria-label="t('比较运算符')"><option v-for="op in (sourceKind==='clickhouse'?conditionOperators.filter(o=>o.value==='eq'):conditionOperators)" :key="op.value" :value="op.value">{{op.label}}</option></select>
-    <select v-model="condition.type" :disabled="busy" :aria-label="t('数据类型')"><option v-for="type in conditionTypes" :key="type" :value="type">{{type}}</option></select>
-    <input v-if="condition.operator!=='null'&&condition.operator!=='notNull'" v-model="condition.value" :disabled="busy" :aria-label="t('筛选值')" :placeholder="t('筛选值')" maxlength="4096"/></template>
+    <label class="migration-check"><input v-model="conditionEnabled" type="checkbox" :disabled="editingBlocked"/>{{t('源记录条件')}}</label>
+    <template v-if="conditionEnabled"><input v-model="condition.field" :disabled="editingBlocked" :aria-label="t('筛选字段')" :placeholder="t('筛选字段')" maxlength="200"/>
+    <select v-model="condition.operator" :disabled="editingBlocked" :aria-label="t('比较运算符')"><option v-for="op in (sourceKind==='clickhouse'?conditionOperators.filter(o=>o.value==='eq'):conditionOperators)" :key="op.value" :value="op.value">{{op.label}}</option></select>
+    <select v-model="condition.type" :disabled="editingBlocked" :aria-label="t('数据类型')"><option v-for="type in conditionTypes" :key="type" :value="type">{{type}}</option></select>
+    <input v-if="condition.operator!=='null'&&condition.operator!=='notNull'" v-model="condition.value" :disabled="editingBlocked" :aria-label="t('筛选值')" :placeholder="t('筛选值')" maxlength="4096"/></template>
    </div>
    <p v-if="mode!=='schema'&&policy!=='append'" class="inline-message error">{{t(policy==='replace'?'将清空已选目标表的数据。请先备份，比较后手动勾选要执行的对象。':'将覆盖匹配主键或同名 Key 的数据。比较后手动勾选要执行的对象。')}}</p>
    <p v-if="same&&sourceDb" class="inline-message error">{{t('MIGRATION_SAME_TARGET: 源与目标不能是同一数据库')}}</p>
-   <div class="migration-section-heading"><strong>{{t('结构差异与传输计划')}}</strong><span class="migration-hint">{{plan?plan.steps.length+' · '+selected.length+' '+t('已选择'):''}}</span><button class="btn secondary" :disabled="!canCompare" @click="compare">{{t('比较 / 生成计划')}}</button></div>
+   <div class="migration-section-heading"><UiIcon name="compare"/><strong>{{t('结构差异与传输计划')}}</strong><span class="migration-hint">{{mode==='schema'&&allSchema?t('全部'):t('已选 {0} 个源对象',[objects.length])}}</span><UiToolButton icon="compare" :label="t('比较 / 生成计划')" :disabled="!canCompare" @click="compare"/></div>
    <template v-if="plan">
+    <div class="migration-plan-status" :class="{expired:planExpired}" role="status"><UiIcon :name="planExpired?'history':'check'"/><span>{{planExpired?t('计划已过期，请重新生成。'):t('已选择 {0} / {1} 个可执行步骤',[selected.length,allSteps.length])}}</span><span v-if="!planExpired" class="migration-hint">{{t('请检查源、目标及所选操作后确认执行。')}}</span></div>
     <div class="migration-plan-list">
-     <table><thead><tr><th><input type="checkbox" :checked="allSteps.length>0&&selected.length===allSteps.length" :disabled="!allSteps.length||busy" :aria-label="t('全选')" @change="toggleSteps(($event.target as HTMLInputElement).checked)"/></th><th>{{t('对象')}}</th><th>{{t('操作：')}}</th><th>{{t('差异')}}</th></tr></thead>
-      <tbody><tr v-for="step in plan.steps" :key="step.id" :class="{selected:detail===step.id}" @click="detail=step.id"><td><input :checked="selected.includes(step.id)" type="checkbox" :disabled="!step.executable||busy" @change="selectStep(step.id,($event.target as HTMLInputElement).checked)" @click.stop/></td><td>{{step.name}}<template v-if="step.targetName&&step.targetName!==step.name"> → {{step.targetName}}</template></td><td :class="step.action==='review'||step.action==='target-only'?'migration-warning':''">{{t(actionLabels[step.action]||step.action)}}</td><td>{{step.changes.map(changeLabel).join('; ')||'—'}}</td></tr></tbody>
+     <table><thead><tr><th><input type="checkbox" :checked="allSteps.length>0&&selected.length===allSteps.length" :disabled="!allSteps.length||editingBlocked" :aria-label="t('全选')" @change="toggleSteps(($event.target as HTMLInputElement).checked)"/></th><th>{{t('对象')}}</th><th>{{t('操作：')}}</th><th>{{t('差异')}}</th></tr></thead>
+      <tbody><tr v-for="step in plan.steps" :key="step.id" :class="{selected:detail===step.id}" @click="detail=step.id"><td><input :checked="selected.includes(step.id)" type="checkbox" :disabled="!step.executable||editingBlocked" @change="selectStep(step.id,($event.target as HTMLInputElement).checked)" @click.stop/></td><td>{{step.name}}<template v-if="step.targetName&&step.targetName!==step.name"> → {{step.targetName}}</template></td><td :class="step.action==='review'||step.action==='target-only'?'migration-warning':''">{{t(actionLabels[step.action]||step.action)}}</td><td>{{step.changes.map(changeLabel).join('; ')||'—'}}</td></tr></tbody>
      </table>
     </div>
     <label v-if="!nonSql" class="field migration-script">{{t('部署脚本预览')}}<textarea readonly :value="sqlPreview" spellcheck="false"/></label>
@@ -264,12 +329,12 @@ async function resume(){
    <div v-else class="migration-empty">{{t('先选择源数据库和目标数据库，再生成计划。')}}</div>
    <p v-if="mode!=='schema'" class="migration-hint">{{t(policy==='append'?(transactional?'追加写入，冲突时停止并回滚当前表；已提交的表不会自动回滚。':'追加写入，不覆盖已有数据；已确认或部分写入的数据不会自动回滚。'):(transactional?'当前表的写入在事务中完成；已提交的表不会自动回滚。':'已确认或部分写入的数据不会自动回滚。'))}}</p>
   </div>
-  <div v-else class="migration-body migration-history">
+  <div v-show="history" class="migration-body migration-history">
    <template v-if="displayedJob">
     <section class="migration-progress">
      <div class="migration-section-heading"><strong>{{t(stateLabels[displayedJob.state]||displayedJob.state)}}</strong><span>{{displayedJob.completed.length}} / {{displayedJob.total}} {{t('对象')}}</span></div>
      <progress :value="displayedJob.completed.length" :max="displayedJob.total"/>
-     <p>{{t(phaseLabels[displayedJob.phase]||displayedJob.phase)}} · {{displayedJob.current||'—'}}</p>
+     <p class="migration-phase" role="status">{{t(phaseLabels[displayedJob.phase]||displayedJob.phase)}} · {{displayedJob.current||'—'}}</p>
      <p v-if="displayedJob.sourceLabel">{{displayedJob.sourceLabel}} → {{displayedJob.targetLabel}}</p>
      <p v-if="displayedJob.policy">{{t('写入模式')}}：{{t(migrationPolicyLabel(displayedJob.policy,displayedJob.sourceKind))}}</p>
      <div class="migration-metrics"><div><small>{{t('已读取行数')}}</small><strong>{{displayedJob.rowsKnown===false?'—':displayedJob.rowsRead.toLocaleString()}}</strong></div><div><small>{{t('已提交行数')}}</small><strong>{{displayedJob.rowsKnown===false?'—':displayedJob.rowsCommitted.toLocaleString()}}</strong></div><div><small>{{t('未提交行数')}}</small><strong>{{displayedJob.rowsKnown===false?'—':displayedJob.rowsPending.toLocaleString()}}</strong></div><div><small>{{t('读取数据量')}}</small><strong>{{(displayedJob.bytesRead/1048576).toFixed(2)}} MiB</strong></div></div>
@@ -284,26 +349,29 @@ async function resume(){
   </div>
   <p v-if="error" role="alert" class="inline-message error migration-error">{{localize(error)}}</p>
   <footer class="dialog-footer migration-footer">
-   <template v-if="!history&&!nativePair"><button class="btn secondary" :disabled="busy||!sqlPreview" @click="exportSql">{{t('导出结构脚本')}}</button></template>
-   <button v-if="history&&!active&&displayedJob" class="btn secondary" :disabled="busy" @click="removeHistory">{{t('删除任务记录')}}</button>
-   <button v-if="history&&active" class="btn danger-text" @click="cancel">{{t('取消任务')}}</button>
+   <template v-if="!history&&!nativePair"><button class="btn secondary" :disabled="editingBlocked||!sqlPreview" @click="exportSql">{{t('导出结构脚本')}}</button></template>
+   <button v-if="history&&!active&&displayedJob" class="btn secondary" :disabled="editingBlocked" @click="removeHistory">{{t('删除任务记录')}}</button>
+   <button v-if="history&&active" class="btn danger-text" :disabled="blocked" @click="cancel">{{t('取消任务')}}</button>
    <span class="migration-spacer"/>
-   <button class="btn secondary" :disabled="busy" @click="emit('close')">{{t(active?'收起':'关闭')}}</button>
-   <button v-if="!history" class="btn primary" :disabled="busy||!selected.length||!plan" @click="execute">{{t('确认执行')}}</button>
-   <button v-else-if="!active" class="btn primary" @click="history=false">{{t('新建迁移')}}</button>
+   <button class="btn secondary" :disabled="blocked" @click="close">{{t(active?'收起':'关闭')}}</button>
+   <button v-if="!history" class="btn primary" :disabled="!canExecute" @click="execute">{{t('确认执行')}}</button>
+   <button v-else-if="!active" class="btn primary" :disabled="blocked" @click="setMode(mode)">{{t('新建迁移')}}</button>
   </footer>
  </section></div></Teleport>
 </template>
 <style scoped>
 .migration-dialog{width:min(1120px,calc(100vw - 36px));max-width:none;height:min(790px,calc(100vh - 36px));display:flex;flex-direction:column}
+.migration-dialog>.dialog-header{gap:9px;padding:10px 14px}.migration-dialog>.dialog-header h2{flex:1;font-size:14px}.migration-dialog>.dialog-header>.ui-icon{color:var(--accent)}
 .migration-tabs{display:flex;gap:0;padding:0 16px;border-bottom:1px solid var(--border);flex:none}
-.migration-tabs button{border:0;border-bottom:2px solid transparent;background:none;padding:12px 20px;color:var(--muted);border-radius:0}
+.migration-tabs button{display:inline-flex;align-items:center;gap:6px;border:0;border-bottom:2px solid transparent;background:none;padding:9px 14px;color:var(--muted);border-radius:0;font-size:12px}.migration-tabs button:disabled{opacity:.5}.migration-tabs button>.ui-icon{width:16px;height:16px}
 .migration-tabs button.active{color:var(--text);border-bottom-color:var(--accent)}
+.migration-context{display:flex;align-items:center;gap:9px;padding:8px 16px;border-bottom:1px solid var(--border);background:var(--panel-raised);font-size:12px;flex:none;min-width:0}.migration-context-endpoint{display:flex;align-items:center;gap:6px;min-width:0;max-width:32%}.migration-context-endpoint>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.migration-context-mode{margin-inline-start:auto;color:var(--muted);overflow-wrap:anywhere;text-align:end}
 .migration-template-bar{display:flex;align-items:center;flex-wrap:wrap;gap:7px;padding:8px 16px;border-bottom:1px solid var(--border)}.migration-template-bar .field{display:flex;align-items:center;gap:7px}.migration-template-bar select{max-width:220px}.migration-template-bar>input{min-width:100px;flex:1}.migration-body{flex:1;min-height:0;overflow:auto;padding:14px 16px;display:flex;flex-direction:column;gap:12px}
 .migration-endpoints{display:grid;grid-template-columns:1fr 1fr;gap:14px}
-.migration-endpoint{border:1px solid var(--border);padding:12px;background:var(--panel-raised);min-width:0}
-.migration-endpoint h3{font-size:13px;margin:0 0 10px;font-weight:600}
+.migration-endpoint{border:1px solid var(--border);padding:10px;background:var(--panel-raised);min-width:0}
+.migration-endpoint h3{display:flex;align-items:center;gap:6px;font-size:12px;margin:0 0 8px;font-weight:600}.migration-endpoint h3>.ui-icon{width:16px;height:16px;color:var(--muted)}
 .migration-endpoint .field{display:flex;flex-direction:column;gap:5px;margin-bottom:8px;min-width:0}
+.migration-endpoint select,.migration-endpoint input{min-width:0;width:100%}
 .migration-database-row{display:flex;gap:8px;align-items:flex-end}
 .migration-database-row .field{flex:1;margin:0}
 .migration-options{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
@@ -313,6 +381,7 @@ async function resume(){
 .migration-hint{font-size:12px;color:var(--muted)}
 .migration-section-heading{display:flex;align-items:center;gap:10px;flex:none}
 .migration-section-heading strong{flex:1}
+.migration-section-heading>.ui-icon{width:16px;height:16px;color:var(--muted)}.migration-plan-status{display:flex;align-items:center;flex-wrap:wrap;gap:7px;padding:7px 9px;background:var(--panel-raised);border:1px solid var(--border);font-size:12px;flex:none}.migration-plan-status>.ui-icon{width:15px;height:15px;color:var(--accent)}.migration-plan-status .migration-hint{margin-inline-start:auto}.migration-plan-status.expired{color:var(--warning)}.migration-plan-status.expired>.ui-icon{color:inherit}
 .migration-condition{display:flex;align-items:center;flex-wrap:wrap;gap:8px;flex:none}.migration-condition input:not([type=checkbox]){min-width:110px;flex:1}.migration-condition select{min-width:72px}
 .migration-object-picker{border:1px solid var(--border);padding:9px;flex:none}
 .migration-object-list{max-height:120px;overflow:auto;display:grid;grid-template-columns:1fr 1fr;gap:5px 18px;padding-top:8px}
@@ -338,4 +407,5 @@ progress{width:100%;height:10px;accent-color:var(--accent-button)}
 .migration-footer{display:flex;gap:8px;flex:none;align-items:center}
 .migration-spacer{flex:1}
 .migration-error{margin:0 16px 12px}
+@media(max-width:760px){.migration-dialog{width:calc(100vw - 20px);height:calc(100vh - 20px)}.migration-body{padding:10px;gap:9px}.migration-template-bar{padding:7px 10px}.migration-endpoints{gap:8px}.migration-options{gap:8px}.migration-context{padding:7px 10px;flex-wrap:wrap}.migration-context-endpoint{max-width:43%}.migration-context-mode{width:100%;text-align:start;margin:0}.migration-section-heading{flex-wrap:wrap}.migration-metrics{grid-template-columns:repeat(2,1fr)}.migration-plan-status .migration-hint{width:100%;margin:0}.migration-template-bar .field{min-width:0;max-width:100%}.migration-template-bar select{max-width:180px}}
 </style>

@@ -1,5 +1,6 @@
 /** Labels introduced by the grouped desktop command surfaces. */
 export const toolbarEnglish:Record<string,string>={
+ '收起面板':'Collapse panel',
  '结果标签':'Result tabs','结果工具栏':'Result toolbar','复制与导出':'Copy and export','结果视图':'Result view',
  '暂无待保存修改':'No pending changes','对象工具栏':'Object toolbar','分页':'Pagination','错误':'Error',
  '连接数':'Connections','表格':'Table','存储过程':'Procedures',
@@ -24,6 +25,7 @@ export const toolbarEnglish:Record<string,string>={
  '收藏':'Favorite','取消收藏':'Remove favorite','时间':'Time','状态':'Status',
 }
 export const toolbarTraditional:Record<string,string>={
+ '收起面板':'收合面板',
  '结果标签':'結果分頁','结果工具栏':'結果工具列','复制与导出':'複製與匯出','结果视图':'結果檢視',
  '暂无待保存修改':'沒有待儲存的變更','对象工具栏':'物件工具列','分页':'分頁','错误':'錯誤',
  '连接数':'連線數','表格':'表格','存储过程':'預存程序',

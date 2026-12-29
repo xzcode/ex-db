@@ -6,7 +6,7 @@ Formerly DB EX; the repository and product name changed, while existing profiles
 
 本地优先的桌面数据库工具，统一管理 **MySQL、MariaDB、MongoDB、Redis、SQLite、ClickHouse**；B14 开发候选加入 **PostgreSQL、Oracle、SQL Server、达梦 DM、GaussDB、崖山 YashanDB** 的独立适配器。基于 Electron、Vue 3、TypeScript 与 Monaco，不依赖账号、云端服务或遥测。
 
-已发布版本及最新下载以 [Releases](https://github.com/xzcode/ex-db/releases) 为准。当前代码版本为 **1.2.6**（开发候选），包含 B1–B14 的工作区、管理、模型、自动化及原生数据库扩展。本轮继续完成 MongoDB 7 驱动迁移、依赖维护和默认模式目录修复；具体范围见 [B14 发布前维护](docs/B14_RELEASE_READINESS.md)，提交对应的检查和候选包见 [PR #29](https://github.com/xzcode/ex-db/pull/29)。
+已发布版本及最新下载以 [Releases](https://github.com/xzcode/ex-db/releases) 为准，正式版本为 **v1.2.6**。当前开发候选为 **1.2.7-dev.3**，在 B1–B14 的工作区、管理、模型、自动化及原生数据库扩展之上，继续完善 B15–B17 的桌面交互。B17 聚焦对象选择与详情、文件导入导出和数据传输：保持异步结果的正确归属、明确预览与执行范围、保留未完成输入，并统一紧凑工具栏。范围和验证边界见 [B17 交接](docs/HANDOFF_B17_2026-12-29.md)，同一提交的检查和开发安装包见 [PR #30](https://github.com/xzcode/ex-db/pull/30)。
 
 v1.2.4 发行要求同提交的七组工作流、44 项必需检查，包括三平台新版构建和实际启动；仅本次品牌更名豁免旧版安装升级测试，后续版本的升级测试机制保留。范围与门槛见 [v1.2.4 发行说明](docs/RELEASE_v1.2.4.md)、[对象设计器说明](docs/OBJECT_DESIGN.md) 和 [路线图](docs/ROADMAP.md)。macOS ARM64 使用 ad-hoc 签名、未经公证；Windows x64 未商业代码签名。
 
