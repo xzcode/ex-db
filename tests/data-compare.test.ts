@@ -101,3 +101,27 @@ test('Mongo atomic guard keeps nested numeric types and rejects unsafe BSON repr
  assert.throws(()=>bsonExactFilter({_id:id,v:new BSON.Double(-0)}),/DATA_SYNC/)
  assert.throws(()=>bsonExactFilter({_id:id,v:new BSON.BSONRegExp('x')}),/DATA_SYNC/)
 })
+
+
+test('field comparison previews preserve missing, null, typed numbers and bounded text',async()=>{
+ const ledger=await CompareLedger.create(),signal=new AbortController().signal
+ try{
+  const long='x'.repeat(10000)
+  const a={missing:null,typed:{$numberLong:'9223372036854775807'},long,...Object.fromEntries(Array.from({length:30},(_,i)=>['field'+i,long]))}
+  const b={typed:{$numberDecimal:'9223372036854775807.00'},long:'target'}
+  await ledger.add(0,{key:1,value:a},signal)
+  await ledger.add(1,{key:1,value:b},signal)
+  await ledger.finish(signal)
+  const detail=ledger.detail(ledger.page('changed',0,50).items[0]!.id)
+  assert(detail.fieldPreviews)
+  const missing=detail.fieldPreviews.find(f=>f.name==='missing')!
+  assert.equal(missing.source,'null');assert.equal(missing.target,undefined)
+  const typed=detail.fieldPreviews.find(f=>f.name==='typed')!
+  assert.match(typed.source!,/9223372036854775807/);assert.match(typed.target!,/9223372036854775807\.00/)
+  const truncated=detail.fieldPreviews.find(f=>f.name==='long')!
+  assert.equal(truncated.source!.length,8192);assert.equal(truncated.sourceTruncated,true)
+  assert.equal(truncated.targetTruncated,false)
+  assert(detail.fieldsTruncated)
+  assert(detail.fieldPreviews.reduce((n,f)=>n+f.name.length+(f.source?.length||0)+(f.target?.length||0),0)<=128*1024)
+ }finally{await ledger.close()}
+})

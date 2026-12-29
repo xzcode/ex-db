@@ -51,6 +51,7 @@ mode.value=sourceKind.value==='redis'?'data':migrationUiMode(mode.value,sourceKi
 const allSchema=ref(mode.value==='schema'&&!props.initialObjects?.length),objects=ref<string[]>(props.initialObjects?.slice(0,100)||[])
 const conditionAllowed=computed(()=>!!sourceKind.value&&(migrationConditions(sourceKind.value)||mapped.value&&sourceKind.value==='clickhouse')&&policy.value!=='replace'&&mode.value!=='schema'&&objects.value.length===1)
 const plan=ref<MigrationPlan>(),selected=ref<string[]>([]),detail=ref('')
+const stepFilter=ref<'all'|'executable'|'review'|'selected'|'same'>('all'),stepSearch=ref('')
 const busy=ref(false),error=ref(''),jobs=ref<MigrationJob[]>([]),history=ref(false)
 const cancelling=ref(false),clock=ref(Date.now()),planKey=ref('')
 let inputRevision=0,jobsRevision=0
@@ -65,10 +66,22 @@ const eligible=computed(()=>available.value.filter(o=>migrationObjectEligible(so
 const targetObjects=computed(()=>(targetReady.value?targetCatalog.value?.objects||[]:[]).filter(o=>migrationObjectEligible(targetKind.value,o)).map(o=>o.name))
 const remaining=computed(()=>displayedJob.value?migrationRemaining(displayedJob.value):[])
 const allSteps=computed(()=>plan.value?.steps.filter(s=>s.executable)||[])
+const visibleSteps=computed(()=>{
+ const q=stepSearch.value.trim().toLocaleLowerCase()
+ return (plan.value?.steps||[]).filter(s=>{
+  const filter=stepFilter.value
+  return (filter==='all'||filter==='executable'&&s.executable||filter==='review'&&!s.executable&&s.action!=='same'||filter==='selected'&&selected.value.includes(s.id)||filter==='same'&&s.action==='same')&&(!q||[s.name,s.targetName||'',...s.changes.map(changeLabel)].some(v=>v.toLocaleLowerCase().includes(q)))
+ })
+})
+const visibleExecutable=computed(()=>visibleSteps.value.filter(s=>s.executable))
+const hiddenSelected=computed(()=>selected.value.filter(id=>!visibleSteps.value.some(s=>s.id===id)).length)
+const inspectedStep=computed(()=>visibleSteps.value.find(s=>s.id===detail.value))
+const reviewSteps=computed(()=>plan.value?.steps.filter(s=>!s.executable&&s.action!=='same').length||0)
+const selectionClosed=computed(()=>selected.value.every(id=>{const s=allSteps.value.find(step=>step.id===id);return !!s&&(s.dependsOn||[]).every(dep=>selected.value.includes(dep))}))
 const sqlPreview=computed(()=>plan.value?.steps.filter(s=>s.executable&&selected.value.includes(s.id)).flatMap(s=>s.sql).map(sql=>sql+';').join('\n\n')||'')
 const canCompare=computed(()=>!!sourceKind.value&&targetProfiles.value.some(p=>p.id===targetId.value)&&!editingBlocked.value&&sourceReady.value&&targetReady.value&&(!mapped.value||mappingReady.value)&&!same.value&&(!conditionEnabled.value||conditionAllowed.value&&!!condition.value.field.trim())&&(mode.value==='schema'&&allSchema.value||objects.value.length>0&&objects.value.every(name=>eligible.value.some(o=>o.name===name))))
 const planExpired=computed(()=>!!plan.value&&clock.value>=plan.value.expiresAt)
-const canExecute=computed(()=>!history.value&&canCompare.value&&!!plan.value&&!planExpired.value&&planKey.value===JSON.stringify(buildRequest())&&selected.value.length>0&&selected.value.every(id=>allSteps.value.some(step=>step.id===id)))
+const canExecute=computed(()=>!history.value&&canCompare.value&&!!plan.value&&!planExpired.value&&planKey.value===JSON.stringify(buildRequest())&&selected.value.length>0&&selectionClosed.value)
 const sourceLabel=computed(()=>[profiles.value.find(p=>p.id===sourceId.value)?.name,sourceDb.value].filter(Boolean).join(' / '))
 const targetLabel=computed(()=>[profiles.value.find(p=>p.id===targetId.value)?.name,targetDb.value].filter(Boolean).join(' / '))
 const modeLabels:Record<MigrationMode,string>={schema:'仅结构',data:'仅数据','structure-data':'结构和数据'}
@@ -81,7 +94,7 @@ function changeLabel(value:string){
 }
 const phaseLabels:Record<string,string>={checking:'检查结构',structure:'结构变更',copying:'正在传输',committing:'提交事务',finished:'已结束'}
 const stateLabels:Record<string,string>={running:'正在执行',completed:'操作已完成',failed:'失败',cancelled:'已取消',uncertain:'结果不确定'}
-function invalidate(){inputRevision++;plan.value=undefined;planKey.value='';selected.value=[];detail.value=''}
+function invalidate(){inputRevision++;plan.value=undefined;planKey.value='';selected.value=[];detail.value='';stepFilter.value='all';stepSearch.value=''}
 watch([sourceId,targetId,sourceDb,targetDb,mode,allSchema,objects,policy,conditionEnabled,condition,mapped,mappings,includeDependencies],invalidate,{deep:true,flush:'sync'})
 watch([sourceKind,targetKind,mode],()=>{mode.value=migrationUiMode(mode.value,sourceKind.value,targetKind.value);if(!policies.value.includes(policy.value)||mode.value==='schema')policy.value='append';if(!conditionTypes.value.includes(condition.value.type))condition.value.type='String'})
 watch(conditionAllowed,allowed=>{if(!allowed)conditionEnabled.value=false})
@@ -135,13 +148,36 @@ function changeProfile(which:'source'|'target'){
 function changeSourceDatabase(){if(editingBlocked.value)return;objects.value=[];mappings.value=[];mappingReady.value=false;invalidate();void act(()=>catalog('source',sourceDb.value))}
 function changeTargetDatabase(){if(editingBlocked.value)return;mappings.value=[];mappingReady.value=false;invalidate();void act(()=>catalog('target',targetDb.value))}
 function toggleObjects(all:boolean){if(!editingBlocked.value)objects.value=all?eligible.value.slice(0,100).map(o=>o.name):[]}
-function toggleSteps(all:boolean){if(!editingBlocked.value)selected.value=all?allSteps.value.map(s=>s.id):[]}
-function selectStep(id:string,checked:boolean){
- if(editingBlocked.value)return
- const steps=plan.value?.steps||[],ids=new Set(selected.value)
- if(checked){const visit=(key:string)=>{if(ids.has(key))return;const step=steps.find(s=>s.id===key&&s.executable);if(!step)return;ids.add(key);for(const dep of step.dependsOn||[])visit(dep)};visit(id)}
- else {ids.delete(id);let changed=true;while(changed){changed=false;for(const step of steps)if(ids.has(step.id)&&step.dependsOn?.some(dep=>!ids.has(dep))){ids.delete(step.id);changed=true}}}
- selected.value=[...ids]
+function toggleSteps(all:boolean){if(!editingBlocked.value){const ids=visibleExecutable.value.map(s=>s.id);selectSteps(ids,all)}}
+function selectStep(id:string,checked:boolean){selectSteps([id],checked)}
+function selectSteps(requested:string[],checked:boolean){
+ if(editingBlocked.value||!plan.value)return
+ const steps=plan.value.steps,ids=new Set(selected.value)
+ if(checked){
+  // Build each dependency closure before adding any of its steps. A missing
+  // or manual-review dependency must never produce an executable selection.
+  for(const id of requested){
+   const pending=new Set<string>(),visiting=new Set<string>()
+   const visit=(key:string):boolean=>{
+    if(ids.has(key)||pending.has(key))return true
+    if(visiting.has(key))return false
+    const step=steps.find(s=>s.id===key&&s.executable)
+    if(!step)return false
+    visiting.add(key)
+    const valid=(step.dependsOn||[]).every(visit)
+    visiting.delete(key)
+    if(valid)pending.add(key)
+    return valid
+   }
+   if(visit(id))for(const key of pending)ids.add(key)
+  }
+ }else{
+  for(const id of requested)ids.delete(id)
+  let changed=true
+  while(changed){changed=false;for(const step of steps)if(ids.has(step.id)&&step.dependsOn?.some(dep=>!ids.has(dep))){ids.delete(step.id);changed=true}}
+ }
+ // Keep service-defined execution order, not checkbox interaction order.
+ selected.value=steps.filter(s=>ids.has(s.id)).map(s=>s.id)
 }
 function buildRequest():MigrationRequest{
  return {source:{connectionId:sourceId.value,database:sourceDb.value},target:{connectionId:targetId.value,database:targetDb.value},mode:mode.value,...(mode.value==='schema'&&allSchema.value?{}:{objects:[...objects.value]}),...(mode.value!=='schema'&&policy.value!=='append'?{policy:policy.value}:{}),...(conditionEnabled.value&&conditionAllowed.value?{condition:{...condition.value}}:{}),...(mapped.value?{mappings:JSON.parse(JSON.stringify(mappings.value))}:{}),...(canDependencies.value&&includeDependencies.value?{includeDependencies:true}:{})}
@@ -154,7 +190,9 @@ async function compare(){
   const result=await window.dbex.previewMigration(request)
   if(closed||revision!==inputRevision||key!==JSON.stringify(buildRequest()))return
   plan.value=result;planKey.value=key;clock.value=Date.now()
-  selected.value=(!request.policy||request.policy==='append')&&!request.mappings?result.steps.filter(s=>s.executable).map(s=>s.id):[]
+  selected.value=[]
+  // The default safe additive selection uses the same dependency rules as a manual selection.
+  if((!request.policy||request.policy==='append')&&!request.mappings){const candidates=result.steps.filter(s=>s.executable),ids=new Set(candidates.map(s=>s.id));let changed=true;while(changed){changed=false;for(const step of candidates)if(ids.has(step.id)&&step.dependsOn?.some(dep=>!ids.has(dep))){ids.delete(step.id);changed=true}}selected.value=candidates.filter(s=>ids.has(s.id)).map(s=>s.id)}
   detail.value=result.steps[0]?.id||''
  })
 }
@@ -170,7 +208,7 @@ async function execute(){
   historyId.value=job.id;history.value=true;invalidate()
  })
 }
-async function exportSql(){await act(async()=>{if(sqlPreview.value)await window.dbex.exportFile('ex-db-structure-sync.sql',sqlPreview.value,'text')})}
+async function exportSql(){clock.value=Date.now();if(!canExecute.value||!sqlPreview.value)return;const script=sqlPreview.value;await act(async()=>{await window.dbex.exportFile('ex-db-structure-sync.sql',script,'text')})}
 async function removeHistory(){if(!displayedJob.value||displayedJob.value.state==='running')return;const id=displayedJob.value.id;await act(async()=>{await window.dbex.removeMigrationHistory(id);jobsRevision++;jobs.value=jobs.value.filter(job=>job.id!==id);await poll()})}
 async function cancel(){
  if(!active.value||blocked.value||closed)return
@@ -319,11 +357,14 @@ async function resume(){
    <div class="migration-section-heading"><UiIcon name="compare"/><strong>{{t('结构差异与传输计划')}}</strong><span class="migration-hint">{{mode==='schema'&&allSchema?t('全部'):t('已选 {0} 个源对象',[objects.length])}}</span><UiToolButton icon="compare" :label="t('比较 / 生成计划')" :disabled="!canCompare" @click="compare"/></div>
    <template v-if="plan">
     <div class="migration-plan-status" :class="{expired:planExpired}" role="status"><UiIcon :name="planExpired?'history':'check'"/><span>{{planExpired?t('计划已过期，请重新生成。'):t('已选择 {0} / {1} 个可执行步骤',[selected.length,allSteps.length])}}</span><span v-if="!planExpired" class="migration-hint">{{t('请检查源、目标及所选操作后确认执行。')}}</span></div>
+    <div class="migration-review-tools"><label class="field">{{t('筛选计划步骤')}}<select v-model="stepFilter" :aria-label="t('筛选计划步骤')"><option value="all">{{t('全部')}}</option><option value="executable">{{t('可执行')}}</option><option value="review">{{t('仅供人工审核')}}</option><option value="selected">{{t('仅显示已选步骤')}}</option><option value="same">{{t('相同')}}</option></select></label><input v-model="stepSearch" :aria-label="t('查找计划对象')" :placeholder="t('查找计划对象')"/><span class="migration-hint">{{t('显示 {0} / {1} 个步骤',[visibleSteps.length,plan.steps.length])}} · {{t('人工审核')}} {{reviewSteps}}<template v-if="hiddenSelected"> · {{t('筛选隐藏 {0} 个已选步骤',[hiddenSelected])}}</template></span></div>
     <div class="migration-plan-list">
-     <table><thead><tr><th><input type="checkbox" :checked="allSteps.length>0&&selected.length===allSteps.length" :disabled="!allSteps.length||editingBlocked" :aria-label="t('全选')" @change="toggleSteps(($event.target as HTMLInputElement).checked)"/></th><th>{{t('对象')}}</th><th>{{t('操作：')}}</th><th>{{t('差异')}}</th></tr></thead>
-      <tbody><tr v-for="step in plan.steps" :key="step.id" :class="{selected:detail===step.id}" @click="detail=step.id"><td><input :checked="selected.includes(step.id)" type="checkbox" :disabled="!step.executable||editingBlocked" @change="selectStep(step.id,($event.target as HTMLInputElement).checked)" @click.stop/></td><td>{{step.name}}<template v-if="step.targetName&&step.targetName!==step.name"> → {{step.targetName}}</template></td><td :class="step.action==='review'||step.action==='target-only'?'migration-warning':''">{{t(actionLabels[step.action]||step.action)}}</td><td>{{step.changes.map(changeLabel).join('; ')||'—'}}</td></tr></tbody>
+     <table><thead><tr><th><input type="checkbox" :checked="visibleExecutable.length>0&&visibleExecutable.every(s=>selected.includes(s.id))" :disabled="!visibleExecutable.length||editingBlocked" :aria-label="t(stepFilter==='all'&&!stepSearch?'全选':'选择可见步骤')" @change="toggleSteps(($event.target as HTMLInputElement).checked)"/></th><th>{{t('对象')}}</th><th>{{t('操作：')}}</th><th>{{t('差异')}}</th></tr></thead>
+      <tbody><tr v-for="step in visibleSteps" :key="step.id" :class="{selected:detail===step.id}" tabindex="0" @click="detail=step.id" @keydown.enter.self="detail=step.id"><td><input :checked="selected.includes(step.id)" type="checkbox" :disabled="!step.executable||editingBlocked" @change="selectStep(step.id,($event.target as HTMLInputElement).checked)" @click.stop/></td><td>{{step.name}}<template v-if="step.targetName&&step.targetName!==step.name"> → {{step.targetName}}</template></td><td :class="step.action==='review'||step.action==='target-only'?'migration-warning':''">{{t(actionLabels[step.action]||step.action)}}</td><td>{{step.changes.map(changeLabel).join('; ')||'—'}}</td></tr></tbody>
      </table>
+     <p v-if="!visibleSteps.length" class="migration-empty">{{t('没有匹配的计划步骤')}}</p>
     </div>
+    <section v-if="inspectedStep" class="migration-step-inspector"><div class="migration-section-heading"><UiIcon name="info"/><strong>{{t('步骤详情')}} · {{inspectedStep.name}}</strong><span :class="{'migration-warning':!inspectedStep.executable}">{{t(inspectedStep.executable?'可执行':inspectedStep.action==='same'?'相同':'仅供人工审核')}}</span></div><p v-if="inspectedStep.dependsOn?.length" class="migration-hint">{{t('依赖步骤')}}：{{inspectedStep.dependsOn.map(id=>plan?.steps.find(s=>s.id===id)?.name||id).join(', ')}}</p><p class="migration-hint">{{inspectedStep.changes.map(changeLabel).join('; ')||'—'}}</p><pre v-if="inspectedStep.sql.length">{{inspectedStep.sql.map(sql=>sql+';').join('\n\n')}}</pre><p v-else class="migration-hint">{{t('此步骤没有可执行的 SQL 脚本。')}}</p></section>
     <label v-if="!nonSql" class="field migration-script">{{t('部署脚本预览')}}<textarea readonly :value="sqlPreview" spellcheck="false"/></label>
    </template>
    <div v-else class="migration-empty">{{t('先选择源数据库和目标数据库，再生成计划。')}}</div>
@@ -349,7 +390,7 @@ async function resume(){
   </div>
   <p v-if="error" role="alert" class="inline-message error migration-error">{{localize(error)}}</p>
   <footer class="dialog-footer migration-footer">
-   <template v-if="!history&&!nativePair"><button class="btn secondary" :disabled="editingBlocked||!sqlPreview" @click="exportSql">{{t('导出结构脚本')}}</button></template>
+   <template v-if="!history&&!nativePair"><button class="btn secondary" :disabled="!canExecute||!sqlPreview" @click="exportSql">{{t('导出结构脚本')}}</button></template>
    <button v-if="history&&!active&&displayedJob" class="btn secondary" :disabled="editingBlocked" @click="removeHistory">{{t('删除任务记录')}}</button>
    <button v-if="history&&active" class="btn danger-text" :disabled="blocked" @click="cancel">{{t('取消任务')}}</button>
    <span class="migration-spacer"/>
@@ -387,7 +428,7 @@ async function resume(){
 .migration-object-list{max-height:120px;overflow:auto;display:grid;grid-template-columns:1fr 1fr;gap:5px 18px;padding-top:8px}
 .migration-object-list .migration-check span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .migration-object-list small{margin-inline-start:auto;color:var(--muted)}
-.migration-plan-list{border:1px solid var(--border);overflow:auto;min-height:90px;max-height:240px;flex:1}
+.migration-review-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.migration-review-tools .field{display:flex;flex-direction:row;align-items:center;gap:6px}.migration-review-tools input{min-width:140px;max-width:100%;flex:0 1 220px}.migration-step-inspector{padding:9px 11px;border:1px solid var(--border);background:var(--panel-raised);display:flex;flex-direction:column;gap:6px;min-width:0}.migration-step-inspector pre{font:12px ui-monospace,monospace;margin:0;padding:8px;background:var(--input);white-space:pre-wrap;overflow-wrap:anywhere;max-height:120px;overflow:auto}.migration-step-inspector .migration-section-heading{flex-wrap:wrap}.migration-plan-list{border:1px solid var(--border);overflow:auto;min-height:90px;max-height:240px;flex:1}
 table{width:100%;border-collapse:collapse;font-size:12px;text-align:start}
 th,td{padding:7px 10px;border-bottom:1px solid var(--border-soft);text-align:start;overflow-wrap:anywhere}
 th{position:sticky;top:0;background:var(--panel-raised);font-weight:600}

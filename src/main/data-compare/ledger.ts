@@ -4,7 +4,7 @@ import {mkdtemp,rm,chmod} from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {setImmediate as yieldNow} from 'node:timers/promises'
-import {newCompareCounts,type CompareCounts,type CompareKind,type CompareFilter,type ComparePage,type CompareDetail} from '../../shared/data-compare'
+import {newCompareCounts,type CompareCounts,type CompareKind,type CompareFilter,type ComparePage,type CompareDetail,type CompareFieldPreview} from '../../shared/data-compare'
 import type {StoredCompareRecord,SyncDifference} from './sync-record'
 import {requireActive} from '../migration/endpoint'
 
@@ -141,7 +141,19 @@ export class CompareLedger{
   const a=this.entry(0,row.key),b=this.entry(1,row.key)
   const fields=a&&b?[...new Set([...Object.keys(a.value),...Object.keys(b.value)])].filter(k=>Object.hasOwn(a.value,k)!==Object.hasOwn(b.value,k)||JSON.stringify(a.value[k])!==JSON.stringify(b.value[k])):[]
   const source=a?preview(a.value,128*1024):undefined,target=b?preview(b.value,128*1024):undefined
-  return {id:row.id,kind:row.kind,key:preview((a||b)!.key,2048).text,source:source?.text,target:target?.text,sourceTruncated:source?.truncated||false,targetTruncated:target?.truncated||false,changedFields:fields.slice(0,1000)}
+  // Work from the stored typed representations, not a renderer JSON parse.
+  // Bound IPC size independently of the full-record preview. Missing is not null.
+  const fieldPreviews:CompareFieldPreview[]=[]
+  let remaining=128*1024
+  for(const name of fields.slice(0,1000)){
+   if(name.length>remaining)break
+   const av=a&&Object.hasOwn(a.value,name)?preview(a.value[name],8192):undefined,bv=b&&Object.hasOwn(b.value,name)?preview(b.value[name],8192):undefined
+   const cost=name.length+(av?.text.length||0)+(bv?.text.length||0)
+   if(cost>remaining)break
+   remaining-=cost
+   fieldPreviews.push({name,source:av?.text,target:bv?.text,sourceTruncated:av?.truncated||false,targetTruncated:bv?.truncated||false})
+  }
+  return {id:row.id,kind:row.kind,key:preview((a||b)!.key,2048).text,source:source?.text,target:target?.text,sourceTruncated:source?.truncated||false,targetTruncated:target?.truncated||false,changedFields:fields.slice(0,1000),fieldPreviews,fieldsTruncated:fieldPreviews.length<fields.length}
  }
  async close(){
   if(this.disposed)return
