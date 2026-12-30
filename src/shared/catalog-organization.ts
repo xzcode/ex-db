@@ -42,16 +42,16 @@ export function editOrganization(current:CatalogOrganization,action:{type:'creat
  return normalizeOrganization(result)
 }
 export function groupedObjects(nodes:ExplorerNode[],organization:CatalogOrganization){
- if(organization.flatten)return [{id:'',name:'',nodes}]
+ if(organization.flatten||!organization.groups.length)return [{id:'',name:'',nodes}]
  const grouped=new Map<string,ExplorerNode[]>(),membership=new Map(organization.groups.flatMap(g=>g.members.map(id=>[id,g.id] as const)))
  for(const n of nodes){const id=membership.get(objectIdentity(n)||'')||'';const items=grouped.get(id)||[];items.push(n);grouped.set(id,items)}
  return [{id:'',name:'',nodes:grouped.get('')||[]},...organization.groups.map(g=>({id:g.id,name:g.name,nodes:grouped.get(g.id)||[]}))]
 }
 /** Range is in current visual order; hidden/filtered rows are never selected. */
 export function selectCatalogRows(visible:string[],current:string[],clicked:string,anchor:string,mode:'single'|'toggle'|'range'|'extend'){
- if(!visible.includes(clicked))return current.filter(id=>visible.includes(id))
- const old=current.filter(id=>visible.includes(id))
- if(mode==='single')return [clicked]
+ if(mode==='single'&&visible.includes(clicked))return [clicked]
+ const ids=new Set(visible),old=current.filter(id=>ids.has(id))
+ if(!ids.has(clicked))return old
  if(mode==='toggle')return old.includes(clicked)?old.filter(id=>id!==clicked):[...old,clicked]
  const a=visible.indexOf(anchor),b=visible.indexOf(clicked),range=visible.slice(Math.min(a<0?b:a,b),Math.max(a<0?b:a,b)+1)
  return mode==='extend'?[...new Set([...old,...range])]:range

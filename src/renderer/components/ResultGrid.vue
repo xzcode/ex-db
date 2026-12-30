@@ -80,8 +80,13 @@ const props = withDefaults(defineProps<{
   cellMenuCan?:GridMenuCan
 }>(), { selected: -1, selectable: false, checked: () => [], offset: 0, showColors:true })
 const emit = defineEmits<{ specialCellView:[row:number,field:string];insertEditor:[field:string];cellMenuAction:[request:GridMenuRequest];insertValue:[field:string,text:string];insertMode:[field:string,mode:InsertMode];insertType:[field:string,type:MongoGridType];insertSave:[];insertCancel:[];cellView:[row:number,field:string];stageCells:[drafts:CellDraft[]];undoDraft:[];redoDraft:[];exportRows:[indices:number[]];layoutChange:[layout:GridLayout];inlineBegin:[row:number,field:string];inlineInput:[text:string];inlineFinish:[cancel:boolean];columnSelected:[field:string];columnEdit:[field:string]; columnAction:[action:ColumnAction,field:string]; select: [index: number]; open: [index: number]; check: [index: number]; checkAll: []; documentEdit: [index: number]; documentView: [index: number]; documentAction: [action: 'add' | 'copy-value' | 'copy-document' | 'duplicate' | 'delete' | 'null' | 'empty' | 'filter', index: number, field?: string] }>()
-const checkPageIndices=computed(()=>props.rows.map((_,i)=>i).filter(i=>!props.checkable||props.checkable(i)).slice(0,props.checkLimit??props.rows.length))
-const checkPageAll=computed(()=>checkPageIndices.value.length>0&&checkPageIndices.value.every(i=>props.checked.includes(i)))
+const checkedSet=computed(()=>new Set(props.checked))
+const checkPageIndices=computed(()=>{
+ const limit=Math.max(0,Math.min(props.rows.length,props.checkLimit??props.rows.length)),indices:number[]=[]
+ for(let i=0;i<props.rows.length&&indices.length<limit;i++)if(!props.checkable||props.checkable(i))indices.push(i)
+ return indices
+})
+const checkPageAll=computed(()=>checkPageIndices.value.length>0&&checkPageIndices.value.every(i=>checkedSet.value.has(i)))
 const mongo = computed(() => props.bsonTypes !== undefined)
 const rowHeight = computed(() => Math.max(layout.value.rowHeight??gridRowHeight(preferences.value,mongo.value),preferences.value.records.fontSize+10,layout.value.showImages?76:0))
 const headerHeight = computed(() => Math.max(mongo.value?28:34,preferences.value.records.fontSize+12)+(layout.value.showTypes?16:0)+(layout.value.showComments?16:0))
@@ -263,7 +268,22 @@ function escapeMenu(event: KeyboardEvent) { if (event.key === 'Escape'){closeRow
 watch(() => props.rows,()=>{closeRowMenu();closeColumnMenu();anchor.value=undefined;focus.value=undefined})
 watch(() => props.documentMenu, closeRowMenu)
 watch(()=>props.cellMenu,closeRowMenu)
-const parsed = computed(() => props.documents?.map(parseBsonDocument) || [])
+// Store at most a small number of parsed documents; string identity also
+// handles replacement or in-place changes to the document array.
+const parsedDocuments=new Map<number,{source:string;value:Record<string,unknown>|undefined}>()
+const parsedLimit=160
+function parsedDocument(index:number){
+ const source=props.documents?.[index]
+ if(source===undefined){parsedDocuments.delete(index);return undefined}
+ const cached=parsedDocuments.get(index)
+ if(cached?.source===source){parsedDocuments.delete(index);parsedDocuments.set(index,cached);return cached.value}
+ const value=parseBsonDocument(source)
+ parsedDocuments.delete(index);parsedDocuments.set(index,{source,value})
+ if(parsedDocuments.size>parsedLimit)parsedDocuments.delete(parsedDocuments.keys().next().value!)
+ return value
+}
+watch(()=>props.documents,()=>parsedDocuments.clear(),{flush:'sync'})
+onBeforeUnmount(()=>parsedDocuments.clear())
 function cellImage(row:number,field:string):string{
  if(!layout.value.showImages)return ''
  try{
@@ -272,7 +292,7 @@ function cellImage(row:number,field:string):string{
   const binary=props.binaryCells?.[row]?.[field]
   if(typeof binary==='string')return binaryImageUrl(checkedBinary(binary,'00'))
   if(mongo.value&&gridBsonType(props.rows[row]||{},props.bsonTypes?.[row],field)==='Binary'){
-   const value=(parsed.value[row] as any)?.[field]?.$binary
+   const value=(parsedDocument(row) as any)?.[field]?.$binary
    if(value)return binaryImageUrl(checkedBinary(value.base64,value.subType))
   }
  }catch{}
@@ -334,7 +354,7 @@ function focusCell(row:number,column:number,extend=false,move=false){
  }
 }
 function selectCell(e:MouseEvent,row:number,column:number){if(!props.workspaceTools)return;e.stopPropagation();focusCell(row,column,e.shiftKey);if(!(e.target instanceof HTMLInputElement))scrollHost.value?.focus({preventScroll:true})}
-function fullText(row:number,field:string){return (props.binaryDrafts&&Object.hasOwn(props.binaryDrafts,cellDraftKey(row,field))?props.exactCell?.(row,field):draftText(row,field))??props.exactCell?.(row,field)??cellText(props.rows[row]!,row,field)}
+function fullText(row:number,field:string){return (props.binaryDrafts&&Object.hasOwn(props.binaryDrafts,cellDraftKey(row,field))?props.exactCell?.(row,field):draftText(row,field))??props.exactCell?.(row,field)??cellText(props.rows[row]!,row,field,false)}
 function clipboardText(){
  const r=range.value;if(!r)return ''
  const lines:string[]=[]
@@ -482,28 +502,36 @@ function selectGridRecord(event:MouseEvent,row:number){
  focusCell(anchorRow,0);focusCell(row,displayedColumns.value.length-1,true)
 }
 
-function pinStyle(field:string){
- if(!props.workspaceTools||!layout.value.pinned.includes(field))return {}
- const left=(props.selectable?76:38)+displayedColumns.value.slice(0,displayedColumns.value.indexOf(field)).reduce((n,f)=>n+columnWidth(f),0)
- return {position:'sticky' as const,insetInlineStart:left+'px',zIndex:2}
-}
-const cellRows = computed(() => {
-  if (!mongo.value) return []
-  return props.rows.map((row, index) => {
-    const doc = parsed.value[index]
-    const cells: Record<string, { type: BsonType; text: string }> = Object.create(null)
-    for (const column of props.columns) {
-      const type = gridBsonType(row, props.bsonTypes?.[index], column)
-      // Canonical EJSON + actual BSON metadata are separate from the legacy
-      // string rows used by CSV and from the original document for editing.
-      const value = doc && Object.hasOwn(doc, column) ? doc[column] : row[column]
-      cells[column] = { type, text: formatBsonValue(type, value, t).replace(/\r\n|\r|\n/g, '↵').replace(/\t/g, '⇥') }
-    }
-    return cells
-  })
+const pinnedStyles=computed(()=>{
+ const styles=new Map<string,{position:'sticky';insetInlineStart:string;zIndex:number}>()
+ if(!props.workspaceTools||!layout.value.pinned.length)return styles
+ const pinned=new Set(layout.value.pinned);let left=props.selectable?76:38
+ for(const field of displayedColumns.value){if(pinned.has(field))styles.set(field,{position:'sticky',insetInlineStart:left+'px',zIndex:2});left+=columnWidth(field)}
+ return styles
 })
-function cellText(row: Record<string, unknown>, index: number, key: string): string {
-  return cellRows.value[index]?.[key]?.text ?? display(Object.hasOwn(row, key) ? row[key] : undefined)
+function pinStyle(field:string){return pinnedStyles.value.get(field)||{}}
+const columnIndices=computed(()=>new Map(props.columns.map((field,index)=>[field,index])))
+function columnIndex(field:string){return columnIndices.value.get(field)??-1}
+interface BsonCell{type:BsonType;text:string}
+function formatCell(row:Record<string,unknown>,index:number,key:string):BsonCell{
+ const type=gridBsonType(row,props.bsonTypes?.[index],key),doc=parsedDocument(index)
+ const value=doc&&Object.hasOwn(doc,key)?doc[key]:row[key]
+ return {type,text:formatBsonValue(type,value,t).replace(/\r\n|\r|\n/g,'↵').replace(/\t/g,'⇥')}
+}
+function formatRow(row:Record<string,unknown>,index:number,fields:readonly string[]){
+ const cells:Record<string,BsonCell>=Object.create(null)
+ for(const field of fields)cells[field]=formatCell(row,index,field)
+ return cells
+}
+const sampleCells=computed(()=>mongo.value?props.rows.slice(0,60).map((row,index)=>formatRow(row,index,props.columns)):[])
+const viewportCells=computed(()=>mongo.value?new Map(visibleRows.value.filter(item=>item.index>=sampleCells.value.length).map(item=>[item.index,formatRow(item.row,item.index,displayedColumns.value)])):new Map<number,Record<string,BsonCell>>())
+function cellText(row:Record<string,unknown>,index:number,key:string,render=true):string{
+ if(mongo.value){
+  // Search/copy must not subscribe to viewportCells: scrolling must not
+  // invalidate a full-page search, and off-screen cells retain exact values.
+  return (render?(sampleCells.value[index]?.[key]??viewportCells.value.get(index)?.[key]):undefined)?.text??formatCell(row,index,key).text
+ }
+ return display(Object.hasOwn(row,key)?row[key]:undefined)
 }
 const headerFont=ref('600 12px sans-serif')
 const headerMeasure=document.createElement('canvas').getContext('2d')
@@ -522,7 +550,7 @@ const autoWidths = computed(() => {
     const menu=canUseColumn(column)||props.workspaceTools
     const sort=directionFor(column)?18+((props.columnSort?.length||0)>1?String((props.columnSort?.findIndex(rule=>rule.field===column)??0)+1).length*7:0):0
     let width = Math.min(310,Math.ceil(label)+2)+(menu?52:22)+sort
-    for (const row of cellRows.value.slice(0, 60)) {
+    for (const row of sampleCells.value) {
       const cell = row[column]
       if (!cell) continue
       const valueWidth = Math.min(310, [...cell.text.slice(0, 90)].reduce((sum, char) => sum + (char.charCodeAt(0) > 255 ? 13 : 7.4), 0) + 20)
@@ -586,7 +614,7 @@ watch(() => props.rows, () => {
 onBeforeUnmount(() => { window.removeEventListener('pointerdown', outside); window.removeEventListener('keydown', escapeMenu); window.removeEventListener('resize', closeRowMenu);window.removeEventListener('resize',closeColumnMenu); observer?.disconnect(); stopResize?.(); if (frame) cancelAnimationFrame(frame) })
 
 function cellType(row: Record<string, unknown>, index: number, key: string): BsonType | undefined {
-  return cellRows.value[index]?.[key]?.type ?? (props.bsonTypes ? gridBsonType(row, props.bsonTypes[index], key) : undefined)
+  return props.bsonTypes ? gridBsonType(row, props.bsonTypes[index], key) : undefined
 }
 function genericType(index: number, column: number): string | undefined {
   if(props.sqliteTypes)return props.sqliteTypes[index]?.[column]||'NULL'
@@ -680,20 +708,20 @@ function display(value: unknown): string {
       <tbody>
         <tr v-if="topSpace" class="virtual-spacer" aria-hidden="true"><td :colspan="columnCount" :style="{ height: topSpace + 'px' }"></td></tr>
         <tr v-for="item in visibleRows" :key="item.index" :data-row-index="item.index" :aria-rowindex="item.index + 2" :class="{ selected: selected === item.index, 'record-stripe': preferences.records.stripes > 0 && (offset + item.index + 1) % preferences.records.stripes === 0 }" @click="selectedColumn='';emit('select', item.index)" @dblclick="emit('open', item.index)" :tabindex="documentMenu||cellMenu ? 0 : undefined" @contextmenu="openRowMenu($event, item.index)" @keydown.shift.f10="openRowMenu($event, item.index)">
-          <td v-if="selectable" class="number-cell" @dblclick.stop><input type="checkbox" :aria-label="t('选择第 {0} 行', [item.index + 1])" :checked="checked.includes(item.index)" :disabled="checkable&&!checkable(item.index)" @click.stop @change="emit('check', item.index)" /></td>
+          <td v-if="selectable" class="number-cell" @dblclick.stop><input type="checkbox" :aria-label="t('选择第 {0} 行', [item.index + 1])" :checked="checkedSet.has(item.index)" :disabled="checkable&&!checkable(item.index)" @click.stop @change="emit('check', item.index)" /></td>
           <td class="number-cell grid-row-number" @click="selectGridRecord($event,item.index)" @dblclick.stop="emit('open',item.index)">{{ offset + item.index + 1 }}</td>
           <td v-for="(column, visibleIndex) in displayedColumns" :data-visible-column="visibleIndex" @click="selectCell($event,item.index,visibleIndex)" :key="column"
-            :class="{ 'grid-range-cell':inRange(item.index,visibleIndex),'grid-focus-cell':focus?.row===item.index&&focus?.column===visibleIndex,'grid-search-match':highlighted(item.index,column),'grid-pinned-cell':workspaceTools&&layout.pinned.includes(column),'column-active':selectedColumn===column&&canUseColumn(column), 'inline-draft-cell':draftText(item.index,column)!==undefined, 'inline-editable-cell':!!canInlineEdit?.(item.index,column), 'null-cell': item.row[column] === null || !Object.hasOwn(item.row, column) || cellType(item.row, item.index, column) === 'Null' || cellType(item.row, item.index, column) === 'Undefined' || genericType(item.index, columns.indexOf(column)) === 'NULL', 'has-bson-color': !!gridColor(item.row, item.index, column, columns.indexOf(column)) }"
+            :class="{ 'grid-range-cell':inRange(item.index,visibleIndex),'grid-focus-cell':focus?.row===item.index&&focus?.column===visibleIndex,'grid-search-match':highlighted(item.index,column),'grid-pinned-cell':workspaceTools&&layout.pinned.includes(column),'column-active':selectedColumn===column&&canUseColumn(column), 'inline-draft-cell':draftText(item.index,column)!==undefined, 'inline-editable-cell':!!canInlineEdit?.(item.index,column), 'null-cell': item.row[column] === null || !Object.hasOwn(item.row, column) || cellType(item.row, item.index, column) === 'Null' || cellType(item.row, item.index, column) === 'Undefined' || genericType(item.index, columnIndex(column)) === 'NULL', 'has-bson-color': !!gridColor(item.row, item.index, column, columnIndex(column)) }"
             :data-mongo-field="documentMenu ? column : undefined"
             :data-grid-field="column" @dblclick="beginInline($event,item.index,column)"
             :data-bson-type="cellType(item.row, item.index, column)"
-            :data-value-type="gridType(item.row, item.index, column, columns.indexOf(column))"
-            :data-type-color="gridColor(item.row, item.index, column, columns.indexOf(column))"
-            :data-bson-color="mongo ? gridColor(item.row, item.index, column, columns.indexOf(column)) : undefined"
-            :style="{...pinStyle(column),...(gridColor(item.row, item.index, column, columns.indexOf(column)) ? { '--bson-color': gridColor(item.row, item.index, column, columns.indexOf(column)) } : {})}"
-            :title="(gridLabel(item.row, item.index, column, columns.indexOf(column)) ? gridLabel(item.row, item.index, column, columns.indexOf(column)) + ': ' : '') + cellText(item.row, item.index, column)">
+            :data-value-type="gridType(item.row, item.index, column, columnIndex(column))"
+            :data-type-color="gridColor(item.row, item.index, column, columnIndex(column))"
+            :data-bson-color="mongo ? gridColor(item.row, item.index, column, columnIndex(column)) : undefined"
+            :style="{...pinStyle(column),...(gridColor(item.row, item.index, column, columnIndex(column)) ? { '--bson-color': gridColor(item.row, item.index, column, columnIndex(column)) } : {})}"
+            :title="(gridLabel(item.row, item.index, column, columnIndex(column)) ? gridLabel(item.row, item.index, column, columnIndex(column)) + ': ' : '') + cellText(item.row, item.index, column)">
             <input v-if="isInline(item.index,column)" class="inline-grid-input" :value="inlineCell?.text" :aria-label="t('编辑')+' '+column" spellcheck="false" @input="emit('inlineInput',($event.target as HTMLInputElement).value)" @click.stop @dblclick.stop @keydown.tab="finishAndAdvance($event,item.index,column)" @keydown.enter.prevent.stop="emit('inlineFinish',false)" @keydown.esc.prevent.stop="emit('inlineFinish',true)" @blur="emit('inlineFinish',false)" />
-            <template v-else><span v-if="showTypeLabels && gridType(item.row, item.index, column, columns.indexOf(column))" class="bson-type-label">{{ gridLabel(item.row, item.index, column, columns.indexOf(column)) }}</span><img v-if="cellImage(item.index,column)" :src="cellImage(item.index,column)" class="grid-image-thumb" :alt="t('图片预览')" loading="lazy"/><span v-else class="grid-value">{{ draftText(item.index,column) ?? cellText(item.row, item.index, column) }}</span></template>
+            <template v-else><span v-if="showTypeLabels && gridType(item.row, item.index, column, columnIndex(column))" class="bson-type-label">{{ gridLabel(item.row, item.index, column, columnIndex(column)) }}</span><img v-if="cellImage(item.index,column)" :src="cellImage(item.index,column)" class="grid-image-thumb" :alt="t('图片预览')" loading="lazy"/><span v-else class="grid-value">{{ draftText(item.index,column) ?? cellText(item.row, item.index, column) }}</span></template>
           </td>
         </tr>
         <tr v-if="bottomSpace" class="virtual-spacer" aria-hidden="true"><td :colspan="columnCount" :style="{ height: bottomSpace + 'px' }"></td></tr>

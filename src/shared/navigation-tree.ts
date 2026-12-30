@@ -36,6 +36,29 @@ export function connectionMatches(connection:Pick<SavedConnection,'name'|'host'|
 export function navigationRows(state:NavigationState,query:string,activeOnly:boolean,label:(n:ExplorerNode)=>string,isExpandable:(n:ExplorerNode)=>boolean,sectionLabel:(s:string)=>string=(s=>s)):NavigationRow[]{
  const search=query.trim().toLocaleLowerCase(),exp=new Set(state.expanded),openNodes=new Set<string>()
  if(activeOnly){if(state.selected)openNodes.add(state.selected.id);for(const t of state.tabs||[]){openNodes.add(t.node.id);if(t.node.queryId)openNodes.add(t.node.queryId)}}
+ if(!search&&!activeOnly){
+  const result:NavigationRow[]=[],seen=new Set<string>()
+  function visitVisible(node:ExplorerNode,depth:number){
+   if(seen.has(node.id))return
+   seen.add(node.id)
+   const expandable=isExpandable(node),expanded=expandable&&exp.has(node.id)
+   result.push({id:node.id,node,depth,label:label(node),expandable,expanded})
+   if(!expanded)return
+   const start=result.length
+   for(const child of state.children[node.id]||[])visitVisible(child,depth+1)
+   for(const group of state.tableElements?.[node.id]?.groups||[]){
+    const expanded=exp.has(group.id)
+    result.push({id:group.id,node,depth:depth+1,label:sectionLabel(group.label),section:group.section,expandable:true,expanded})
+    if(expanded){
+     for(const item of group.items)result.push({id:item.id,node,depth:depth+2,label:item.label,element:item,detail:item.detail,expandable:false,expanded:false})
+     if(!group.items.length)result.push({id:group.id+':empty',node,depth:depth+2,label:'',empty:true,expandable:false,expanded:false})
+    }
+   }
+   if(result.length===start&&Object.hasOwn(state.children,node.id)&&!state.loading?.has(node.id))result.push({id:node.id+':empty',node,depth:depth+1,label:'',empty:true,expandable:false,expanded:false})
+  }
+  for(const root of state.roots)visitVisible(root,0)
+  return result
+ }
  const seen=new Set<string>()
  function visit(node:ExplorerNode,depth:number,inheritedMatch=false):{rows:NavigationRow[];matched:boolean;active:boolean}{
   if(seen.has(node.id))return {rows:[],matched:false,active:false}
@@ -43,7 +66,7 @@ export function navigationRows(state:NavigationState,query:string,activeOnly:boo
   const own=matches(search,label(node),node.entity),match=inheritedMatch||own
   const children=state.children[node.id]||[],elementGroups=state.tableElements?.[node.id]?.groups||[]
   const childRows:NavigationRow[]=[];let descendantMatch=false,descendantActive=false
-  for(const child of children){const result=visit(child,depth+1,!!search&&match);if(result.matched)descendantMatch=true;if(result.active)descendantActive=true;childRows.push(...result.rows)}
+  for(const child of children){const result=visit(child,depth+1,!!search&&match);if(result.matched)descendantMatch=true;if(result.active)descendantActive=true;for(const row of result.rows)childRows.push(row)}
   for(const group of elementGroups){
    const groupMatch=match||matches(search,sectionLabel(group.label))
    const elements=group.items.filter(item=>groupMatch||matches(search,item.label,item.detail))
@@ -62,7 +85,7 @@ export function navigationRows(state:NavigationState,query:string,activeOnly:boo
   const expanded=expandable&&(exp.has(node.id)||!!search&&(descendantMatch||match&&childRows.length>0)||activeOnly&&descendantActive)
   const row:NavigationRow={id:node.id,node,depth,label:label(node),expandable,expanded}
   const result=[row]
-  if(expanded){result.push(...childRows.filter(r=>!activeOnly||!r.element&&!r.section))
+  if(expanded){for(const row of childRows)if(!activeOnly||!row.element&&!row.section)result.push(row)
    if(!search&&!activeOnly&&!childRows.length&&Object.hasOwn(state.children,node.id)&&!state.loading?.has(node.id))result.push({id:node.id+':empty',node,depth:depth+1,label:'',empty:true,expandable:false,expanded:false})
   }
   return {rows:result,matched:match||descendantMatch,active}
