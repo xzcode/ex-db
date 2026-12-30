@@ -29,6 +29,13 @@ async function installNativeBridge(page:Page){
    if(!id.startsWith('native-'))return original.execute(id,op)
    w.__dbexCalls.push({sessionId:id,...op})
    const kind=id.slice(7)
+   if(op.action==='nativeSql.structureReview'){
+    const detailed=['postgresql','oracle','sqlserver'].includes(kind)
+    return {columns:[],rows:[],nativeStructureReview:{engine:kind,schema:op.database,entity:op.entity,objectType:op.entity==='user_view'?'view':'table',observedAt:Date.now(),
+     fields:{availability:'summary',columns:['字段','类型','默认值'],rows:[['id','BIGINT',null],['name','VARCHAR(100)','fixture default']]},
+     indexes:{availability:detailed?'native':'summary',columns:['索引名称','索引类型','索引定义'],rows:[['users_pkey','BTREE','CREATE UNIQUE INDEX users_pkey ON app.users(id)'],['name_index','BTREE','CREATE INDEX name_index ON app.users(name)']]},
+     constraints:detailed?{availability:'native',columns:['约束名称','约束类型','约束定义'],rows:[['users_pk','PRIMARY KEY','PRIMARY KEY (id)'],['users_ck','CHECK','CHECK (id > 0)']]}:{availability:'unavailable',columns:[],rows:[],note:'当前引擎尚未验收详细约束目录；请使用原生 SQL 核对。'}}}
+   }
    if(op.action==='mysql.structure')return {
     columns:['name','type','nullable','key','extra','hasDefault'],
     rows:[{name:'id',type:'BIGINT',nullable:'false',key:'PRI',extra:'',hasDefault:'false'},
@@ -283,4 +290,77 @@ for(const engine of engines)test(`B14 ${engine.name} browses, binds native param
  }
  await workbench.getByLabel('新增 name',{exact:true}).press('Enter')
  await expect.poll(()=>page.evaluate(()=>(window as any).__dbexCalls.filter((c:any)=>c.action==='mysql.insert').at(-1)?.values)).toEqual({id:'9007199254740994',name:'Native exact value',stamp:'2026-12-17 12:34:56.123456789'})
+})
+
+test('B23 native review is scoped, searchable, exportable and clears stale metadata after failure',async({page},info)=>{
+ await installNativeBridge(page);await page.goto('/');await openUsers(page,'PostgreSQL')
+ const w=page.locator('.workbench:visible')
+ await w.getByRole('button',{name:'结构与索引',exact:true}).click()
+ await w.getByRole('button',{name:'原生结构审阅',exact:true}).click()
+ const d=page.getByRole('dialog',{name:'原生结构审阅',exact:true})
+ await expect(d.locator('.native-review-scope')).toContainText('app.users')
+ await expect(d.locator('.native-review-table tbody tr')).toHaveCount(2)
+ await d.getByRole('tab',{name:/索引/}).click()
+ await expect(d.locator('.native-review-table')).toContainText('users_pkey')
+ await d.getByLabel('搜索本页元数据',{exact:true}).fill('name_index')
+ await expect(d.locator('.native-review-table tbody tr')).toHaveCount(1)
+ await d.locator('.native-review-table tbody tr').first().press('Enter')
+ await expect(d.locator('.native-review-detail')).toContainText('CREATE INDEX name_index')
+ await d.locator('.native-review-detail').scrollIntoViewIfNeeded()
+ await page.evaluate(()=>document.fonts.ready)
+ await expect(d.locator('.dialog-footer')).toBeInViewport({ratio:1})
+ await page.screenshot({path:info.outputPath('native-index-review.png')})
+ await d.getByRole('button',{name:'复制审阅 JSON',exact:true}).click()
+ await expect.poll(()=>page.evaluate(()=>JSON.parse((window as any).__dbexCalls.filter((c:any)=>c.action==='copyText').at(-1).value))).toMatchObject({engine:'postgresql',schema:'app',entity:'users',constraints:{availability:'native'}})
+ await d.getByLabel('搜索本页元数据',{exact:true}).fill('')
+ await d.getByRole('tab',{name:/约束/}).click()
+ await expect(d.locator('.native-review-table')).toContainText('users_ck')
+ await page.screenshot({path:info.outputPath('native-constraint-review.png')})
+ await page.evaluate(()=>{
+  const api=(window as any).dbex,original=api.execute.bind(api);let fail=true
+  api.execute=async(id:string,op:any)=>{if(op.action==='nativeSql.structureReview'&&fail){fail=false;throw Error('B23 catalog fixture failed')}return original(id,op)}
+ })
+ await d.getByRole('button',{name:'刷新',exact:true}).click()
+ await expect(d.getByRole('alert')).toContainText('B23 catalog fixture failed')
+ await expect(d.locator('.native-review-table')).toHaveCount(0)
+ await expect(d.getByRole('button',{name:'导出审阅 JSON',exact:true})).toBeDisabled()
+ await d.getByRole('button',{name:'刷新',exact:true}).click()
+ await expect(d.locator('.native-review-table')).toContainText('users_ck')
+ expect(await page.evaluate(()=>(window as any).__dbexCalls.filter((c:any)=>c.action==='nativeSql.structureReview').every((c:any)=>c.database==='app'&&c.entity==='users'&&c.sessionId==='native-postgresql'))).toBe(true)
+})
+
+test('B23 vendor summary discloses unavailable constraints instead of claiming an empty catalog',async({page})=>{
+ await installNativeBridge(page);await page.goto('/');await openUsers(page,'崖山 YashanDB')
+ const w=page.locator('.workbench:visible')
+ await w.getByRole('button',{name:'结构与索引',exact:true}).click()
+ await w.getByRole('button',{name:'原生结构审阅',exact:true}).click()
+ const d=page.getByRole('dialog',{name:'原生结构审阅',exact:true})
+ await d.getByRole('tab',{name:/约束/}).click()
+ await expect(d).toContainText('当前引擎未提供此详细目录。')
+ await expect(d.locator('.native-review-table')).toHaveCount(0)
+ await d.getByRole('tab',{name:/索引/}).click()
+ await expect(d.locator('.native-review-summary')).toContainText('基础摘要')
+})
+
+test('B23 read-only native views expose structure review but not a write designer',async({page})=>{
+ await installNativeBridge(page)
+ await page.addInitScript(()=>{
+  const api=(window as any).dbex,children=api.children.bind(api)
+  api.children=async(id:string,database:string,category?:string)=>{
+   const result=await children(id,database,category)
+   return id==='native-postgresql'?[...result,{id:'app-view',label:'user_view',database,entity:'user_view',kind:'view',readOnly:true}]:result
+  }
+ })
+ await page.goto('/')
+ await page.locator('.connection-item').filter({hasText:'PostgreSQL Native'}).getByTitle('连接',{exact:true}).click()
+ const tree=page.locator('.resource-list[data-active-session="true"]')
+ await tree.locator('[data-object-kind="database"]').first().click()
+ await tree.locator('[data-object-kind="view"]').filter({hasText:'user_view'}).click()
+ const w=page.locator('.workbench:visible')
+ await w.getByRole('button',{name:'结构与索引',exact:true}).click()
+ await expect(w.getByRole('button',{name:'设计表',exact:true})).toHaveCount(0)
+ await w.getByRole('button',{name:'原生结构审阅',exact:true}).click()
+ const d=page.getByRole('dialog',{name:'原生结构审阅',exact:true})
+ await expect(d.locator('.native-review-scope')).toContainText('app.user_view')
+ await expect(d.locator('.native-review-table tbody tr')).toHaveCount(2)
 })

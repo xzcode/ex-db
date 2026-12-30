@@ -1,3 +1,4 @@
+import {nativeReviewEnglish} from './catalog-b23-native-review'
 import {performanceEnglish} from './catalog-b21-performance'
 import {adminEnglish} from './catalog-b20-admin'
 import {backupEnglish} from './catalog-b19-backup'
@@ -2186,4 +2187,5 @@ export const en:Readonly<Record<string,string>>={
   "触发器": "Triggers",
   ...Object.fromEntries(Object.entries(automationEnglish).filter(([key])=>!Object.hasOwn(coreEnglish,key))),
   ...extendedSqlEnglish,
+  ...nativeReviewEnglish,
 }

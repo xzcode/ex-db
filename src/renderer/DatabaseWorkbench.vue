@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {nativeSqlScalarType} from '../shared/extended-sql-values'
 import {isExtendedSql} from '../shared/extended-sql'
+import NativeStructureReviewDialog from './components/NativeStructureReviewDialog.vue'
 import {quoteSqlUi,sqlParameterHint,initialSql} from './sql-engine-ui'
 import {displayOperationError,confirmationCancelledCode} from "../shared/confirmation-cancel"
 import {formatQuery} from '../shared/query-format'
@@ -197,6 +198,8 @@ const pipeline = ref('[\n  { "$limit": 100 }\n]')
 const pipelineDesigner=ref<{text:string;version:number;database:string;entity:string;sessionId:string}>()
 const primaryKeys = ref<string[]>([])
 const structure = ref<OperationResult | null>(null)
+const nativeReviewOpen=ref(false)
+watch(()=>props.active,active=>{if(active===false)nativeReviewOpen.value=false})
 const snippets = ref<QuerySnippet[]>([])
 const historyOpen = ref(false)
 const historyOnlyFavorites = ref(false)
@@ -1155,6 +1158,15 @@ function changeBrowseView(view: 'grid' | 'record' | 'text') {
   browseView.value = view
   if (selectedRow.value < 0 && result.value?.rows.length) selectedRow.value = 0
 }
+async function readNativeReview(){
+ const kind=props.session.kind,target={...entity.value},session=props.session.id,version=generation
+ if(!isExtendedSql(kind)||!hasEntity.value||busy.value||props.session.transaction)throw Error('INVALID_OPERATION: 不支持的操作')
+ const result=await execute({action:'nativeSql.structureReview',...target},false)
+ if(disposed||version!==generation||session!==props.session.id||result?.disconnected)throw Error('CANCELLED: 操作已取消')
+ const review=result?.nativeStructureReview
+ if(!review||review.engine!==kind||review.schema!==target.database||review.entity!==target.entity)throw Error(error.value||'METADATA_INCOMPLETE: 原生结构审阅结果不完整')
+ return review
+}
 async function loadStructure() {
   if (!hasEntity.value) return
   const next = await execute(isMysql.value ? { action: 'mysql.structure', ...entity.value } : { action: 'mongo.indexes', ...entity.value }, false)
@@ -1823,6 +1835,7 @@ function checkRow(index: number) {
 function checkAll() { checked.value = checked.value.length === Math.min(100, result.value?.rows.length || 0) ? [] : (result.value?.rows.slice(0, 100).map((_, index) => index) || []) }
 async function changeTab(value: WorkbenchTab) {
   if(!guardGridDraft()||!guardRedisDraft())return
+  if(value!=='structure')nativeReviewOpen.value=false
   tab.value = validWorkbenchTab(props.session.kind,value,props.node?.readOnly); selectedRow.value = -1
   if (value === 'structure') await loadStructure()
   else if(value==='data'&&isRedis.value&&redisConsoleNeedsRefresh.value){redisConsoleNeedsRefresh.value=false;await scanRedis('0','first')}
@@ -1848,7 +1861,7 @@ async function refreshSelection(version: number) {
   }
 }
 watch(()=>props.node?.id,()=>{
-  generation++
+  generation++;nativeReviewOpen.value=false
   const restored=firstSelection?validWorkbenchTab(props.session.kind,props.initialTab,props.node?.readOnly):'data'
   firstSelection=false;tab.value=restored
   if(isMysql.value&&props.node?.kind==='database-query')tab.value='query'
@@ -2020,7 +2033,7 @@ onBeforeUnmount(() => { disposed = true; generation++; if (inspectionTimer) clea
         <button type="button" class="workbench-view-tab" :disabled="busy" :class="{active:tab==='data'}" :aria-pressed="tab==='data'" @click="changeTab('data')"><UiIcon :name="isRedis?'key':'grid'"/><span>{{isRedis?t('Key 浏览器'):t('数据')}}</span></button>
         <button v-if="isMysql" type="button" class="workbench-view-tab" :disabled="busy" :class="{active:tab==='query'}" :aria-pressed="tab==='query'" @click="changeTab('query')"><UiIcon name="code"/><span>{{t('SQL 编辑器')}}</span></button>
         <button v-if="isMongo" type="button" class="workbench-view-tab" :disabled="busy" :class="{active:tab==='aggregation'}" :aria-pressed="tab==='aggregation'" @click="changeTab('aggregation')"><UiIcon name="analytics"/><span>Aggregation</span></button>
-        <button v-if="!isRedis&&!node?.readOnly" type="button" class="workbench-view-tab" :disabled="busy" :class="{active:tab==='structure'}" :aria-pressed="tab==='structure'" @click="changeTab('structure')"><UiIcon name="columns"/><span>{{isMysql?t('结构与索引'):t('索引')}}</span></button>
+        <button v-if="!isRedis&&(!node?.readOnly||nativeSqlInsert)" type="button" class="workbench-view-tab" :disabled="busy" :class="{active:tab==='structure'}" :aria-pressed="tab==='structure'" @click="changeTab('structure')"><UiIcon name="columns"/><span>{{isMysql?t('结构与索引'):t('索引')}}</span></button>
         <button v-if="isRedis" type="button" class="workbench-view-tab" :disabled="busy" :class="{active:tab==='console'}" :aria-pressed="tab==='console'" @click="changeTab('console')"><UiIcon name="terminal"/><span>{{t('命令台')}}</span></button>
         <UiToolButton v-if="session.kind==='mariadb'&&node?.kind==='table'" icon="history" :label="t(node.objectType==='sequence'?'序列状态':node.objectType==='system-versioned'?'历史版本':'分区')+'…'" :disabled="busy" @click="mariaObjectOpen=true"/>
       </div>
@@ -2073,6 +2086,7 @@ onBeforeUnmount(() => { disposed = true; generation++; if (inspectionTimer) clea
       <div class="editor-toolbar structure-action-toolbar ui-toolbar" role="toolbar" :aria-label="t('结构与索引')">
         <div class="ui-tool-group">
           <UiToolButton v-if="canDesignObject(session.kind,node)" icon="table" variant="primary" :label="t(isMongo?'设计集合':'设计表')" :disabled="busy||session.transaction||gridDirty" @click="emit('designObject')"/>
+          <UiToolButton v-if="nativeSqlInsert" icon="view" :label="t('原生结构审阅')" :disabled="busy||!hasEntity||session.transaction||gridDirty" @click="nativeReviewOpen=true"/>
           <UiToolButton icon="refresh" :label="t('刷新结构')" :disabled="busy||!hasEntity" @click="loadStructure"/>
         </div>
         <template v-if="capabilities.graphicalIndexes">
@@ -2087,6 +2101,7 @@ onBeforeUnmount(() => { disposed = true; generation++; if (inspectionTimer) clea
         <span v-if="isMysql" class="muted-text workbench-toolbar-note" :title="t('主键：')+(primaryKeys.join(', ')||t('无（记录修改已禁用）'))">{{t('主键：')}}{{primaryKeys.join(', ')||t('无（记录修改已禁用）')}}</span>
       </div>
       <p v-if="nativeSqlInsert" class="compact-help">{{t('此引擎使用原生 SQL 管理结构；可在查询编辑器中执行经确认的 DDL。')}}</p>
+      <NativeStructureReviewDialog v-if="nativeReviewOpen&&active!==false&&isExtendedSql(session.kind)" :key="session.id+JSON.stringify(entity)" :engine="session.kind" :schema="entity.database" :entity="entity.entity" :connection="session.name" :load="readNativeReview" @close="nativeReviewOpen=false"/>
       <ResultGrid v-if="structure" :columns="structure.columns" :rows="structure.rows" :selected="selectedRow" :bson-types="isMongo ? structure.bsonTypes : undefined" :documents="isMongo ? structure.documents : undefined" @select="selectedRow = $event" />
       <div v-else class="empty-state"><strong>{{ t('选择表或集合查看结构') }}</strong><span>{{ t('从左侧资源树选择一个对象。') }}</span></div>
     </template>

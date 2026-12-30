@@ -4,10 +4,11 @@ import type { OperationContext } from './common'
 import type { NativeSqlConnection, NativeSqlResult } from '../connections/extended-sql-contract'
 import { checkAborted, databaseError, displayCell, emptyResult, MAX_BYTES, MAX_ROWS, MAX_VALUE_BYTES, page, requireWrite, resourceName, sqlRow } from './common'
 import { bindExtendedSql, inspectExtendedSql, nativePlaceholder, quoteExtendedIdentifier } from './extended-sql-policy'
+import {reviewNativeStructure} from './extended-sql-review'
 import {verifyOracleReadReferences} from './extended-sql-read-references'
 import { columnCatalogSql, compileExtendedFilter, indexCatalogSql, oracleFamily, paginateSql, postgresFamily, primaryKeySql, qualified, scalarEditableType, schemaCatalogSql, tableCatalogSql, type NativeMetadata, type NativeMetadataColumn, type NativeMetadataIndex, type SqlPlan } from './extended-sql-dialect'
 
-export const extendedSqlActions=['mysql.query','mysql.browse','mysql.structure','mysql.inspect','mysql.insert','mysql.insertBatch','mysql.update','mysql.updateBatch','mysql.delete','mysql.deleteBatch','mysql.import','mysql.begin','mysql.commit','mysql.rollback'] as const
+export const extendedSqlActions=['nativeSql.structureReview','mysql.query','mysql.browse','mysql.structure','mysql.inspect','mysql.insert','mysql.insertBatch','mysql.update','mysql.updateBatch','mysql.delete','mysql.deleteBatch','mysql.import','mysql.begin','mysql.commit','mysql.rollback'] as const
 export const extendedWriteActions=new Set<string>(['mysql.insert','mysql.insertBatch','mysql.update','mysql.updateBatch','mysql.delete','mysql.deleteBatch','mysql.import','mysql.begin','mysql.commit'])
 const text=(v:unknown)=>v===null||v===undefined?'':String(v)
 const bool=(v:unknown)=>v===true||v===1||v==='1'||v==='YES'||v==='Y'
@@ -232,6 +233,10 @@ export class ExtendedSqlOperations {
     if(op.action==='mysql.query')return this.userQuery(op,context)
     if(!('database' in op)||!('entity' in op))throw Error('INVALID_OPERATION: 不支持此操作')
     const schema=this.schema(op.database),entity=resourceName(op.entity)
+    if(op.action==='nativeSql.structureReview'){
+      if(this.transaction)throw Error('TRANSACTION_ACTIVE: 请先结束当前事务')
+      return this.read(async()=>({columns:[],rows:[],nativeStructureReview:await reviewNativeStructure(this.kind,await this.structure(schema,entity,signal),(sql,parameters)=>this.query(sql,parameters,signal,2000))}))
+    }
     if(op.action==='mysql.structure')return this.read(async()=>this.structureResult(await this.structure(schema,entity,signal)))
     if(op.action==='mysql.inspect')return this.inspect(schema,entity,signal)
     if(op.action==='mysql.browse')return this.browse(op,signal)
@@ -377,7 +382,8 @@ export class ExtendedSqlOperations {
           if(!result.truncated&&typeof result.rows[0]?.[0]==='string'){definition=result.rows[0][0];definitionNote='服务器返回的视图定义；其他对象属性需单独检查。'}
         }catch(error){checkAborted(signal);if(this.disconnected)throw error}
       }
-      if(!definition){
+      if(!definition&&meta.tableType==='view')definitionNote='当前账户无法读取视图定义；请使用原生目录核对，不生成替代建表脚本。'
+      if(!definition&&meta.tableType==='table'){
         const columns=meta.columns.map(c=>'  '+quoteExtendedIdentifier(this.kind,c.name)+' '+c.type+(c.nullable?'':' NOT NULL'))
         if(meta.primaryKeys.length)columns.push('  PRIMARY KEY ('+meta.primaryKeys.map(k=>quoteExtendedIdentifier(this.kind,k)).join(', ')+')')
         definition='-- Metadata summary; not a complete reconstruction script.\nCREATE TABLE '+qualified(this.kind,schema,entity)+' (\n'+columns.join(',\n')+'\n);'
