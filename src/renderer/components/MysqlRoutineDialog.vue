@@ -14,6 +14,10 @@ const engine=props.session.kind as MysqlAdvancedEngine,clone=<T,>(value:T):T=>JS
 const catalog=ref<MysqlRoutinePage>(),at=ref(0),baseline=ref<MysqlRoutineSnapshot>(),arguments_=ref<MysqlRoutineArgument[]>([]),initial=ref('[]')
 const tab=ref<'parameters'|'preview'|'original'|'results'>('parameters'),result=ref<MysqlRoutineCallResult>(),setIndex=ref(0),limit=ref(100)
 const busy=ref(false),running=ref(false),stopping=ref(false),requiresRefresh=ref(false),error=ref(''),message=ref(''),writable=ref(props.session.writable)
+const sessionId=props.session.id,scopeDatabase=props.database
+let disposed=false
+const current=()=>!disposed&&props.session.id===sessionId&&props.database===scopeDatabase
+const requested=ref('')
 const kinds:MysqlRoutineArgumentKind[]=['text','integer','decimal','boolean','json','base64','null']
 const labels:Record<MysqlRoutineArgumentKind,string>={text:'文本',integer:'整数',decimal:'精确数值',boolean:'布尔值',json:'JSON',base64:'Base64',null:'NULL'}
 watch(()=>props.session.writable,v=>{writable.value=v})
@@ -24,54 +28,59 @@ const preview=computed(()=>{
  try{return {sql:mysqlRoutinePreview(engine,{action:'mysql.routineCall',database:props.database,entity:baseline.value.name,baseline:baseline.value,arguments:arguments_.value}),error:''}}
  catch(e){return {sql:'',error:displayOperationError(e)}}
 })
-const canRun=computed(()=>!busy.value&&!requiresRefresh.value&&writable.value&&!props.session.transaction&&!!baseline.value&&!!preview.value.sql&&Number.isInteger(limit.value)&&limit.value>=1&&limit.value<=500)
+const canRun=computed(()=>!busy.value&&!!catalog.value&&!requiresRefresh.value&&writable.value&&!props.session.transaction&&!!baseline.value&&!!preview.value.sql&&Number.isInteger(limit.value)&&limit.value>=1&&limit.value<=500)
 function discard(){return !dirty.value||window.confirm(t('切换存储过程将放弃当前输入参数。'))}
 async function work(fn:()=>Promise<void>){
- if(busy.value)return
+ if(busy.value||!current())return
  busy.value=true;emit('busyChange',true);error.value='';message.value=''
- try{await fn()}catch(e){if(!isConfirmationCancelled(e)){error.value=displayOperationError(e);if(/SESSION_CLOSED:|连接已断开/.test(error.value))emit('disconnect')}}
- finally{busy.value=false;running.value=false;stopping.value=false;emit('busyChange',false)}
+ try{await fn()}catch(e){if(current()&&!isConfirmationCancelled(e)){error.value=displayOperationError(e);if(/SESSION_CLOSED:|连接已断开/.test(error.value))emit('disconnect')}}
+ finally{if(current()){busy.value=false;running.value=false;stopping.value=false;emit('busyChange',false)}}
 }
-async function list(){const r=await window.dbex.execute(props.session.id,{action:'mysql.routineList',database:props.database,offset:at.value});catalog.value=r.mysqlRoutines}
+async function list(){catalog.value=undefined;const r=await window.dbex.execute(sessionId,{action:'mysql.routineList',database:scopeDatabase,offset:at.value});if(!current())return;if(r.disconnected){emit('disconnect');return}if(!r.mysqlRoutines)throw Error('MYSQL_ADVANCED: 需要读取存储过程完整定义后才能执行');catalog.value=r.mysqlRoutines}
 async function load(name:string){
- const r=await window.dbex.execute(props.session.id,{action:'mysql.routineLoad',database:props.database,entity:name})
- if(!r.mysqlRoutine)throw Error('MYSQL_ADVANCED: 需要读取存储过程完整定义后才能执行')
+ requested.value=name;requiresRefresh.value=true;result.value=undefined;setIndex.value=0
+ const r=await window.dbex.execute(sessionId,{action:'mysql.routineLoad',database:scopeDatabase,entity:name})
+ if(!current())return
+ if(r.disconnected){emit('disconnect');return}
+ if(!r.mysqlRoutine||r.mysqlRoutine.engine!==engine||r.mysqlRoutine.database!==scopeDatabase||r.mysqlRoutine.name!==name)throw Error('MYSQL_ADVANCED: 需要读取存储过程完整定义后才能执行')
  baseline.value=r.mysqlRoutine;arguments_.value=r.mysqlRoutine.parameters.map(defaultMysqlRoutineArgument);initial.value=JSON.stringify(arguments_.value);result.value=undefined;requiresRefresh.value=false;setIndex.value=0;tab.value='parameters'
 }
 function select(name:string){if(!busy.value&&discard())void work(()=>load(name))}
 function page(next:number){if(busy.value)return;at.value=next;void work(list)}
-function refresh(){if(!busy.value&&discard())void work(async()=>{await list();if(baseline.value)await load(baseline.value.name)})}
+function refresh(){if(!busy.value&&discard())void work(async()=>{await list();const name=requested.value||baseline.value?.name;if(name)await load(name)})}
 function changeKind(index:number,kind:MysqlRoutineArgumentKind){
- if(busy.value||baseline.value?.parameters[index]?.mode==='OUT')return
+ if(busy.value||requiresRefresh.value||baseline.value?.parameters[index]?.mode==='OUT')return
  const previous=arguments_.value[index]
  arguments_.value[index]=kind==='null'?{kind}:{kind,value:kind==='boolean'?'false':kind==='json'?'null':kind==='integer'||kind==='decimal'?'0':previous?.kind==='text'||previous?.kind==='base64'?previous.value||'':''}
 }
-async function unlock(){await work(async()=>{const s=await window.dbex.setWriteAccess(props.session.id,true);writable.value=s.writable;emit('session',s)})}
+async function unlock(){if(props.session.transaction)return;await work(async()=>{const s=await window.dbex.setWriteAccess(sessionId,true);if(current()){writable.value=s.writable;emit('session',s)}})}
 async function run(){
  if(!canRun.value||!baseline.value)return
  await work(async()=>{
   running.value=true;result.value=undefined
   const s=clone(baseline.value!)
   try{
-   const response=await window.dbex.execute(props.session.id,{action:'mysql.routineCall',database:props.database,entity:s.name,baseline:s,arguments:clone(arguments_.value),limit:limit.value,confirmed:true})
+   const response=await window.dbex.execute(sessionId,{action:'mysql.routineCall',database:scopeDatabase,entity:s.name,baseline:s,arguments:clone(arguments_.value),limit:limit.value,confirmed:true})
+   if(!current())return
+   if(response.disconnected){emit('disconnect');return}
    if(!response.mysqlRoutineResult)throw Error('MYSQL_ADVANCED: 无法读取存储过程执行结果')
    result.value=response.mysqlRoutineResult;setIndex.value=0;tab.value='results';message.value=t('存储过程已执行')
   }catch(e){if(!isConfirmationCancelled(e))requiresRefresh.value=true;throw e}
-  finally{running.value=false;emit('changed')}
+  finally{if(current()){running.value=false;emit('changed')}}
  })
 }
 async function stop(){
  if(!running.value||stopping.value)return
  stopping.value=true
- try{if(!await window.dbex.cancelQuery(props.session.id)){stopping.value=false;message.value=t('当前执行已结束或尚未开始。')}}catch(e){error.value=displayOperationError(e);stopping.value=false}
+ try{if(!await window.dbex.cancelQuery(sessionId)){stopping.value=false;message.value=t('当前执行已结束或尚未开始。')}}catch(e){error.value=displayOperationError(e);stopping.value=false}
 }
 function exactCell(row:number,field:string){const set=selectedSet.value,v=set?.rawRows?.[row]?.[field];return v===null?'NULL':v===undefined?set?.rows[row]?.[field]:String(v)}
 function close(){if(!busy.value&&discard())emit('close')}
-onMounted(()=>void work(async()=>{await list();if(props.entity)await load(props.entity)}))
-onBeforeUnmount(()=>emit('busyChange',false))
+onMounted(()=>void work(async()=>{await list();if(current()&&props.entity)await load(props.entity)}))
+onBeforeUnmount(()=>{disposed=true;emit('busyChange',false)})
 </script>
 <template>
- <Teleport to="body"><div class="modal-backdrop" @keydown.esc.stop="close"><section v-designer-dialog class="dialog object-designer-dialog mysql-routine-dialog" role="dialog" aria-modal="true" :aria-label="t('执行存储过程')">
+ <Teleport to="body"><div class="modal-backdrop" @keydown.esc.stop="!$event.isComposing&&close()"><section v-designer-dialog class="dialog object-designer-dialog mysql-routine-dialog" role="dialog" aria-modal="true" :aria-label="t('执行存储过程')">
   <header class="dialog-header"><div><span class="eyebrow">{{session.name}} / {{database}} · {{session.kind}}</span><h2>{{t('执行存储过程')}}<span v-if="baseline"> — {{baseline.name}}</span></h2></div><DesignerWindowControls/><button class="icon-button" :disabled="busy" :aria-label="t('关闭')" @click="close">×</button></header>
   <div class="routine-workspace">
    <aside class="routine-catalog" :aria-label="t('存储过程列表')"><div class="routine-tools"><strong>{{t('存储过程列表')}}</strong><span class="toolbar-spacer"/><button class="btn secondary small" :disabled="busy" :aria-label="t('刷新存储过程列表')" @click="work(list)">↻</button></div><div class="routine-object-list"><button v-for="item in catalog?.items||[]" :key="item.name" class="routine-object" :class="{active:baseline?.name===item.name}" :disabled="busy" @click="select(item.name)"><span>{{item.name}}</span><small>{{item.security}} · {{item.dataAccess}}</small></button><p v-if="catalog&&!catalog.items.length" class="helper">{{t('此页没有存储过程。')}}</p></div><div class="routine-pager"><button class="btn secondary small" :disabled="busy||at===0" @click="page(Math.max(0,at-200))">{{t('上一页')}}</button><span>{{Math.floor(at/200)+1}}</span><button class="btn secondary small" :disabled="busy||catalog?.nextOffset===undefined" @click="page(catalog!.nextOffset!)">{{t('下一页')}}</button></div></aside>
@@ -87,7 +96,7 @@ onBeforeUnmount(()=>emit('busyChange',false))
      <template v-else-if="tab==='parameters'">
       <div class="routine-context"><span>DEFINER: {{baseline.definer}}</span><span>{{t('安全模式')}}: {{baseline.security}}</span><span>{{t('数据访问')}}: {{baseline.dataAccess}}</span></div>
       <p class="helper">{{t('IN 和 INOUT 使用类型化绑定值；OUT 由服务器返回。NULL 与空文本分别处理。')}}</p>
-      <div class="routine-parameter-table"><table><thead><tr><th>#</th><th>{{t('参数名称')}}</th><th>{{t('参数方向')}}</th><th>{{t('原生类型')}}</th><th>{{t('输入类型')}}</th><th>{{t('参数值')}}</th></tr></thead><tbody><tr v-for="(parameter,index) in baseline.parameters" :key="parameter.ordinal"><td>{{parameter.ordinal}}</td><th>{{parameter.name}}</th><td>{{parameter.mode}}</td><td>{{parameter.type}}</td><td><select :value="arguments_[index]?.kind" :disabled="busy||parameter.mode==='OUT'" :aria-label="t('输入类型')+' '+parameter.name" @change="changeKind(index,($event.target as HTMLSelectElement).value as MysqlRoutineArgumentKind)"><option v-for="kind in kinds" :key="kind" :value="kind">{{t(labels[kind])}}</option></select></td><td><span v-if="parameter.mode==='OUT'" class="helper">{{t('执行后返回')}}</span><span v-else-if="arguments_[index]?.kind==='null'" class="routine-null">NULL</span><select v-else-if="arguments_[index]?.kind==='boolean'" v-model="arguments_[index]!.value" :disabled="busy" :aria-label="t('参数值')+' '+parameter.name"><option value="true">true</option><option value="false">false</option></select><textarea v-else v-model="arguments_[index]!.value" rows="2" spellcheck="false" :disabled="busy" :aria-label="t('参数值')+' '+parameter.name"/></td></tr></tbody></table><p v-if="!baseline.parameters.length" class="helper">{{t('此存储过程没有参数。')}}</p></div>
+      <div class="routine-parameter-table"><table><thead><tr><th>#</th><th>{{t('参数名称')}}</th><th>{{t('参数方向')}}</th><th>{{t('原生类型')}}</th><th>{{t('输入类型')}}</th><th>{{t('参数值')}}</th></tr></thead><tbody><tr v-for="(parameter,index) in baseline.parameters" :key="parameter.ordinal"><td>{{parameter.ordinal}}</td><th>{{parameter.name}}</th><td>{{parameter.mode}}</td><td>{{parameter.type}}</td><td><select :value="arguments_[index]?.kind" :disabled="busy||requiresRefresh||parameter.mode==='OUT'" :aria-label="t('输入类型')+' '+parameter.name" @change="changeKind(index,($event.target as HTMLSelectElement).value as MysqlRoutineArgumentKind)"><option v-for="kind in kinds" :key="kind" :value="kind">{{t(labels[kind])}}</option></select></td><td><span v-if="parameter.mode==='OUT'" class="helper">{{t('执行后返回')}}</span><span v-else-if="arguments_[index]?.kind==='null'" class="routine-null">NULL</span><select v-else-if="arguments_[index]?.kind==='boolean'" v-model="arguments_[index]!.value" :disabled="busy" :aria-label="t('参数值')+' '+parameter.name"><option value="true">true</option><option value="false">false</option></select><textarea v-else v-model="arguments_[index]!.value" rows="2" spellcheck="false" :disabled="busy" :aria-label="t('参数值')+' '+parameter.name"/></td></tr></tbody></table><p v-if="!baseline.parameters.length" class="helper">{{t('此存储过程没有参数。')}}</p></div>
       <p v-if="preview.error" class="inline-message error">{{localize(preview.error)}}</p>
       <label class="field routine-row-limit">{{t('每个结果集预览行数')}}<input v-model.number="limit" type="number" min="1" max="500" :disabled="busy" :aria-label="t('每个结果集预览行数')"/></label>
       <p class="helper">{{t('最多显示 20 个结果集、合计 500 行；达到预览上限后仍等待原生执行完成。')}}</p>

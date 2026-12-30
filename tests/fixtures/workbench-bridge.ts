@@ -200,7 +200,7 @@ export async function installBridge(page: Page) {
           return {columns:[],rows:[],queryReadOnly:true,chAccountPage:{current:'default',kind:op.kind,accounts}}
         }
         if(op.action==='clickhouse.accountDetail'){
-          const protectedAccount=op.target.name==='default',account={...op.target,id:'22222222-2222-3333-4444-555555555555',storage:protectedAccount?'users_xml':'local_directory',protected:protectedAccount}
+          const protectedAccount=op.target.name==='default',account={...op.target,id:protectedAccount?'11111111-2222-3333-4444-555555555555':op.target.kind==='role'?'33333333-2222-3333-4444-555555555555':'22222222-2222-3333-4444-555555555555',storage:protectedAccount?'users_xml':'local_directory',protected:protectedAccount}
           return {columns:[],rows:[],queryReadOnly:true,chAccountSnapshot:{account,authTypes:op.target.kind==='user'?['sha256_password']:[],hostIps:[],hostNames:[],hostRegex:[],hostLike:[],granted:[{role:'reporting',default:false,admin:false}],members:[],privileges:[],revision:'e'.repeat(64),editable:!protectedAccount,passwordEditable:!protectedAccount&&op.target.kind==='user'}}
         }
         if(op.action==='clickhouse.changeAccount')return {columns:[],rows:[],affectedRows:1,message:'ClickHouse 用户或角色操作已提交'}

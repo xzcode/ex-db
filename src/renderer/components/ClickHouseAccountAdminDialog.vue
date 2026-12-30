@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import {computed,onMounted,onBeforeUnmount,ref} from 'vue'
+import {useDialogFocus} from '../dialog-focus'
+import UiIcon from './UiIcon.vue'
 import {t,localize} from '../i18n'
 import {displayOperationError} from '../../shared/confirmation-cancel'
 import {normalizeChAccountChange,chAccountSql,chIdentity,chPrivileges,type ChAccountPage,type ChAccountSnapshot,type ChAccountChange,type ChPrincipal,type ChAccountKind,type ChScopedPrivilege} from '../../shared/clickhouse-account-admin'
@@ -8,8 +10,11 @@ const props=defineProps<{session:SessionInfo;databases:string[]}>()
 const emit=defineEmits<{close:[];session:[session:SessionInfo];busyChange:[value:boolean];disconnect:[]}>()
 const kind=ref<ChAccountKind>('user'),search=ref(''),appliedSearch=ref(''),offset=ref(0),page=ref<ChAccountPage>(),detail=ref<ChAccountSnapshot>(),busy=ref(false),stale=ref(false),error=ref(''),notice=ref('')
 const mode=ref<ChAccountChange['mode']|''>(''),name=ref(''),password=ref(''),again=ref(''),typed=ref(''),host=ref<'LOCAL'|'ANY'>('LOCAL'),role=ref(''),defaults=ref<string[]>([]),database=ref(''),table=ref(''),privileges=ref<ChScopedPrivilege[]>([]),reviewed=ref(false)
+const root=ref<HTMLElement>(),sessionId=props.session.id
+useDialogFocus(root,()=>root.value?.querySelector<HTMLInputElement>('input[aria-label]:not(:disabled)')||undefined)
+const current=()=>!disposed&&props.session.id===sessionId
 let disposed=false
-const baseWrite=computed(()=>!!page.value&&props.session.writable&&!props.session.transaction&&!busy.value&&!stale.value)
+const baseWrite=computed(()=>!!page.value&&page.value.kind===kind.value&&props.session.writable&&!props.session.transaction&&!busy.value&&!stale.value)
 const canEdit=computed(()=>baseWrite.value&&!!detail.value?.editable)
 const needsPassword=computed(()=>mode.value==='createUser'||mode.value==='password')
 const needsHost=computed(()=>mode.value==='createUser'||mode.value==='host')
@@ -26,29 +31,29 @@ const request=computed<ChAccountChange|undefined>(()=>{
 })
 const preview=computed(()=>reviewed.value&&request.value?chAccountSql(request.value):'')
 function clear(){mode.value='';name.value='';password.value='';again.value='';typed.value='';host.value='LOCAL';role.value='';defaults.value=[];database.value='';table.value='';privileges.value=[];reviewed.value=false}
-async function task(fn:()=>Promise<void>){if(busy.value||disposed)return;busy.value=true;error.value='';emit('busyChange',true);try{await fn()}catch(e){if(!disposed)error.value=displayOperationError(e)}finally{if(!disposed){busy.value=false;emit('busyChange',false)}}}
-async function load(next=0,q=search.value){await task(async()=>{clear();detail.value=undefined;page.value=undefined;const result=await window.dbex.execute(props.session.id,{action:'clickhouse.accountCatalog',kind:kind.value,search:q,offset:next});if(disposed)return;if(!result.chAccountPage)throw Error('CH_ACCOUNT: 无法完整读取账户或权限信息');page.value=result.chAccountPage;offset.value=next;appliedSearch.value=q;stale.value=false})}
-async function inspect(p:ChPrincipal){await task(async()=>{clear();detail.value=undefined;const result=await window.dbex.execute(props.session.id,{action:'clickhouse.accountDetail',target:{kind:p.kind,name:p.name}});if(disposed)return;if(!result.chAccountSnapshot)throw Error('CH_ACCOUNT: 无法完整读取账户或权限信息');detail.value=result.chAccountSnapshot;notice.value=''})}
-function changeKind(v:ChAccountKind){kind.value=v;search.value='';void load()}
+async function task(fn:()=>Promise<void>){if(busy.value||!current())return;busy.value=true;error.value='';emit('busyChange',true);try{await fn()}catch(e){if(current())error.value=displayOperationError(e)}finally{if(current()){busy.value=false;emit('busyChange',false)}}}
+async function load(next=0,q=search.value){await task(async()=>{clear();detail.value=undefined;page.value=undefined;stale.value=true;notice.value='';offset.value=next;appliedSearch.value=q;search.value=q;const result=await window.dbex.execute(sessionId,{action:'clickhouse.accountCatalog',kind:kind.value,search:q,offset:next});if(!current())return;if(result.disconnected){emit('disconnect');return}if(!result.chAccountPage||result.chAccountPage.kind!==kind.value)throw Error('CH_ACCOUNT: 无法完整读取账户或权限信息');page.value=result.chAccountPage;offset.value=next;appliedSearch.value=q;stale.value=false})}
+async function inspect(p:ChPrincipal){await task(async()=>{clear();detail.value=undefined;const result=await window.dbex.execute(sessionId,{action:'clickhouse.accountDetail',target:{kind:p.kind,name:p.name}});if(!current())return;if(result.disconnected){emit('disconnect');return}if(!result.chAccountSnapshot||result.chAccountSnapshot.account.name!==p.name||result.chAccountSnapshot.account.kind!==p.kind||('id' in p&&result.chAccountSnapshot.account.id!==p.id))throw Error('CH_ACCOUNT: 无法完整读取账户或权限信息');detail.value=result.chAccountSnapshot;notice.value=''})}
+function changeKind(v:ChAccountKind){if(busy.value||kind.value===v)return;kind.value=v;search.value='';void load()}
 function start(v:ChAccountChange['mode'],name?:string){if(!(v==='createUser'||v==='createRole'?baseWrite.value:canEdit.value))return;clear();mode.value=v;role.value=name||'';if(v==='defaultRoles')defaults.value=detail.value?.granted.filter(r=>r.default).map(r=>r.role)||[];notice.value=''}
 function toggleRole(name:string,checked:boolean){defaults.value=checked?[...defaults.value.filter(v=>v!==name),name]:defaults.value.filter(v=>v!==name);reviewed.value=false}
 function togglePrivilege(p:ChScopedPrivilege,checked:boolean){privileges.value=checked?[...privileges.value.filter(v=>v!==p),p]:privileges.value.filter(v=>v!==p);reviewed.value=false}
-async function unlock(){await task(async()=>{const session=await window.dbex.setWriteAccess(props.session.id,!props.session.writable);if(!disposed){emit('session',session);clear()}})}
-async function submit(){const change=request.value;if(!change||!reviewed.value)return;await task(async()=>{try{const result=await window.dbex.execute(props.session.id,{action:'clickhouse.changeAccount',change:JSON.parse(JSON.stringify(change)),confirmed:true});if(disposed)return;clear();detail.value=undefined;stale.value=true;if(result.disconnected){emit('disconnect');return}notice.value=t('ClickHouse 用户或角色操作已提交')+' · '+t('请刷新账户列表后继续')}catch(e){if(displayOperationError(e)){clear();detail.value=undefined;stale.value=true;throw e}}})}
+async function unlock(){if(props.session.transaction)return;await task(async()=>{const session=await window.dbex.setWriteAccess(sessionId,!props.session.writable);if(current()){emit('session',session);clear()}})}
+async function submit(){const change=request.value;if(!change||!reviewed.value)return;await task(async()=>{try{const result=await window.dbex.execute(sessionId,{action:'clickhouse.changeAccount',change:JSON.parse(JSON.stringify(change)),confirmed:true});if(!current())return;clear();detail.value=undefined;stale.value=true;if(result.disconnected){emit('disconnect');return}notice.value=t('ClickHouse 用户或角色操作已提交')+' · '+t('请刷新账户列表后继续')}catch(e){if(displayOperationError(e)){clear();detail.value=undefined;stale.value=true;throw e}}})}
 function close(){if(!busy.value){clear();emit('close')}}
 onMounted(()=>void load())
 onBeforeUnmount(()=>{disposed=true;clear();emit('busyChange',false)})
 </script>
 <template>
-<Teleport to="body"><div class="modal-backdrop" @keydown.esc.stop="close"><section class="dialog ch-account-dialog" role="dialog" aria-modal="true" :aria-label="t('用户与权限')">
-<header class="dialog-header"><div><span class="eyebrow">{{session.name}} · {{session.displayHost}}</span><h2>{{t('用户与权限')}} · ClickHouse</h2></div><button class="icon-button" :aria-label="t('关闭')" :disabled="busy" @click="close">×</button></header>
+<Teleport to="body"><div class="modal-backdrop" @keydown.esc.stop="!$event.isComposing&&close()"><section ref="root" class="dialog ch-account-dialog" role="dialog" aria-modal="true" :aria-label="t('用户与权限')">
+<header class="dialog-header"><UiIcon name="users"/><div class="admin-title"><span class="eyebrow">{{session.name}} · {{session.displayHost}}</span><h2>{{t('用户与权限')}} · ClickHouse</h2></div><button class="icon-button" :aria-label="t('关闭')" :disabled="busy" @click="close">×</button></header>
 <div class="editor-toolbar"><span v-if="page">{{t('当前登录账户')}}: {{page.current}}</span><span class="toolbar-spacer"/><button class="btn secondary small" :disabled="!baseWrite" @click="start('createUser')">{{t('创建用户')}}</button><button class="btn secondary small" :disabled="!baseWrite" @click="start('createRole')">{{t('创建角色')}}</button><button class="btn secondary small" :disabled="busy||session.transaction" @click="unlock">{{t(session.writable?'写入已启用':'只读 · 启用写入')}}</button></div>
 <p class="compact-help">{{t('仅管理本地 SQL 账户；配置文件身份和当前登录身份受保护。不执行集群级权限变更。')}}</p>
 <p v-if="error" role="alert" class="inline-message error">{{localize(error)}}</p><p v-if="notice" class="inline-message notice">{{notice}}</p><p v-if="stale" class="inline-message notice">{{t('请刷新账户列表后继续')}}</p>
 <div class="ch-account-body"><section class="ch-account-list">
 <div class="editor-toolbar"><button class="btn secondary small" :class="{selected:kind==='user'}" :disabled="busy" @click="changeKind('user')">{{t('用户')}}</button><button class="btn secondary small" :class="{selected:kind==='role'}" :disabled="busy" @click="changeKind('role')">{{t('角色')}}</button></div>
 <div class="editor-toolbar"><input v-model="search" :aria-label="t('搜索')" :disabled="busy" @keydown.enter.prevent="load()"/><button class="btn secondary small" :disabled="busy" @click="load()">{{t('搜索')}}</button><button class="btn secondary small" :disabled="busy" @click="load(offset,appliedSearch)">{{t('刷新')}}</button></div>
-<div class="ch-account-table"><table><thead><tr><th>{{t('账户名称')}}</th><th>Storage</th></tr></thead><tbody><tr v-for="r in page?.accounts||[]" :key="r.id" :class="{selected:detail?.account.id===r.id}" tabindex="0" @click="!busy&&inspect(r)" @keydown.enter="!busy&&inspect(r)"><td>{{r.name}} <span v-if="r.protected" class="muted-text">· {{t('受保护')}}</span></td><td>{{r.storage}}</td></tr></tbody></table></div>
+<p v-if="page" class="admin-page-status">{{t('本页账户')}}: {{page.accounts.length}}<span v-if="appliedSearch"> · {{appliedSearch}}</span></p><div class="ch-account-table"><table><thead><tr><th>{{t('账户名称')}}</th><th>Storage</th></tr></thead><tbody><tr v-for="r in page?.accounts||[]" :key="r.id" :class="{selected:detail?.account.id===r.id}" tabindex="0" @click="!busy&&inspect(r)" :aria-selected="detail?.account.id===r.id" @keydown.enter.self="!$event.isComposing&&!busy&&inspect(r)" @keydown.space.self.prevent="!busy&&inspect(r)"><td>{{r.name}} <span v-if="r.protected" class="muted-text">· {{t('受保护')}}</span></td><td>{{r.storage}}</td></tr></tbody></table></div>
 <div class="editor-toolbar"><span>{{page?.accounts.length?offset+1:0}}–{{offset+(page?.accounts.length||0)}}</span><span class="toolbar-spacer"/><button class="btn secondary small" :disabled="busy||offset===0" @click="load(Math.max(0,offset-100),appliedSearch)">{{t('上一页')}}</button><button class="btn secondary small" :disabled="busy||page?.nextOffset===undefined" @click="load(page?.nextOffset,appliedSearch)">{{t('下一页')}}</button></div></section>
 <section class="ch-account-details"><section v-if="mode" class="ch-section ch-account-editor" @input="reviewed=false" @change="reviewed=false"><h3>{{t(labels[mode])}}</h3>
 <label v-if="mode==='createUser'||mode==='createRole'" class="field">{{t('账户名称')}}<input v-model="name" :aria-label="t('账户名称')" :disabled="busy"/></label><p v-else>{{selectedIdentity}}</p>
@@ -71,5 +76,12 @@ onBeforeUnmount(()=>{disposed=true;clear();emit('busyChange',false)})
 </section></div></Teleport>
 </template>
 <style scoped>
+.ch-account-dialog .dialog-header{padding:12px 16px;gap:8px;background:var(--panel-raised)}
+.admin-title{flex:1;min-width:0}.admin-title h2{font-size:16px}
+.ch-account-dialog .editor-toolbar{flex-wrap:wrap;gap:6px}
+.admin-page-status{padding:5px 8px;margin:0;background:var(--panel-raised);font-size:12px;color:var(--muted);border-bottom:1px solid var(--border)}
+.ch-account-dialog tbody tr:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.ch-account-dialog tbody tr[aria-selected=true]{background:var(--selected)}
+
 .ch-account-dialog{width:min(1180px,96vw);height:min(880px,94vh);display:flex;flex-direction:column;overflow:hidden}.ch-account-body{display:grid;grid-template-columns:34% minmax(0,1fr);flex:1;min-height:0;overflow:hidden}.ch-account-list{display:flex;flex-direction:column;min-height:0;border-inline-end:1px solid var(--border)}.ch-account-list input{min-width:60px;flex:1}.ch-account-table{flex:1;min-height:0;overflow:auto}.ch-account-table table{width:100%;border-collapse:collapse;font-size:12px}.ch-account-table td,.ch-account-table th{padding:8px;border-bottom:1px solid var(--border);text-align:start;overflow-wrap:anywhere}.ch-account-table tbody tr{cursor:pointer}.ch-account-table tr.selected{background:var(--selected)}.ch-account-details{overflow:auto;display:flex;flex-direction:column;gap:8px;padding:8px 12px;font-size:12px}.ch-account-details .editor-toolbar{flex-wrap:wrap}.ch-section{border:1px solid var(--border);padding:8px;flex:none}.ch-section h3{font-size:13px;margin:5px 0 8px}.ch-section pre{white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;background:var(--input);padding:8px;max-height:240px;overflow:auto}.ch-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 </style>

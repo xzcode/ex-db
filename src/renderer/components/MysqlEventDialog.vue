@@ -11,65 +11,93 @@ const props=defineProps<{session:SessionInfo;database:string;entity?:string}>()
 const emit=defineEmits<{close:[];session:[session:SessionInfo];changed:[];busyChange:[busy:boolean];disconnect:[]}>()
 const engine=props.session.kind as MysqlAdvancedEngine,clone=<T,>(value:T):T=>JSON.parse(JSON.stringify(value))
 const catalog=ref<MysqlEventPage>(),at=ref(0),baseline=ref<MysqlEventSnapshot>(),draft=ref<MysqlEventDraft>(newMysqlEventDraft()),initial=ref(JSON.stringify(draft.value)),tab=ref<'properties'|'body'|'preview'|'original'>('properties')
+const sessionId=props.session.id,scopeDatabase=props.database
+let disposed=false
+const current=()=>!disposed&&props.session.id===sessionId&&props.database===scopeDatabase
+const stale=ref(false),requested=ref(''),search=ref(''),statusFilter=ref('all')
+const visibleEvents=computed(()=>(catalog.value?.items||[]).filter(item=>(statusFilter.value==='all'||item.status===statusFilter.value)&&[item.name,item.definer,item.eventType].some(v=>v.toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase()))))
 const busy=ref(false),error=ref(''),message=ref(''),typedName=ref(''),writable=ref(props.session.writable)
 watch(()=>props.session.writable,v=>{writable.value=v})
 const dirty=computed(()=>JSON.stringify(draft.value)!==initial.value)
 const plan=computed(()=>{try{return {sql:mysqlAdvancedPreview(engine,{action:'mysql.eventSave',database:props.database,draft:draft.value,baseline:baseline.value,timeZone:catalog.value?.timeZone}),error:''}}catch(e){return {sql:'',error:displayOperationError(e)}}})
-const editable=computed(()=>!busy.value&&(!baseline.value||baseline.value.editable))
-const canWrite=computed(()=>!busy.value&&writable.value&&!props.session.transaction)
-const canSave=computed(()=>canWrite.value&&!!plan.value.sql&&(baseline.value?dirty.value:!!catalog.value?.timeZone))
+const editable=computed(()=>!busy.value&&!stale.value&&(!baseline.value||baseline.value.editable))
+const canWrite=computed(()=>!busy.value&&!stale.value&&!!catalog.value&&writable.value&&!props.session.transaction)
+const canSave=computed(()=>canWrite.value&&editable.value&&!!plan.value.sql&&(baseline.value?dirty.value:!!catalog.value?.timeZone))
 const timeZone=computed(()=>baseline.value?.context.timeZone||catalog.value?.timeZone||'—')
 function discard(){return !dirty.value||window.confirm(t('切换事件将放弃尚未保存的修改。'))}
 async function work(fn:()=>Promise<void>){
- if(busy.value)return
+ if(busy.value||!current())return
  busy.value=true;emit('busyChange',true);error.value='';message.value=''
- try{await fn()}catch(e){if(!isConfirmationCancelled(e)){error.value=displayOperationError(e);if(/SESSION_CLOSED:|连接已断开/.test(error.value))emit('disconnect')}}finally{busy.value=false;emit('busyChange',false)}
+ try{await fn()}catch(e){if(current()&&!isConfirmationCancelled(e)){error.value=displayOperationError(e);if(/SESSION_CLOSED:|连接已断开/.test(error.value))emit('disconnect')}}finally{if(current()){busy.value=false;emit('busyChange',false)}}
 }
-async function list(){const r=await window.dbex.execute(props.session.id,{action:'mysql.eventList',database:props.database,offset:at.value});catalog.value=r.mysqlEvents}
+async function list(){
+ catalog.value=undefined
+ const r=await window.dbex.execute(sessionId,{action:'mysql.eventList',database:scopeDatabase,offset:at.value})
+ if(!current())return
+ if(r.disconnected){emit('disconnect');return}
+ if(!r.mysqlEvents)throw Error('MYSQL_ADVANCED: 无法完整读取事件原始定义')
+ catalog.value=r.mysqlEvents
+}
 async function load(name:string){
- const r=await window.dbex.execute(props.session.id,{action:'mysql.eventLoad',database:props.database,entity:name})
- if(!r.mysqlEvent)throw Error('MYSQL_ADVANCED: 无法完整读取事件原始定义')
- baseline.value=r.mysqlEvent;draft.value=clone(r.mysqlEvent.draft||{...newMysqlEventDraft(),name});initial.value=JSON.stringify(draft.value);typedName.value='';tab.value=r.mysqlEvent.editable?'properties':'original'
+ requested.value=name;stale.value=true;typedName.value=''
+ const r=await window.dbex.execute(sessionId,{action:'mysql.eventLoad',database:scopeDatabase,entity:name})
+ if(!current())return
+ if(r.disconnected){emit('disconnect');return}
+ const d=r.mysqlEvent
+ if(!d||d.engine!==engine||d.database!==scopeDatabase||d.name!==name)throw Error('MYSQL_ADVANCED: 无法完整读取事件原始定义')
+ baseline.value=d;draft.value=clone(d.draft||{...newMysqlEventDraft(),name});initial.value=JSON.stringify(draft.value);typedName.value='';tab.value=d.editable?'properties':'original';stale.value=false
 }
 function select(name:string){if(!busy.value&&discard())void work(()=>load(name))}
-function create(){if(busy.value||!discard())return;baseline.value=undefined;draft.value=newMysqlEventDraft();initial.value=JSON.stringify(draft.value);typedName.value='';tab.value='properties';error.value='';message.value=''}
+function create(){if(busy.value||!discard())return;requested.value='';stale.value=false;baseline.value=undefined;draft.value=newMysqlEventDraft();initial.value=JSON.stringify(draft.value);typedName.value='';tab.value='properties';error.value='';message.value=''}
 function changeSchedule(kind:string){if(!editable.value)return;draft.value.schedule=kind==='once'?{kind:'once',at:''}:{kind:'recurring',value:'1',unit:'DAY',starts:'',ends:''}}
 function datetime(value:string){return value?value.replace('T',' ')+(value.length===16?':00':''):''}
-function setTime(key:'at'|'starts'|'ends',event:Event){const v=datetime((event.target as HTMLInputElement).value);if(draft.value.schedule.kind==='once'&&key==='at')draft.value.schedule.at=v;else if(draft.value.schedule.kind==='recurring'&&key!=='at')draft.value.schedule[key]=v}
-async function unlock(){await work(async()=>{const s=await window.dbex.setWriteAccess(props.session.id,true);writable.value=s.writable;emit('session',s)})}
-async function save(){if(!canSave.value)return;await work(async()=>{
- const name=draft.value.name
- await window.dbex.execute(props.session.id,{action:'mysql.eventSave',database:props.database,draft:clone(draft.value),...(baseline.value?{baseline:clone(baseline.value)}:{timeZone:catalog.value?.timeZone}),confirmed:true})
- emit('changed');initial.value=JSON.stringify(draft.value);await list();await load(name);message.value=t('事件已保存')
-})}
-async function changeStatus(){if(!canWrite.value||!baseline.value?.manageable||!discard())return;await work(async()=>{
- const s=clone(baseline.value!)
- await window.dbex.execute(props.session.id,{action:'mysql.eventStatus',database:props.database,entity:s.name,enabled:s.status!=='ENABLED',baseline:s,confirmed:true})
- emit('changed');await list();await load(s.name);message.value=t('事件状态已更新')
-})}
-async function drop(){if(!canWrite.value||!baseline.value?.manageable||typedName.value!==baseline.value.name||!discard())return;await work(async()=>{
- const s=clone(baseline.value!)
- await window.dbex.execute(props.session.id,{action:'mysql.eventDrop',database:props.database,entity:s.name,baseline:s,typedName:typedName.value,confirmed:true})
- emit('changed');baseline.value=undefined;draft.value=newMysqlEventDraft();initial.value=JSON.stringify(draft.value);typedName.value='';tab.value='properties';await list();message.value=t('事件已删除')
-})}
-function refresh(){if(!busy.value&&discard())void work(async()=>{await list();if(baseline.value)await load(baseline.value.name)})}
+function setTime(key:'at'|'starts'|'ends',event:Event){if(!editable.value)return;const v=datetime((event.target as HTMLInputElement).value);if(draft.value.schedule.kind==='once'&&key==='at')draft.value.schedule.at=v;else if(draft.value.schedule.kind==='recurring'&&key!=='at')draft.value.schedule[key]=v}
+async function unlock(){if(props.session.transaction)return;await work(async()=>{const s=await window.dbex.setWriteAccess(sessionId,true);if(current()){writable.value=s.writable;emit('session',s)}})}
+async function save(){
+ if(!canSave.value)return
+ const payload=clone(draft.value),prior=baseline.value?clone(baseline.value):undefined
+ await work(async()=>{
+  try{const response=await window.dbex.execute(sessionId,{action:'mysql.eventSave',database:scopeDatabase,draft:payload,...(prior?{baseline:prior}:{timeZone:catalog.value?.timeZone}),confirmed:true});if(!current())return;if(response.disconnected){emit('disconnect');return}}
+  catch(e){if(current()&&!isConfirmationCancelled(e)){stale.value=true;requested.value=payload.name}throw e}
+  requested.value=payload.name;stale.value=true;initial.value=JSON.stringify(payload);emit('changed');message.value=t('事件已保存');await list();await load(payload.name)
+ })
+}
+async function changeStatus(){
+ if(!canWrite.value||!baseline.value?.manageable||!discard())return
+ const s=clone(baseline.value)
+ await work(async()=>{
+  try{const response=await window.dbex.execute(sessionId,{action:'mysql.eventStatus',database:scopeDatabase,entity:s.name,enabled:s.status!=='ENABLED',baseline:s,confirmed:true});if(!current())return;if(response.disconnected){emit('disconnect');return}}
+  catch(e){if(current()&&!isConfirmationCancelled(e)){stale.value=true;requested.value=s.name}throw e}
+  stale.value=true;requested.value=s.name;emit('changed');message.value=t('事件状态已更新');await list();await load(s.name)
+ })
+}
+async function drop(){
+ if(!canWrite.value||!baseline.value?.manageable||typedName.value!==baseline.value.name||!discard())return
+ const s=clone(baseline.value),typed=typedName.value
+ await work(async()=>{
+  try{const response=await window.dbex.execute(sessionId,{action:'mysql.eventDrop',database:scopeDatabase,entity:s.name,baseline:s,typedName:typed,confirmed:true});if(!current())return;if(response.disconnected){emit('disconnect');return}}
+  catch(e){if(current()&&!isConfirmationCancelled(e)){stale.value=true;requested.value=s.name;typedName.value=''}throw e}
+  emit('changed');requested.value='';stale.value=false;baseline.value=undefined;draft.value=newMysqlEventDraft();initial.value=JSON.stringify(draft.value);typedName.value='';tab.value='properties';message.value=t('事件已删除');await list()
+ })
+}
+function refresh(){if(!busy.value&&discard())void work(async()=>{await list();const name=requested.value||baseline.value?.name;if(name)await load(name)})}
 function page(next:number){if(busy.value)return;at.value=next;void work(list)}
 function close(){if(!busy.value&&discard())emit('close')}
-onMounted(()=>void work(async()=>{await list();if(props.entity)await load(props.entity)}))
-onBeforeUnmount(()=>emit('busyChange',false))
+onMounted(()=>void work(async()=>{await list();if(current()&&props.entity)await load(props.entity)}))
+onBeforeUnmount(()=>{disposed=true;emit('busyChange',false)})
 </script>
 <template>
- <Teleport to="body"><div class="modal-backdrop" @keydown.esc.stop="close"><section v-designer-dialog class="dialog object-designer-dialog mysql-event-dialog" role="dialog" aria-modal="true" :aria-label="t('事件管理')">
+ <Teleport to="body"><div class="modal-backdrop" @keydown.esc.stop="!$event.isComposing&&close()"><section v-designer-dialog class="dialog object-designer-dialog mysql-event-dialog" role="dialog" aria-modal="true" :aria-label="t('事件管理')">
   <header class="dialog-header"><div><span class="eyebrow">{{session.name}} / {{database}} · {{session.kind}}</span><h2>{{t('事件管理')}}<span v-if="baseline"> — {{baseline.name}}</span></h2></div><DesignerWindowControls/><button class="icon-button" :disabled="busy" :aria-label="t('关闭')" @click="close">×</button></header>
   <div class="advanced-workspace">
-   <aside class="advanced-catalog" :aria-label="t('事件列表')"><div class="advanced-tools"><button class="btn secondary small" :disabled="busy" @click="create">＋ {{t('新建事件')}}</button><button class="btn secondary small" :disabled="busy" :aria-label="t('刷新事件列表')" @click="work(list)">↻</button></div><div class="advanced-object-list"><button v-for="item in catalog?.items||[]" :key="item.name" class="advanced-object" :class="{active:baseline?.name===item.name}" :disabled="busy" @click="select(item.name)"><span>{{item.name}}</span><small>{{item.status}} · {{item.eventType}}</small></button><p v-if="catalog&&!catalog.items.length" class="helper">{{t('此页没有事件。')}}</p></div><div class="advanced-pager"><button class="btn secondary small" :disabled="busy||at===0" @click="page(Math.max(0,at-200))">{{t('上一页')}}</button><span>{{Math.floor(at/200)+1}}</span><button class="btn secondary small" :disabled="busy||catalog?.nextOffset===undefined" @click="page(catalog!.nextOffset!)">{{t('下一页')}}</button></div></aside>
+   <aside class="advanced-catalog" :aria-label="t('事件列表')"><div class="advanced-tools"><button class="btn secondary small" :disabled="busy" @click="create">＋ {{t('新建事件')}}</button><button class="btn secondary small" :disabled="busy" :aria-label="t('刷新事件列表')" @click="work(list)">↻</button></div><input v-model="search" :aria-label="t('搜索本页事件')" :placeholder="t('搜索本页事件')" :disabled="busy"/><select v-model="statusFilter" :aria-label="t('事件状态筛选')" :disabled="busy"><option value="all">{{t('全部状态')}}</option><option value="ENABLED">{{t('已启用')}}</option><option value="DISABLED">{{t('已停用')}}</option><option value="SLAVESIDE_DISABLED">SLAVESIDE_DISABLED</option></select><p class="helper">{{t('本页对象')}} {{visibleEvents.length}} / {{catalog?.items.length||0}}</p><div class="advanced-object-list"><button v-for="item in visibleEvents" :key="item.name" class="advanced-object" :class="{active:baseline?.name===item.name}" :disabled="busy" @click="select(item.name)"><span>{{item.name}}</span><small>{{item.status}} · {{item.eventType}}</small></button><p v-if="catalog&&!visibleEvents.length" class="helper">{{t('此页没有事件。')}}</p></div><div class="advanced-pager"><button class="btn secondary small" :disabled="busy||at===0" @click="page(Math.max(0,at-200))">{{t('上一页')}}</button><span>{{Math.floor(at/200)+1}}</span><button class="btn secondary small" :disabled="busy||catalog?.nextOffset===undefined" @click="page(catalog!.nextOffset!)">{{t('下一页')}}</button></div></aside>
    <main class="advanced-main">
     <div class="object-designer-tabs"><button :class="{active:tab==='properties'}" @click="tab='properties'">{{t('事件属性')}}</button><button :class="{active:tab==='body'}" @click="tab='body'">{{t('SQL 正文')}}</button><button :class="{active:tab==='preview'}" @click="tab='preview'">{{t('SQL 预览')}}</button><button v-if="baseline" :class="{active:tab==='original'}" @click="tab='original'">{{t('原始 DDL')}}</button><span class="toolbar-spacer"/><button :disabled="busy" @click="refresh">{{t('刷新')}}</button></div>
     <div class="object-designer-body">
      <p v-if="error" class="inline-message error" role="alert">{{localize(error)}}</p><p v-if="message" class="inline-message" role="status">{{message}}</p>
      <div class="advanced-context"><span>{{t('事件调度器')}}: <strong>{{catalog?.scheduler||'—'}}</strong></span><span>{{t('计划时区')}}: <strong>{{timeZone}}</strong></span><span v-if="catalog?.serverTime">{{t('服务器当前时间')}}: {{catalog.serverTime}}</span></div>
      <p class="helper">{{t('事件时间按显示的数据库时区解释。此面板不会开启全局事件调度器。')}}</p>
-     <p v-if="baseline?.reason" class="inline-message">{{localize(baseline.reason)}}</p><p v-if="session.transaction" class="inline-message">{{t('当前已有未完成事务，请先提交或回滚。')}}</p>
+     <p v-if="stale" class="inline-message error">{{t('对象定义已失效，请重新加载后继续。')}} · {{requested}}</p><p v-if="baseline?.reason" class="inline-message">{{localize(baseline.reason)}}</p><p v-if="session.transaction" class="inline-message">{{t('当前已有未完成事务，请先提交或回滚。')}}</p>
      <div v-if="!writable" class="advanced-tools"><span class="helper">{{t('当前会话只读，请先点击右上角“启用写入”。')}}</span><button class="btn secondary small" :disabled="busy" @click="unlock">{{t('启用写入')}}</button></div>
      <template v-if="tab==='properties'">
       <div class="design-property-grid">

@@ -1849,7 +1849,7 @@ test('UI refinement: catalog columns resize and remember width; object menu is s
  await expect(native.locator('input[readonly]')).toHaveValue('users')
  await native.getByRole('button',{name:'确认执行',exact:true}).click()
  await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.find((c:any)=>c.action==='runNativeTool'))).toMatchObject({task:'mongo-export',database:'app',entity:'users'})
- await native.getByRole('button',{name:'关闭',exact:true}).click()
+ await native.locator('.dialog-footer').getByRole('button',{name:'关闭',exact:true}).click()
  await page.reload()
  await connect(page,'Mongo Local')
  await page.locator('.resource-node[data-object-kind="database"]').first().click()
