@@ -2183,6 +2183,7 @@ export const en:Readonly<Record<string,string>>={
   ...backupEnglish,
   ...adminEnglish,
   ...performanceEnglish,
+  "触发器": "Triggers",
   ...Object.fromEntries(Object.entries(automationEnglish).filter(([key])=>!Object.hasOwn(coreEnglish,key))),
   ...extendedSqlEnglish,
 }

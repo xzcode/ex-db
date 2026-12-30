@@ -18,35 +18,45 @@ const firstSize=computed(()=>{
  const available=Math.max(0,size.value-8),minimum=Math.min(horizontal.value?200:100,available*.35)
  return Math.round(Math.max(minimum,Math.min(available-minimum,available*ratio.value)))
 })
-let observer:ResizeObserver|undefined,stop:(()=>void)|undefined
+const displayedRatio=computed(()=>size.value>8?Math.round(firstSize.value/(size.value-8)*100):Math.round(ratio.value*100))
+let observer:ResizeObserver|undefined,stop:((cancel?:boolean)=>void)|undefined
 function measure(){if(host.value){size.value=horizontal.value?host.value.clientWidth:host.value.clientHeight}}
 function persist(){try{localStorage.setItem(key,JSON.stringify(ratios.value))}catch{}}
 function update(value:number){const available=size.value-8;if(available<=0)return;ratios.value={...ratios.value,[direction.value]:Math.max(.15,Math.min(.85,value/available))}}
 function drag(e:PointerEvent){
  if(e.button!==0||!split.value)return
- e.preventDefault();stop?.();measure();dragging.value=true
- const initial=firstSize.value,x=e.clientX,y=e.clientY,rtl=horizontal.value&&document.documentElement.dir==='rtl'
- const move=(event:PointerEvent)=>update(initial+(horizontal.value?(event.clientX-x)*(rtl?-1:1):event.clientY-y))
- function end(){window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',end);window.removeEventListener('pointercancel',end);dragging.value=false;document.body.classList.remove('query-resizing');persist();stop=undefined}
- stop=end;document.body.classList.add('query-resizing');window.addEventListener('pointermove',move);window.addEventListener('pointerup',end);window.addEventListener('pointercancel',end)
+ e.preventDefault();stop?.(true);measure();dragging.value=true
+ const initial=firstSize.value,x=e.clientX,y=e.clientY,rtl=horizontal.value&&document.documentElement.dir==='rtl',original={...ratios.value},pointer=e.pointerId
+ const move=(event:PointerEvent)=>{if(event.pointerId===pointer)update(initial+(horizontal.value?(event.clientX-x)*(rtl?-1:1):event.clientY-y))}
+ const up=(event:PointerEvent)=>{if(event.pointerId===pointer)end()}
+ const cancel=(event:PointerEvent)=>{if(event.pointerId===pointer)end(true)}
+ const blur=()=>end(true)
+ function end(aborted=false){
+  window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',up);window.removeEventListener('pointercancel',cancel);window.removeEventListener('blur',blur)
+  dragging.value=false;document.body.classList.remove('query-resizing')
+  if(aborted)ratios.value=original
+  else persist()
+  stop=undefined
+ }
+ stop=end;document.body.classList.add('query-resizing');window.addEventListener('pointermove',move);window.addEventListener('pointerup',up);window.addEventListener('pointercancel',cancel);window.addEventListener('blur',blur)
 }
 function resizeKey(e:KeyboardEvent){
  const keys=horizontal.value?['ArrowLeft','ArrowRight','Home']:['ArrowUp','ArrowDown','Home']
- if(!keys.includes(e.key))return
+ if(e.defaultPrevented||e.isComposing||e.altKey||e.ctrlKey||e.metaKey||!keys.includes(e.key))return
  e.preventDefault()
  if(e.key==='Home')ratios.value={...ratios.value,[direction.value]:horizontal.value ? .5 : .43}
  else update(firstSize.value+(e.key==='ArrowDown'||e.key==='ArrowRight'?20:-20)*(horizontal.value&&document.documentElement.dir==='rtl'?-1:1))
  persist()
 }
 onMounted(()=>{measure();observer=new ResizeObserver(measure);if(host.value)observer.observe(host.value)})
-watch(()=>props.layout,()=>{stop?.();measure()})
-watch(()=>props.active,active=>{if(active===false)stop?.();else{ratios.value=read();measure()}})
-onBeforeUnmount(()=>{stop?.();observer?.disconnect()})
+watch(()=>props.layout,()=>{stop?.(true);measure()})
+watch(()=>props.active,active=>{if(active===false)stop?.(true);else{ratios.value=read();measure()}})
+onBeforeUnmount(()=>{stop?.(true);observer?.disconnect()})
 </script>
 <template>
  <div ref="host" :class="['query-split',layout,{'query-split-dragging':dragging}]" :style="{'--query-first':firstSize+'px'}">
   <div v-show="layout!=='result'" class="query-split-editor"><slot name="editor"/></div>
-  <div v-if="split" class="query-split-handle" role="separator" :aria-label="t('调整查询与结果区域大小')" :aria-orientation="horizontal?'vertical':'horizontal'" :aria-valuemin="15" :aria-valuemax="85" :aria-valuenow="Math.round(ratio*100)" tabindex="0" @pointerdown="drag" @keydown="resizeKey" @dblclick="ratios={...ratios,[direction]:horizontal ? .5 : .43};persist()"><span/></div>
+  <div v-if="split" class="query-split-handle" role="separator" :aria-label="t('调整查询与结果区域大小')" :aria-orientation="horizontal?'vertical':'horizontal'" :aria-valuemin="15" :aria-valuemax="85" :aria-valuenow="displayedRatio" :title="t('调整查询与结果区域大小')+' · '+displayedRatio+'%'" tabindex="0" @pointerdown="drag" @keydown="resizeKey" @dblclick="ratios={...ratios,[direction]:horizontal ? .5 : .43};persist()"><span/></div>
   <div v-show="layout!=='editor'" class="query-split-result"><slot name="result"/></div>
  </div>
 </template>

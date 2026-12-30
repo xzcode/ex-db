@@ -421,13 +421,34 @@ const toolbarGroups=computed(()=>[
  {id:'workspace',label:'工作区操作'}
 ].map(group=>({...group,entries:toolbarEntries.value.filter(entry=>entry.group===group.id)})).filter(group=>group.entries.length))
 function toolbarKey(event:KeyboardEvent){
- if(event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)||!(event.currentTarget instanceof HTMLElement)||!(event.target instanceof HTMLButtonElement))return
+ if(event.defaultPrevented||event.isComposing||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)||!(event.currentTarget instanceof HTMLElement)||!(event.target instanceof HTMLButtonElement))return
  const toolbar=event.currentTarget,buttons=[...toolbar.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')].filter(button=>button.getClientRects().length>0)
  if(!buttons.length)return
  const index=buttons.indexOf(event.target),rtl=getComputedStyle(toolbar).direction==='rtl'
  const delta=(event.key==='ArrowRight'?1:-1)*(rtl?-1:1)
  const next=event.key==='Home'?0:event.key==='End'?buttons.length-1:(index+delta+buttons.length)%buttons.length
  event.preventDefault();event.stopPropagation();buttons[next]?.focus()
+}
+function workspaceTabKey(event:KeyboardEvent){
+ if(event.defaultPrevented||event.isComposing||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return
+ const host=event.currentTarget as HTMLElement,target=event.target
+ if(!(target instanceof HTMLButtonElement)||!target.matches('.session-tab>.tab,.object-tab-main,.object-list-tab'))return
+ const buttons=[...host.querySelectorAll<HTMLButtonElement>('.session-tab>.tab:not(:disabled),.object-tab-main:not(:disabled),.object-list-tab:not(:disabled)')].filter(b=>b.getClientRects().length)
+ const at=buttons.indexOf(target);if(at<0||!buttons.length)return
+ const step=(event.key==='ArrowRight'?1:-1)*(getComputedStyle(host).direction==='rtl'?-1:1)
+ const next=event.key==='Home'?0:event.key==='End'?buttons.length-1:(at+step+buttons.length)%buttons.length
+ event.preventDefault();event.stopPropagation();const button=buttons[next]!
+ button.focus({preventScroll:true})
+ const bounds=host.getBoundingClientRect(),item=button.getBoundingClientRect()
+ if(item.left<bounds.left)host.scrollLeft+=item.left-bounds.left
+ else if(item.right>bounds.right)host.scrollLeft+=item.right-bounds.right
+}
+function restoreWorkspaceTabFocus(id:string){
+ void nextTick(()=>{
+  if(current.value!==id||visibleModal()||document.activeElement!==document.body)return
+  const bar=[...document.querySelectorAll<HTMLElement>('.object-tabbar')].find(e=>e.getClientRects().length)
+  bar?.querySelector<HTMLButtonElement>('.object-tab-main[aria-pressed=true]:not(:disabled),.object-list-tab[aria-pressed=true]:not(:disabled)')?.focus({preventScroll:true})
+ })
 }
 const { confirmation, confirm, answer } = useConfirmation()
 let stopResize: (() => void) | undefined
@@ -550,6 +571,7 @@ async function closeObject(id:string,objectId:string){
  const state=explorers[id];if(!state||sessionBusy(state)||tabBatchBusy.value)return
  const index=state.tabs.findIndex(x=>x.node.id===objectId);if(index<0)return
  const item=state.tabs[index]!
+ const focusOwned=!!(document.activeElement instanceof Element&&document.activeElement.closest('.object-tab')?.querySelector('.object-tab-main')?.getAttribute('data-object-tab-id')===objectId)
  if(item.pinned||!await mayCloseTab(id,state,item))return
  // Saving refreshes the query catalog asynchronously. That unrelated
  // refresh must not veto a successful Save & Close.
@@ -560,6 +582,7 @@ async function closeObject(id:string,objectId:string){
    if(next)openObject(state,next.node)
    else showCatalog(state)
  }
+ if(focusOwned)restoreWorkspaceTabFocus(id)
 }
 const tabMenu=ref<{sessionId:string;objectId:string;x:number;y:number}>()
 const tabMenuHost=ref<HTMLElement>()
@@ -1326,14 +1349,14 @@ onBeforeUnmount(() => { stopResize?.(); window.removeEventListener('pointerdown'
         </template>
       </ConnectionSidebar>
       <div v-show="sidebarVisible" class="resize-handle" role="separator" :aria-label="t('调整连接列表宽度')" aria-orientation="vertical" :aria-valuenow="sidebarWidth" :aria-valuemin="170" :aria-valuemax="520" tabindex="0" @pointerdown="resize($event)" @keydown="resizeKey($event)"></div>
-      <section class="main-panel"><div v-show="preferences.alwaysShowTabs || sessions.length > 1" class="tabbar"><div v-if="!sessions.length" class="tab active">{{ t('欢迎') }}</div><div v-for="session in sessions" :key="session.id" :class="['session-tab', { active: current === session.id, 'has-color': !!sessionColor(session) }]" :style="colorStyle(sessionColor(session))" :data-color="sessionColor(session) || ''"><button class="tab" :aria-pressed="current===session.id" @click="current = session.id"><DatabaseIcon :kind="session.kind" size="small" />{{ session.name }}</button><button class="tab-close" :title="t('断开 {0}', [session.name])" :disabled="busy" @click="disconnect(session.id)">×</button></div><div class="tab-filler"></div><span v-if="busy" class="tab-trailing">{{ t('正在连接 / 处理…') }}</span></div><div v-if="error" class="inline-message error" role="alert">{{ localize(error) }}<button class="ghost-icon" :aria-label="t('关闭错误')" @click="error = ''">×</button></div><div v-if="notice" class="inline-message notice">{{ localize(notice) }}</div>
+      <section class="main-panel"><div v-show="preferences.alwaysShowTabs || sessions.length > 1" class="tabbar" @keydown="workspaceTabKey"><div v-if="!sessions.length" class="tab active">{{ t('欢迎') }}</div><div v-for="session in sessions" :key="session.id" :class="['session-tab', { active: current === session.id, 'has-color': !!sessionColor(session) }]" :style="colorStyle(sessionColor(session))" :data-color="sessionColor(session) || ''"><button class="tab" :title="session.name" :aria-pressed="current===session.id" @click="current = session.id"><DatabaseIcon :kind="session.kind" size="small" /><span class="ellipsis session-tab-name">{{ session.name }}</span></button><button class="tab-close" :title="t('断开 {0}', [session.name])" :disabled="busy" @click="disconnect(session.id)">×</button></div><div class="tab-filler"></div><span v-if="busy" class="tab-trailing">{{ t('正在连接 / 处理…') }}</span></div><div v-if="error" class="inline-message error" role="alert">{{ localize(error) }}<button class="ghost-icon" :aria-label="t('关闭错误')" @click="error = ''">×</button></div><div v-if="notice" class="inline-message notice">{{ localize(notice) }}</div>
         <div v-if="!current" class="welcome-body empty-workspace" aria-hidden="true"></div>
         <div v-else class="data-area"><div class="content-pane"><template v-if="workspaceReady">
   <section v-for="session in sessions" v-show="session.id===current" :key="session.id" class="object-workspace">
-    <nav v-if="session.kind!=='redis'" class="object-tabbar" :aria-label="t('对象')">
+    <nav v-if="session.kind!=='redis'" class="object-tabbar" :aria-label="t('对象')" @keydown="workspaceTabKey">
       <button class="object-list-tab" type="button" :aria-pressed="!!explorers[session.id]?.catalogVisible" :class="{active:explorers[session.id]?.catalogVisible}" :disabled="sessionBusy(explorers[session.id])" @click="activateCatalog(session.id)">{{ t('对象') }}</button>
       <div v-for="item in explorers[session.id]?.tabs||[]" :key="item.node.id" :class="['object-tab',{'active':explorers[session.id]?.activeObject===item.node.id,'has-color':!!sessionColor(session),pinned:!!item.pinned}]" :style="colorStyle(sessionColor(session))" @dragover="tabDragOver($event,session.id,item)" @drop="tabDrop($event,session.id,item)">
-        <button class="object-tab-main" type="button" :aria-pressed="explorers[session.id]?.activeObject===item.node.id" :title="objectTabTooltip(item.node,session)" :disabled="sessionBusy(explorers[session.id])" @click="activateObject(session.id,item.node)" @contextmenu.prevent.stop="showTabMenu($event,session.id,item.node.id)" @keydown.shift.f10.prevent.stop="showTabMenu($event,session.id,item.node.id)" :draggable="!sessionBusy(explorers[session.id])&&!tabBatchBusy" @dragstart="tabDragStart($event,session.id,item)" @dragend="draggedTab=undefined"><ObjectTreeIcon :node="item.node" class="catalog-object-icon"/><span v-if="item.pinned" class="tab-pin-indicator" :title="t('已固定')" aria-hidden="true">◆</span><span class="ellipsis">{{ objectTabTitle(item.node) }}<template v-if="item.node.database">@{{ item.node.database }}</template></span><span v-if="item.dirty" class="object-dirty" aria-hidden="true">•</span></button>
+        <button class="object-tab-main" type="button" :data-object-tab-id="item.node.id" :aria-pressed="explorers[session.id]?.activeObject===item.node.id" :title="objectTabTooltip(item.node,session)" :disabled="sessionBusy(explorers[session.id])" @click="activateObject(session.id,item.node)" @contextmenu.prevent.stop="showTabMenu($event,session.id,item.node.id)" @keydown.shift.f10.prevent.stop="showTabMenu($event,session.id,item.node.id)" :draggable="!sessionBusy(explorers[session.id])&&!tabBatchBusy" @dragstart="tabDragStart($event,session.id,item)" @dragend="draggedTab=undefined"><ObjectTreeIcon :node="item.node" class="catalog-object-icon"/><span v-if="item.pinned" class="tab-pin-indicator" :title="t('已固定')" aria-hidden="true">◆</span><span class="ellipsis object-tab-label"><span class="object-tab-name">{{ objectTabTitle(item.node) }}</span><span v-if="item.node.database" class="object-tab-scope">@{{ item.node.database }}</span></span><span v-if="item.dirty" class="object-dirty" aria-hidden="true">•</span></button>
         <button v-if="!item.pinned" class="tab-close" type="button" :title="t('关闭')+' '+objectTabTitle(item.node)" :aria-label="t('关闭')+' '+objectTabTitle(item.node)" :disabled="sessionBusy(explorers[session.id])" @click="closeObject(session.id,item.node.id)">×</button>
       </div>
     </nav>

@@ -177,3 +177,24 @@
   .workspace-commandbar .workspace-toolbar-group { gap: 0; padding-inline-start: 5px; }
   .workspace-commandbar .top-actions { gap: 5px; }
 }
+
+
+/* B22: allocate enough width for localized command labels. The available
+   horizontal space is used instead of truncating the normal short labels. */
+:root:not([data-toolbar-labels=compact]) .workspace-commandbar .workspace-tool-button {
+  width:auto;
+  min-width:58px;
+  padding-inline:7px;
+}
+@media(max-width:1100px) {
+  :root:not([data-toolbar-labels=compact]) .workspace-commandbar .workspace-tool-button {
+    min-width:49px;
+    padding-inline:5px;
+  }
+}
+@media(max-width:1000px) {
+  :root:not([data-toolbar-labels=compact]) .workspace-commandbar .workspace-tool-button {
+    min-width:44px;
+    padding-inline:4px;
+  }
+}
