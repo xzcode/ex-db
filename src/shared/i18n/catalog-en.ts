@@ -1,3 +1,4 @@
+import {backupEnglish} from './catalog-b19-backup'
 import {extendedSqlEnglish} from './catalog-extended-sql'
 import {automationEnglish} from './catalog-automation'
 import {mysqlAdvancedEnglish} from './catalog-mysql-advanced'
@@ -2177,6 +2178,7 @@ export const en:Readonly<Record<string,string>>={
   ...coreEnglish,
   ...b17FilesEnglish,
   ...b17MigrationEnglish,
+  ...backupEnglish,
   ...Object.fromEntries(Object.entries(automationEnglish).filter(([key])=>!Object.hasOwn(coreEnglish,key))),
   ...extendedSqlEnglish,
 }

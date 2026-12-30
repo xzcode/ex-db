@@ -66,7 +66,7 @@ import { normalizeQueryScope,queryModeFor,portableQuery,readPortableQuery,type Q
 import { initNativePreferences, getNativePreferences, saveNativePreferences, checkTool, diagnosticDirectory, diagnostic, saveRecovery, loadRecovery, clearRecovery, deleteRecovery } from './storage/preferences'
 import { NativeCliProcess,cliStatement,cliToolFor,prepareNativeCli } from './operations/native-cli'
 import {normalizeNativeBackup,normalizeMongoRestore,mongoRestoreNamespaces,type MongoRestorePlan,type BackupToolStatus,type NativeBackupOptions} from '../shared/native-backup'
-import {restoreSqliteSnapshot,assertSqliteSnapshot,matchingReview} from './operations/backup-recovery'
+import {restoreSqliteSnapshot,checkSqliteBackupSnapshot,assertSqliteSnapshot,matchingReview,inspectBackupFile} from './operations/backup-recovery'
 import {SqliteClient} from './operations/sqlite-client'
 import {transferRedisArchive,inspectRedisArchive} from './file-transfer/redis-records'
 import {identity} from './file-transfer/records'
@@ -298,13 +298,7 @@ function backupDraft(id:string,database:string,direction:BackupRecord['direction
 }
 async function verifyHistoryFile(r:BackupRecord){
  if(!restorableBackup(r))throw Error('BACKUP_HISTORY: 此记录没有可校验的备份文件')
- try{
-  const digest=await reviewNativeInput(r.file!,undefined,undefined,r.format==='redis')
-  const integrity=digest.sha256===r.review!.sha256&&digest.bytes===r.review!.bytes?'match':'changed'
-  return backupHistory.update(r.id,{integrity,verifiedAt:Date.now()})
- }catch(e){
-  return backupHistory.update(r.id,{integrity:(e as NodeJS.ErrnoException).code==='ENOENT'?'missing':'unavailable',verifiedAt:Date.now()})
- }
+ return backupHistory.update(r.id,await inspectBackupFile(r))
 }
 async function executeNativeBackup(win:BrowserWindow,id:string,task:NativeToolTask,database:string,entity?:string,options?:NativeBackupOptions,source?:BackupRecord,restorePlan?:MongoRestorePlan){
  if(!nativeToolTasks.includes(task))throw Error('INVALID_OPERATION: 不支持的操作')
@@ -324,7 +318,7 @@ async function executeNativeBackup(win:BrowserWindow,id:string,task:NativeToolTa
   if(result.canceled||!file)return false
  }
  const review=spec.write?await reviewNativeInput(file):undefined
- if(source&&(review?.sha256!==source.review?.sha256||review?.bytes!==source.review?.bytes))throw Error('NATIVE_BACKUP: 文件在审阅后发生变化')
+ if(source&&(!review||!matchingReview(source.review!,review)))throw Error('NATIVE_BACKUP: 文件在审阅后发生变化')
  const namespaces=restore?mongoRestoreNamespaces(database,entity,restore):undefined
  const details=(backup?'\n\n'+tr('备份选项')+':\n'+JSON.stringify(backup,null,2):'')+(namespaces?'\n\n'+namespaces.from+' → '+namespaces.to+'\n'+tr(restore?.mode==='check'?'仅运行原生恢复预检，不写入数据。':'先执行原生预检，再恢复同一已校验文件；不自动删除现有集合。'):'')
  const integrity=review?'\n\n'+tr('文件大小')+': '+review.bytes+' bytes\nSHA-256: '+review.sha256+'\nGzip: '+String(review.gzip)+'\n'+tr('校验和仅验证文件内容，不验证恢复结果。'):''
@@ -410,9 +404,7 @@ async function refreshServerBackup(id:string,recordId:string){
  if(r.kind!=='clickhouse'||!sameBackupServer(r,info)||!r.serverJob||!r.entity)throw Error('BACKUP_RECOVERY: 请连接原 ClickHouse 服务器后查询任务')
  const result=await sessions.execute(id,{action:'clickhouse.backupStatus',database:r.database,entity:r.entity,backupId:r.serverJob})
  const status=result.rows[0]?.status
- if(!status)return backupHistory.update(r.id,{serverStatus:'NOT_VISIBLE',verifiedAt:Date.now()})
- const success=status==='BACKUP_CREATED'||status==='RESTORED',failed=['BACKUP_FAILED','RESTORE_FAILED','BACKUP_CANCELLED','RESTORE_CANCELLED'].includes(status)
- return backupHistory.update(r.id,{serverStatus:status,verifiedAt:Date.now(),...(success||failed?{state:success?'completed':'failed',endedAt:Date.now(),error:failed?'BACKUP_SERVER_FAILED':undefined}:{})})
+ return backupHistory.observeServer(r.id,status,Date.now())
 }
 function registerIpc(): void {
   ipcMain.handle('automation:list',handler(()=>automation.list()))
@@ -781,6 +773,12 @@ function registerIpc(): void {
   }))
   ipcMain.handle('backup:list',sessionHandler((_win,id)=>backupHistory.list().filter(r=>r.kind===sessions.info(id).kind)))
   ipcMain.handle('backup:verify',sessionHandler((_win,id,recordId:string)=>{const r=backupHistory.get(recordId);if(r.kind!==sessions.info(id).kind)throw Error('INVALID_OPERATION: 不支持的操作');return verifyHistoryFile(r)}))
+  ipcMain.handle('backup:sqlite-check',sessionHandler(async(_win,id,recordId:string)=>{
+    const r=backupHistory.get(recordId),info=sessions.info(id)
+    if(info.kind!=='sqlite'||r.kind!=='sqlite'||info.transaction||!restorableBackup(r))throw Error('INVALID_OPERATION: 不支持的操作')
+    await sessions.external(id,false,(_config,signal)=>checkSqliteBackupSnapshot(r.file!,r.review!,signal,validateRestoredSqlite))
+    return true
+  }))
   ipcMain.handle('backup:forget',sessionHandler(async(win,id,recordId:string)=>{
     const r=backupHistory.get(recordId)
     if(r.kind!==sessions.info(id).kind)throw Error('INVALID_OPERATION: 不支持的操作')

@@ -56,3 +56,62 @@ test('B9 SQLite recovery validates an independent staged database and refuses ov
   await assert.rejects(restoreSqliteSnapshot(source,join(dir,'other.sqlite'),digest,signal,verify),/独立且完整/)
  }finally{await rm(dir,{recursive:true,force:true})}
 })
+
+
+test('B19 file observation distinguishes content changes, missing files and unreadable paths',async()=>{
+ const {mkdtemp,rm,writeFile,mkdir}=await import('node:fs/promises')
+ const {reviewNativeInput}=await import('../src/main/operations/native-tools')
+ const {inspectBackupFile}=await import('../src/main/operations/backup-recovery')
+ const dir=await mkdtemp(join(tmpdir(),'dbex-b19-review-')),file=join(dir,'backup.sql')
+ try{
+  await writeFile(file,'CREATE TABLE items(id INT);')
+  const original=await reviewNativeInput(file)
+  const r:BackupRecord={...draft,id:randomUUID(),state:'completed',startedAt:1,file,review:original}
+  assert.equal((await inspectBackupFile(r)).integrity,'match')
+  await writeFile(file,'')
+  assert.equal((await inspectBackupFile(r)).integrity,'changed')
+  await rm(file);assert.equal((await inspectBackupFile(r)).integrity,'missing')
+  await mkdir(file);assert.equal((await inspectBackupFile(r)).integrity,'unavailable')
+ }finally{await rm(dir,{recursive:true,force:true})}
+})
+test('B19 SQLite check-only validates exact isolated bytes and never publishes a restored file',async()=>{
+ const {mkdtemp,rm,readFile,readdir,writeFile,stat}=await import('node:fs/promises')
+ const {DatabaseSync}=await import('node:sqlite')
+ const {checkSqliteBackupSnapshot}=await import('../src/main/operations/backup-recovery')
+ const {reviewNativeInput}=await import('../src/main/operations/native-tools')
+ const dir=await mkdtemp(join(tmpdir(),'dbex-b19-snapshot-')),source=join(dir,'source.sqlite')
+ try{
+  const db=new DatabaseSync(source);db.exec('CREATE TABLE items(id INTEGER, name TEXT); INSERT INTO items VALUES(7,\'fixture\')');db.close()
+  const before=await readFile(source),digest=await reviewNativeInput(source),signal=new AbortController().signal
+  let staged=''
+  const checked=await checkSqliteBackupSnapshot(source,digest,signal,async path=>{
+   staged=path;assert.notEqual(path,source)
+   const copy=new DatabaseSync(path,{readOnly:true})
+   try{assert.equal(copy.prepare('PRAGMA integrity_check').get()?.integrity_check,'ok');assert.equal(copy.prepare('SELECT name FROM items').get()?.name,'fixture')}finally{copy.close()}
+  })
+  assert.equal(checked.sha256,digest.sha256)
+  assert.deepEqual(await readFile(source),before);assert.deepEqual(await readdir(dir),['source.sqlite'])
+  await assert.rejects(stat(staged),/ENOENT/)
+  await assert.rejects(checkSqliteBackupSnapshot(source,digest,signal,async path=>{await writeFile(path,Buffer.concat([before,Buffer.from('changed')]))}),/SQLite 验证期间文件发生变化/)
+  await writeFile(source+'-wal','uncheckpointed')
+  await assert.rejects(checkSqliteBackupSnapshot(source,digest,signal,async()=>{}),/独立且完整/)
+ }finally{await rm(dir,{recursive:true,force:true})}
+})
+test('B19 server history observations retain the first terminal time and reject wrong job directions',async()=>{
+ let rows:BackupRecord[]=[]
+ const history=new BackupHistory({load:async()=>rows,save:async value=>{rows=structuredClone(value)}})
+ await history.init()
+ const id=await history.begin({...draft,kind:'clickhouse',format:'clickhouse',file:undefined,entity:'events',serverJob:'fixture-job',disk:'backups',serverFile:'archive'})
+ await history.update(id,{state:'submitted'})
+ const done=await history.observeServer(id,'BACKUP_CREATED',100)
+ assert.equal(done.state,'completed');assert.equal(done.endedAt,100)
+ const again=await history.observeServer(id,'BACKUP_CREATED',200)
+ assert.equal(again.endedAt,100);assert.equal(again.verifiedAt,200)
+ const hidden=await history.observeServer(id,undefined,300)
+ assert.equal(hidden.state,'completed');assert.equal(hidden.serverStatus,'NOT_VISIBLE');assert.equal(hidden.endedAt,100)
+ assert.equal((await history.observeServer(id,'CREATING_BACKUP',400)).state,'completed')
+ assert.equal(history.get(id).serverStatus,'NOT_VISIBLE')
+ await assert.rejects(history.observeServer(id,'RESTORED',500),/任务类型/)
+ await assert.rejects(history.observeServer(id,'BACKUP_FAILED',500),/终态/)
+ assert.equal((await history.observeServer(id,'BACKUP_CREATED',250)).serverStatus,'NOT_VISIBLE')
+})

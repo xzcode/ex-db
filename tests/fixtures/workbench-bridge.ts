@@ -115,6 +115,7 @@ export async function installBridge(page: Page) {
       async backupToolStatus(id:string){return []},
       async listBackupHistory(id:string){return (window as any).__dbexBackupRows||[]},
       async verifyBackup(id:string,recordId:string){calls.push({action:'verifyBackup',id,recordId});const r=(window as any).__dbexBackupRows.find((r:any)=>r.id===recordId);r.integrity='match';r.verifiedAt=Date.now();return r},
+      async checkSqliteBackup(id:string,recordId:string){calls.push({action:'checkSqliteBackup',id,recordId});return true},
       async forgetBackup(id:string,recordId:string){calls.push({action:'forgetBackup',id,recordId});(window as any).__dbexBackupRows=(window as any).__dbexBackupRows.filter((r:any)=>r.id!==recordId)},
       async restoreBackup(id:string,recordId:string,replace?:boolean,target?:unknown){calls.push({action:'restoreBackup',id,recordId,replace,target});return true},
       async restoreSqliteFile(id:string){calls.push({action:'restoreSqliteFile',id});return true},

@@ -4902,6 +4902,8 @@ test('B9 backup center reviews recorded integrity and restores by history identi
  await expect(panel).toContainText('校验一致')
  await expect(panel.getByRole('button',{name:'从记录恢复',exact:true})).toBeDisabled()
  await panel.getByRole('button',{name:'启用写入',exact:true}).click()
+ await expect(panel.getByRole('button',{name:'从记录恢复',exact:true})).toBeDisabled()
+ await panel.getByLabel('已核对恢复将作用于当前连接',{exact:true}).check()
  await panel.getByRole('button',{name:'从记录恢复',exact:true}).click()
  await expect.poll(()=>page.evaluate(()=> (window as any).__dbexCalls.some((c:any)=>c.action==='restoreBackup'))).toBe(true)
 })
