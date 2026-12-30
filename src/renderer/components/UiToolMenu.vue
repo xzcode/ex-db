@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import {popupPlacement} from '../../shared/popup-placement'
 import UiIcon from './UiIcon.vue'
 import { toolbarMenuId, type UiToolMenuItem } from './toolbar-types'
 import { advanceModalFocus } from '../dialog-focus'
@@ -9,7 +10,7 @@ const props=withDefaults(defineProps<{label:string;icon?:string;items:readonly U
 const emit=defineEmits<{select:[id:string]}>()
 const id=toolbarMenuId(), opened=ref(false), positioned=ref(false), trigger=ref<HTMLButtonElement>(), popup=ref<HTMLDivElement>()
 const point=ref({left:0,top:0}), popupStyle=computed(()=>({left:point.value.left+'px',top:point.value.top+'px',visibility:positioned.value?'visible' as const:'hidden' as const}))
-let openingGeneration=0
+let openingGeneration=0,placementFrame=0,observing=false,resizeObserver:ResizeObserver|undefined
 
 function entries(){return Array.from(popup.value?.querySelectorAll<HTMLButtonElement>('button[role^="menuitem"]:not(:disabled)')||[])}
 function focusItem(button:HTMLButtonElement|undefined){if(button){button.focus({preventScroll:true});button.scrollIntoView({block:'nearest',inline:'nearest'})}}
@@ -18,19 +19,56 @@ function focusMenu(last=false){
   if(button)focusItem(button)
   else popup.value?.focus({preventScroll:true})
 }
+function anchorVisible(anchor:HTMLElement){
+ if(!anchor.isConnected||!anchor.getClientRects().length||getComputedStyle(anchor).visibility!=='visible'||anchor.closest('[inert]'))return false
+ const r=anchor.getBoundingClientRect()
+ let left=Math.max(r.left,0),right=Math.min(r.right,window.innerWidth),top=Math.max(r.top,0),bottom=Math.min(r.bottom,window.innerHeight)
+ for(let parent=anchor.parentElement;parent&&parent!==document.body;parent=parent.parentElement){
+  const css=getComputedStyle(parent),bounds=parent.getBoundingClientRect()
+  if(/auto|scroll|hidden|clip/.test(css.overflowX)){left=Math.max(left,bounds.left);right=Math.min(right,bounds.right)}
+  if(/auto|scroll|hidden|clip/.test(css.overflowY)){top=Math.max(top,bounds.top);bottom=Math.min(bottom,bounds.bottom)}
+ }
+ return right>left&&bottom>top
+}
 function place(){
-  if(!opened.value||!trigger.value||!popup.value)return
-  const origin=trigger.value.getBoundingClientRect(), box=popup.value.getBoundingClientRect(), margin=8
-  const preferred=props.placement==='end'?origin.right-box.width:origin.left
-  const left=Math.max(margin,Math.min(preferred,window.innerWidth-box.width-margin))
-  const top=origin.bottom+box.height+margin<=window.innerHeight?origin.bottom+5:Math.max(margin,origin.top-box.height-5)
-  point.value={left,top};positioned.value=true
+ if(!opened.value||!trigger.value||!popup.value)return
+ if(!anchorVisible(trigger.value)){close();return}
+ const origin=trigger.value.getBoundingClientRect(),box=popup.value.getBoundingClientRect()
+ point.value=popupPlacement(origin,box,{width:window.innerWidth,height:window.innerHeight},props.placement,getComputedStyle(trigger.value).direction==='rtl')
+ positioned.value=true
+}
+function schedulePlace(){
+ if(!opened.value||placementFrame)return
+ placementFrame=requestAnimationFrame(()=>{placementFrame=0;place()})
+}
+function observeOpen(){
+ if(observing)return
+ observing=true
+ document.addEventListener('pointerdown',outside,true)
+ document.addEventListener('exdb-toolbar-menu-open',anotherMenu)
+ document.addEventListener('focusin',focusOutside,true)
+ window.addEventListener('resize',schedulePlace)
+ document.addEventListener('scroll',scrolled,true)
+ resizeObserver=new ResizeObserver(schedulePlace)
+ if(trigger.value)resizeObserver.observe(trigger.value)
+ if(popup.value)resizeObserver.observe(popup.value)
+}
+function stopObserving(){
+ if(placementFrame){cancelAnimationFrame(placementFrame);placementFrame=0}
+ if(!observing)return
+ observing=false
+ document.removeEventListener('pointerdown',outside,true)
+ document.removeEventListener('exdb-toolbar-menu-open',anotherMenu)
+ document.removeEventListener('focusin',focusOutside,true)
+ window.removeEventListener('resize',schedulePlace)
+ document.removeEventListener('scroll',scrolled,true)
+ resizeObserver?.disconnect();resizeObserver=undefined
 }
 function close(restoreFocus=false){
-  if(!opened.value)return
-  openingGeneration++
-  opened.value=false;positioned.value=false
-  if(restoreFocus&&trigger.value?.isConnected&&!props.disabled)trigger.value.focus({preventScroll:true})
+ if(!opened.value)return
+ openingGeneration++
+ opened.value=false;positioned.value=false;stopObserving()
+ if(restoreFocus&&trigger.value&&anchorVisible(trigger.value)&&!props.disabled)trigger.value.focus({preventScroll:true})
 }
 async function open(last=false){
   if(props.disabled||!props.items.some(item=>!item.separator))return
@@ -39,7 +77,7 @@ async function open(last=false){
   opened.value=true;positioned.value=false
   await nextTick();if(!opened.value||generation!==openingGeneration)return
   place();await nextTick();if(!opened.value||generation!==openingGeneration)return
-  focusMenu(last)
+  observeOpen();focusMenu(last)
 }
 function toggle(){if(opened.value)close(true);else void open()}
 function choose(id:string){
@@ -49,12 +87,14 @@ function choose(id:string){
   close(true);emit('select',id)
 }
 function triggerKey(event:KeyboardEvent){
+  if(event.defaultPrevented||event.isComposing)return
   if(event.key==='ArrowDown'||event.key==='ArrowUp'){
     event.preventDefault();event.stopPropagation();void open(event.key==='ArrowUp')
   }else if(event.key==='Escape'&&opened.value){event.preventDefault();event.stopPropagation();close(true)}
 }
 function menuKey(event:KeyboardEvent){
   event.stopPropagation()
+  if(event.defaultPrevented||event.isComposing)return
   if(event.key==='Escape'){event.preventDefault();close(true);return}
   if(event.key==='Tab'){close(true);if(advanceModalFocus(trigger.value,event.shiftKey))event.preventDefault();return}
   const available=entries();if(!available.length)return
@@ -73,7 +113,8 @@ function menuKey(event:KeyboardEvent){
 }
 function outside(event:PointerEvent){const target=event.target as Node|null;if(target&&!trigger.value?.contains(target)&&!popup.value?.contains(target))close()}
 function anotherMenu(event:Event){if((event as CustomEvent).detail!==id)close()}
-function scrolled(event:Event){if(opened.value&&!popup.value?.contains(event.target as Node))place()}
+function focusOutside(event:FocusEvent){const target=event.target as Node|null;if(target&&!trigger.value?.contains(target)&&!popup.value?.contains(target))close()}
+function scrolled(event:Event){if(opened.value&&!popup.value?.contains(event.target as Node))schedulePlace()}
 watch(()=>props.disabled,value=>{if(value)close()})
 watch(()=>props.items,async()=>{
   if(!opened.value)return
@@ -89,8 +130,7 @@ watch(()=>props.items,async()=>{
   if(current&&current!==document.body&&current!==previous)return
   focusMenu()
 },{deep:true})
-onMounted(()=>{document.addEventListener('pointerdown',outside,true);document.addEventListener('exdb-toolbar-menu-open',anotherMenu);window.addEventListener('resize',place);document.addEventListener('scroll',scrolled,true)})
-onBeforeUnmount(()=>{document.removeEventListener('pointerdown',outside,true);document.removeEventListener('exdb-toolbar-menu-open',anotherMenu);window.removeEventListener('resize',place);document.removeEventListener('scroll',scrolled,true)})
+onBeforeUnmount(()=>{close();stopObserving()})
 </script>
 
 <template>

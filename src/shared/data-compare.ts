@@ -12,7 +12,8 @@ export interface CompareJob{
  startedAt:number;endedAt?:number;sourceRead:number;targetRead:number;bytesRead:number;counts:CompareCounts;keys:string[];error?:string
 }
 export interface CompareDifference{id:number;kind:CompareKind;key:string}
-export interface CompareDetail extends CompareDifference{source?:string;target?:string;sourceTruncated:boolean;targetTruncated:boolean;changedFields:string[]}
+export interface CompareFieldPreview{name:string;source?:string;target?:string;sourceTruncated:boolean;targetTruncated:boolean}
+export interface CompareDetail extends CompareDifference{source?:string;target?:string;sourceTruncated:boolean;targetTruncated:boolean;changedFields:string[];fieldPreviews?:CompareFieldPreview[];fieldsTruncated?:boolean}
 export interface ComparePage{items:CompareDifference[];total:number;offset:number;limit:number}
 export function compareSupported(kind:DatabaseKind){return isExtendedSql(kind)||['mysql','mariadb','sqlite','mongodb','redis','clickhouse'].includes(kind)}
 export function comparePairSupported(a:DatabaseKind,b:DatabaseKind){return compareSupported(a)&&compareSupported(b)&&(a===b||['mysql','mariadb'].includes(a)&&['mysql','mariadb'].includes(b))}

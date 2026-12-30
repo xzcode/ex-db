@@ -41,3 +41,15 @@ test('table metadata groups use exact native definitions and engine eligibility,
  assert(!tableElementsSupported('mysql',{...users,database:'mysql'}))
  assert(!tableElementsSupported('mariadb',{...users,objectType:'sequence'}))
 })
+
+test('B21 collapsed catalog visits only visible branches while search reaches cached descendants',()=>{
+ const nodes:ExplorerNode[]=Array.from({length:10000},(_,i)=>({id:'item-'+i,kind:'table',label:'table_'+i,database:'app',entity:'table_'+i}))
+ const sample:NavigationState={roots:[db],children:{app:nodes},expanded:[]}
+ let visits=0
+ const label=(n:ExplorerNode)=>{visits++;return n.label}
+ assert.deepEqual(navigationRows(sample,'',false,label,n=>n.kind==='database').map(r=>r.id),['app'])
+ assert.equal(visits,1)
+ assert.deepEqual(navigationRows(sample,'table_9999',false,label,n=>n.kind==='database').map(r=>r.id),['app','item-9999'])
+ sample.expanded=['app']
+ assert.equal(navigationRows(sample,'',false,label,n=>n.kind==='database').length,10001)
+})

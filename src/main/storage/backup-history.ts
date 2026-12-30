@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto'
 import {isAbsolute} from 'node:path'
-import {backupFormats,type BackupRecord,type BackupDraft,type BackupState,type BackupIntegrity} from '../../shared/backup-history'
+import {backupFormats,backupServerObservation,type BackupRecord,type BackupDraft,type BackupState,type BackupIntegrity} from '../../shared/backup-history'
 import {normalizeNativeBackup,type NativeInputReview} from '../../shared/native-backup'
 export interface BackupHistoryIO{load:()=>Promise<unknown>;save:(rows:BackupRecord[])=>Promise<void>}
 const fail=()=>Error('BACKUP_HISTORY: 备份历史不可用或格式无效')
@@ -66,6 +66,9 @@ export class BackupHistory{
  }
  update(id:string,patch:Partial<Pick<BackupRecord,'state'|'endedAt'|'review'|'serverJob'|'serverStatus'|'read'|'committed'|'skipped'|'error'|'integrity'|'verifiedAt'>>){
   return this.change(rows=>{const r=rows.find(x=>x.id===id);if(!r)throw fail();Object.assign(r,patch);return {rows,value:structuredClone(r)}})
+ }
+ observeServer(id:string,status:string|undefined,at:number){
+  return this.change(rows=>{const r=rows.find(x=>x.id===id);if(!r)throw fail();Object.assign(r,backupServerObservation(r,status,at));return {rows,value:structuredClone(r)}})
  }
  forget(id:string){
   return this.change(rows=>{const r=rows.find(x=>x.id===id);if(!r||r.state==='running'||r.state==='submitted')throw fail();return {rows:rows.filter(x=>x.id!==id),value:undefined}})

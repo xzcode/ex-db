@@ -78,6 +78,7 @@ const api: DbExAPI = {
   listBackupHistory:id=>ipcRenderer.invoke('backup:list',id),
   backupToolStatus:id=>ipcRenderer.invoke('backup:tools',id),
   verifyBackup:(id,recordId)=>ipcRenderer.invoke('backup:verify',id,recordId),
+  checkSqliteBackup:(id,recordId)=>ipcRenderer.invoke('backup:sqlite-check',id,recordId),
   forgetBackup:(id,recordId)=>ipcRenderer.invoke('backup:forget',id,recordId),
   restoreBackup:(id,recordId,redisReplace,mongoTarget)=>ipcRenderer.invoke('backup:restore',id,recordId,redisReplace,mongoTarget),
   restoreSqliteFile:id=>ipcRenderer.invoke('backup:sqlite-restore',id),

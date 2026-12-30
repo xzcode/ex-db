@@ -73,7 +73,7 @@ export function objectMenu(kind:DatabaseKind,node:ExplorerNode,saved:boolean,tra
  }
  if(!catalogInspection(kind,node)){if(mongo&&['mongo-function','gridfs-bucket'].includes(node.kind)){add('open','打开');add('copy-name','复制名称');add('refresh','刷新',{divider:true})}return items}
  add('open',node.kind==='collection'?'打开集合':node.kind==='view'?'打开视图':node.kind==='table'?'打开表':'打开')
- if(!node.readOnly&&(node.kind==='table'||node.kind==='collection'||node.kind==='mongo-indexes'))add('structure',mongo?'查看索引':'结构与索引')
+ if((!node.readOnly&&(node.kind==='table'||node.kind==='collection'||node.kind==='mongo-indexes'))||isExtendedSql(kind)&&['table','view'].includes(node.kind))add('structure',mongo?'查看索引':'结构与索引')
  add('inspect','对象信息');add('ddl','DDL')
  if(programKinds(kind).length){if(node.kind==='view')add('design-program','设计视图',{disabled:system||transaction});add('programs','视图与程序对象…',{disabled:system||transaction})}
  if(canDesignObject(kind,node))add(mongo?'design-collection':'design-table',mongo?'设计集合':'设计表',{disabled:transaction})

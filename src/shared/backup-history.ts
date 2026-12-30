@@ -26,3 +26,22 @@ export const backupFormats:Partial<Record<DatabaseKind,BackupFormat>>={mysql:'sq
 export function backupFormat(kind:DatabaseKind):BackupFormat{const format=backupFormats[kind];if(!format)throw Error('BACKUP_RECOVERY: 此数据库尚未接入原生备份工具');return format}
 export function restorableBackup(r:BackupRecord){return r.direction==='backup'&&r.state==='completed'&&!!r.file&&!!r.review&&r.format!=='clickhouse'}
 export function sameBackupServer(r:BackupRecord,session:{id:string;connectionId?:string;kind:DatabaseKind;displayHost:string}){return r.kind===session.kind&&r.host===session.displayHost&&(r.connectionId?session.connectionId===r.connectionId:r.sessionId===session.id)}
+
+
+// A server job is not a local file. In particular, an absent row can mean
+// that the server has purged its job log, not that the backup file is gone.
+export function backupServerObservation(record:BackupRecord,status:string|undefined,at:number):Partial<Pick<BackupRecord,'serverStatus'|'verifiedAt'|'state'|'endedAt'|'error'>>{
+ if(record.kind!=='clickhouse'||!record.serverJob||!Number.isFinite(at))throw Error('BACKUP_HISTORY: 备份历史不可用或格式无效')
+ if(record.verifiedAt!==undefined&&at<record.verifiedAt)return {}
+ const observed=status||'NOT_VISIBLE'
+ const success=record.direction==='backup'?'BACKUP_CREATED':'RESTORED'
+ const failures=record.direction==='backup'?['BACKUP_FAILED','BACKUP_CANCELLED']:['RESTORE_FAILED','RESTORE_CANCELLED']
+ const terminal=['BACKUP_CREATED','RESTORED','BACKUP_FAILED','RESTORE_FAILED','BACKUP_CANCELLED','RESTORE_CANCELLED']
+ if(terminal.includes(observed)&&observed!==success&&!failures.includes(observed))throw Error('BACKUP_RECOVERY: 服务端返回的任务类型与备份记录不一致')
+ const state=observed===success?'completed':failures.includes(observed)?'failed':undefined
+ // Keep the first terminal observation and do not reinterpret an old task as
+ // a new one. A missing/nonterminal observation cannot undo known completion.
+ if((record.state==='completed'||record.state==='failed')&&state&&record.state!==state)throw Error('BACKUP_RECOVERY: 服务端任务终态与备份记录不一致')
+ if((record.state==='completed'||record.state==='failed')&&!state&&observed!=='NOT_VISIBLE')return {}
+ return {serverStatus:observed,verifiedAt:at,...(state?{state,endedAt:record.state==='completed'||record.state==='failed'?record.endedAt??at:at,error:state==='failed'?'BACKUP_SERVER_FAILED':undefined}:{})}
+}

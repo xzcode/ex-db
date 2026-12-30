@@ -5,8 +5,11 @@ function modalRoot(){
  // Nested dialogs and teleports share the existing overlay stacking policy.
  return modals[modals.length-1]
 }
+function enabled(el:HTMLElement){return visible(el)&&!el.matches(':disabled,[aria-disabled=true]')&&!el.closest('[inert],[aria-hidden=true]')}
 function focusable(root:HTMLElement){
- return [...root.querySelectorAll<HTMLElement>('button,input,select,textarea,a[href],[tabindex],[contenteditable=true]')].filter(el=>visible(el)&&el.tabIndex>=0&&!el.matches(':disabled,[aria-disabled=true]')&&!el.closest('[inert]'))
+ const nodes=[...root.querySelectorAll<HTMLElement>('button,input,select,textarea,a[href],[tabindex],[contenteditable=true]')].filter(el=>el.tabIndex>=0&&enabled(el))
+ // Match native positive-tabindex order, followed by the ordinary DOM order.
+ return nodes.sort((a,b)=>(a.tabIndex||Number.MAX_SAFE_INTEGER)-(b.tabIndex||Number.MAX_SAFE_INTEGER))
 }
 /** A teleported command menu returns Tab to its owning dialog's focus order. */
 export function advanceModalFocus(anchor:HTMLElement|undefined,backwards:boolean){
@@ -42,12 +45,12 @@ export function useDialogFocus(root:Ref<HTMLElement|undefined>,initial:()=>HTMLE
  let previous:HTMLElement|undefined
  onMounted(()=>{
   previous=document.activeElement instanceof HTMLElement?document.activeElement:undefined
-  void nextTick(()=>{const el=root.value;if(!el||!visible(el)||modalRoot()!==el)return;const target=initial()||focusable(el)[0];if(target&&visible(target))target.focus({preventScroll:true})})
+  void nextTick(()=>{const el=root.value;if(!el||!visible(el)||modalRoot()!==el)return;const preferred=initial(),target=preferred&&el.contains(preferred)&&enabled(preferred)?preferred:focusable(el)[0];if(target)target.focus({preventScroll:true});else{el.tabIndex=-1;el.focus({preventScroll:true})}})
  })
  onBeforeUnmount(()=>{
   const origin=previous,dialog=root.value
   void nextTick(()=>{
-   if(!origin||!visible(origin))return
+   if(!origin||!enabled(origin))return
    const active=document.activeElement,top=modalRoot()
    if(top&&!top.contains(origin))return
    if(active===document.body||active===null||dialog?.contains(active)||!(active instanceof HTMLElement)||!visible(active))origin.focus({preventScroll:true})

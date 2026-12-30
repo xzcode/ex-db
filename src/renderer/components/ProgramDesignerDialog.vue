@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import {displayOperationError} from "../../shared/confirmation-cancel"
-import {computed,onMounted,ref} from 'vue'
+import {displayOperationError,isConfirmationCancelled} from "../../shared/confirmation-cancel"
+import {computed,onMounted,onBeforeUnmount,ref,watch} from 'vue'
 import type {SessionInfo} from '../../shared/types'
 import {newProgramDraft,programKinds,programKindLabel,programPlan,type ProgramDraft,type ProgramEngine,type ProgramKind,type ProgramSnapshot,type ProgramSummary} from '../../shared/program-design'
 import {t,localize} from '../i18n'
@@ -8,70 +8,99 @@ import CodeEditor from './CodeEditor.vue'
 import {vDesignerDialog} from '../designer-dialog'
 import DesignerWindowControls from './DesignerWindowControls.vue'
 const props=defineProps<{session:SessionInfo;database:string;kind?:ProgramKind;entity?:string}>()
-const emit=defineEmits<{close:[];session:[session:SessionInfo];created:[name:string,kind:ProgramKind]}>()
+const emit=defineEmits<{close:[];session:[session:SessionInfo];created:[name:string,kind:ProgramKind];busyChange:[value:boolean];disconnect:[]}>()
 const engine=props.session.kind as ProgramEngine,kinds=programKinds(engine),clone=<T,>(v:T):T=>JSON.parse(JSON.stringify(v))
 const draft=ref<ProgramDraft>(newProgramDraft(engine,props.kind||'view')),baseline=ref<ProgramSnapshot>(),objects=ref<ProgramSummary[]>([])
 const tab=ref('properties'),busy=ref(false),error=ref(''),message=ref(''),writable=ref(props.session.writable),replaceAcknowledged=ref(false)
 const listKind=ref<ProgramKind|''>(props.kind||''),listOffset=ref(0),nextOffset=ref<number>(),initial=ref(JSON.stringify(draft.value)),columnsText=ref('')
+const sessionId=props.session.id,scopeDatabase=props.database
+let disposed=false
+const current=()=>!disposed&&props.session.id===sessionId&&props.database===scopeDatabase
+const stale=ref(false),catalogReady=ref(false),requested=ref<{kind:ProgramKind;name:string}>(),search=ref('')
+const visible=computed(()=>objects.value.filter(o=>[o.name,o.table||'',t(programKindLabel(o.kind))].some(v=>v.toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase()))))
+watch(()=>props.session.writable,v=>{writable.value=v;replaceAcknowledged.value=false})
+watch(()=>JSON.stringify(draft.value),()=>{replaceAcknowledged.value=false},{flush:'sync'})
 const dirty=computed(()=>baseline.value?draft.value.body!==baseline.value.body:JSON.stringify(draft.value)!==initial.value)
-const enabled=computed(()=>!busy.value&&!props.session.transaction&&(!baseline.value||baseline.value.editable))
-const canSave=computed(()=>enabled.value&&writable.value&&!!plan.value.value&&(!baseline.value||dirty.value)&&(!plan.value.value?.replacement||replaceAcknowledged.value))
+const enabled=computed(()=>!busy.value&&!stale.value&&!props.session.transaction&&(!baseline.value||baseline.value.editable))
+const canSave=computed(()=>catalogReady.value&&enabled.value&&writable.value&&!!plan.value.value&&(!baseline.value||dirty.value)&&(!plan.value.value?.replacement||replaceAcknowledged.value))
 const plan=computed(()=>{try{return {value:programPlan(engine,props.database,draft.value,baseline.value),error:''}}catch(e){return {value:undefined,error:displayOperationError(e)}}})
 const contextRows=computed(()=>Object.entries(baseline.value?.context||{}).filter(([key,value])=>value&&!['schemaVersion','dependencies','temporaryDependencies','columns','triggerOrder','hasSqlMode'].includes(key)))
 const tabs=[{key:'properties',label:'对象属性'},{key:'body',label:'SQL 正文'},{key:'preview',label:'SQL 预览'},{key:'original',label:'原始 DDL'}]
 function mayDiscard(){return !dirty.value||window.confirm(t('切换对象将放弃尚未保存的程序修改。'))}
-async function work(fn:()=>Promise<void>){if(busy.value)return;busy.value=true;error.value='';message.value='';try{await fn()}catch(e){error.value=displayOperationError(e)}finally{busy.value=false}}
-async function list(){const result=await window.dbex.execute(props.session.id,{action:'program.list',database:props.database,...(listKind.value?{kind:listKind.value}:{}),offset:listOffset.value});objects.value=result.programObjects||[];nextOffset.value=result.nextOffset}
+let pendingChange:{name:string;kind:ProgramKind}|undefined
+async function work(fn:()=>Promise<void>){
+ if(busy.value||!current())return
+ busy.value=true;emit('busyChange',true);error.value='';message.value=''
+ try{await fn()}catch(e){if(current()&&!isConfirmationCancelled(e))error.value=displayOperationError(e)}
+ finally{if(current()){busy.value=false;emit('busyChange',false);const changed=pendingChange;pendingChange=undefined;if(changed)emit('created',changed.name,changed.kind)}}
+}
+async function list(){
+ const offset=listOffset.value,kind=listKind.value;objects.value=[];nextOffset.value=undefined;catalogReady.value=false
+ const result=await window.dbex.execute(sessionId,{action:'program.list',database:scopeDatabase,...(kind?{kind}:{}),offset})
+ if(!current())return
+ if(result.disconnected){emit('disconnect');return}
+ if(!result.programObjects)throw Error('PROGRAM_DESIGN: 没有权限完整读取原始定义')
+ objects.value=result.programObjects.filter(o=>kinds.includes(o.kind)&&(!kind||o.kind===kind));nextOffset.value=result.nextOffset;catalogReady.value=true
+}
 async function loadObject(kind:ProgramKind,name:string){
- const result=await window.dbex.execute(props.session.id,{action:'program.load',database:props.database,kind,entity:name})
- if(!result.programDesign)throw Error('PROGRAM_DESIGN: 没有权限完整读取原始定义')
- baseline.value=result.programDesign;draft.value={...newProgramDraft(engine,kind),name,body:result.programDesign.body};initial.value=JSON.stringify(draft.value);replaceAcknowledged.value=false;columnsText.value='';tab.value=result.programDesign.editable?'body':'original'
+ requested.value={kind,name};stale.value=true;replaceAcknowledged.value=false
+ const result=await window.dbex.execute(sessionId,{action:'program.load',database:scopeDatabase,kind,entity:name})
+ if(!current())return
+ if(result.disconnected){emit('disconnect');return}
+ const d=result.programDesign
+ if(!d||d.engine!==engine||d.database!==scopeDatabase||d.kind!==kind||d.name!==name)throw Error('PROGRAM_DESIGN: 没有权限完整读取原始定义')
+ baseline.value=d;draft.value={...newProgramDraft(engine,kind),name,body:d.body};initial.value=JSON.stringify(draft.value);replaceAcknowledged.value=false;columnsText.value='';tab.value=d.editable?'body':'original';stale.value=false
 }
 function selectObject(item:ProgramSummary){if(!busy.value&&mayDiscard())void work(()=>loadObject(item.kind,item.name))}
-function create(kind:ProgramKind=draft.value.kind){if(busy.value||!mayDiscard())return;baseline.value=undefined;draft.value=newProgramDraft(engine,kind);initial.value=JSON.stringify(draft.value);replaceAcknowledged.value=false;columnsText.value='';error.value='';message.value='';tab.value='properties'}
-function changeKind(event:Event){const target=event.target as HTMLSelectElement,kind=target.value as ProgramKind;if(!kinds.includes(kind)||busy.value||!mayDiscard()){target.value=draft.value.kind;return}draft.value=newProgramDraft(engine,kind);initial.value=JSON.stringify(draft.value);columnsText.value='';replaceAcknowledged.value=false;error.value='';message.value=''}
-function setColumns(){draft.value.columns=columnsText.value.split(',').map(v=>v.trim()).filter(Boolean)}
-async function unlock(){await work(async()=>{const session=await window.dbex.setWriteAccess(props.session.id,true);writable.value=session.writable;emit('session',session)})}
+function create(kind:ProgramKind=draft.value.kind){if(busy.value||!mayDiscard())return;requested.value=undefined;stale.value=false;baseline.value=undefined;draft.value=newProgramDraft(engine,kind);initial.value=JSON.stringify(draft.value);replaceAcknowledged.value=false;columnsText.value='';error.value='';message.value='';tab.value='properties'}
+function changeKind(event:Event){const target=event.target as HTMLSelectElement,kind=target.value as ProgramKind;if(!kinds.includes(kind)||busy.value||stale.value||!mayDiscard()){target.value=draft.value.kind;return}draft.value=newProgramDraft(engine,kind);initial.value=JSON.stringify(draft.value);columnsText.value='';replaceAcknowledged.value=false;error.value='';message.value=''}
+function setColumns(){if(!enabled.value)return;draft.value.columns=columnsText.value.split(',').map(v=>v.trim()).filter(Boolean)}
+async function unlock(){if(props.session.transaction)return;await work(async()=>{const session=await window.dbex.setWriteAccess(sessionId,true);if(current()){writable.value=session.writable;emit('session',session)}})}
 async function save(){
  if(!canSave.value)return
+ const payload=clone(draft.value),prior=baseline.value?clone(baseline.value):undefined,allowReplace=replaceAcknowledged.value
  await work(async()=>{
-  await window.dbex.execute(props.session.id,{action:'program.save',database:props.database,draft:clone(draft.value),...(baseline.value?{baseline:clone(baseline.value)}:{}),allowReplace:replaceAcknowledged.value,confirmed:true})
-  const name=draft.value.name,kind=draft.value.kind;initial.value=JSON.stringify(draft.value);emit('created',name,kind)
-  await loadObject(kind,name);await list();message.value=t('程序对象已保存')
+  try{const response=await window.dbex.execute(sessionId,{action:'program.save',database:scopeDatabase,draft:payload,...(prior?{baseline:prior}:{}),allowReplace,confirmed:true});if(!current())return;if(response.disconnected){emit('disconnect');return}}
+  catch(e){if(current()&&!isConfirmationCancelled(e)){stale.value=true;replaceAcknowledged.value=false;requested.value={kind:payload.kind,name:payload.name}}throw e}
+  initial.value=JSON.stringify(payload);requested.value={kind:payload.kind,name:payload.name};stale.value=true;replaceAcknowledged.value=false
+  pendingChange={name:payload.name,kind:payload.kind};message.value=t('程序对象已保存')
+  await loadObject(payload.kind,payload.name);await list()
  })
 }
 async function drop(){
- if(!baseline.value?.droppable||!writable.value||busy.value||props.session.transaction||!mayDiscard())return
+ if(stale.value||!catalogReady.value||!baseline.value?.droppable||!writable.value||busy.value||props.session.transaction||!mayDiscard())return
+ const snapshot=clone(baseline.value)
  await work(async()=>{
-  const snapshot=clone(baseline.value!)
-  await window.dbex.execute(props.session.id,{action:'program.drop',database:props.database,kind:snapshot.kind,entity:snapshot.name,baseline:snapshot,confirmed:true})
-  emit('created',snapshot.name,snapshot.kind);baseline.value=undefined;draft.value=newProgramDraft(engine,snapshot.kind);initial.value=JSON.stringify(draft.value);tab.value='properties';await list();message.value=t('程序对象已删除')
+  try{const response=await window.dbex.execute(sessionId,{action:'program.drop',database:scopeDatabase,kind:snapshot.kind,entity:snapshot.name,baseline:snapshot,confirmed:true});if(!current())return;if(response.disconnected){emit('disconnect');return}}
+  catch(e){if(current()&&!isConfirmationCancelled(e)){stale.value=true;replaceAcknowledged.value=false;requested.value={kind:snapshot.kind,name:snapshot.name}}throw e}
+  pendingChange={name:snapshot.name,kind:snapshot.kind};requested.value=undefined;stale.value=false;baseline.value=undefined;draft.value=newProgramDraft(engine,snapshot.kind);initial.value=JSON.stringify(draft.value);tab.value='properties';message.value=t('程序对象已删除');await list()
  })
 }
 function close(){if(!busy.value&&mayDiscard())emit('close')}
-function refresh(){if(busy.value||!mayDiscard())return;void work(async()=>{if(baseline.value)await loadObject(baseline.value.kind,baseline.value.name);await list()})}
-function page(next:number){listOffset.value=next;void work(list)}
-onMounted(()=>{void work(async()=>{await list();if(props.entity&&props.kind)await loadObject(props.kind,props.entity)})})
+function refresh(){if(busy.value||!mayDiscard())return;void work(async()=>{const target=requested.value||(baseline.value?{kind:baseline.value.kind,name:baseline.value.name}:undefined);if(target)await loadObject(target.kind,target.name);await list()})}
+function page(next:number){if(busy.value)return;listOffset.value=next;void work(list)}
+onMounted(()=>void work(async()=>{await list();if(current()&&props.entity&&props.kind)await loadObject(props.kind,props.entity)}))
+onBeforeUnmount(()=>{disposed=true;pendingChange=undefined;emit('busyChange',false)})
 </script>
 <template>
- <Teleport to="body"><div class="modal-backdrop" @keydown.esc.stop="close"><section v-designer-dialog class="dialog object-designer-dialog program-designer" role="dialog" aria-modal="true" :aria-label="t('程序对象设计器')">
+ <Teleport to="body"><div class="modal-backdrop" @keydown.esc.stop="!$event.isComposing&&close()"><section v-designer-dialog class="dialog object-designer-dialog program-designer" role="dialog" aria-modal="true" :aria-label="t('程序对象设计器')">
   <header class="dialog-header"><div><span class="eyebrow">{{session.name}} / {{database}} · {{session.kind}}</span><h2>{{t('程序对象设计器')}}<span v-if="baseline"> — {{baseline.name}}</span></h2></div><DesignerWindowControls/><button class="icon-button" :disabled="busy" :aria-label="t('关闭')" @click="close">×</button></header>
   <div class="program-workspace">
    <aside class="program-catalog" :aria-label="t('程序对象列表')">
     <div class="program-catalog-tools"><select v-model="listKind" :aria-label="t('对象类型筛选')" :disabled="busy" @change="listOffset=0;work(list)"><option value="">{{t('全部类型')}}</option><option v-for="kind in kinds" :key="kind" :value="kind">{{t(programKindLabel(kind))}}</option></select><button class="btn secondary small" :disabled="busy" :aria-label="t('刷新')" @click="work(list)">↻</button></div>
     <button class="btn secondary small program-new" :disabled="busy" @click="create()">＋ {{t('新建程序对象')}}</button>
-    <div class="program-object-list"><button v-for="item in objects" :key="item.kind+':'+item.name" class="program-object" :class="{active:baseline?.name===item.name&&baseline.kind===item.kind}" :disabled="busy" @click="selectObject(item)"><span>{{item.name}}</span><small>{{t(programKindLabel(item.kind))}}<template v-if="item.table"> · {{item.table}}</template><template v-if="item.scope==='server'"> · {{t('服务器范围')}}</template></small></button><p v-if="!objects.length" class="helper">{{t('此页没有程序对象。')}}</p></div>
+    <input v-model="search" :placeholder="t('搜索本页程序对象')" :aria-label="t('搜索本页程序对象')" :disabled="busy"/><p class="helper">{{t('本页对象')}} {{visible.length}} / {{objects.length}}</p><div class="program-object-list"><button v-for="item in visible" :key="item.kind+':'+item.name" class="program-object" :class="{active:baseline?.name===item.name&&baseline.kind===item.kind}" :disabled="busy" :aria-pressed="baseline?.name===item.name&&baseline.kind===item.kind" @click="selectObject(item)"><span>{{item.name}}</span><small>{{t(programKindLabel(item.kind))}}<template v-if="item.table"> · {{item.table}}</template><template v-if="item.scope==='server'"> · {{t('服务器范围')}}</template></small></button><p v-if="!visible.length" class="helper">{{t(catalogReady?'此页没有程序对象。':'请刷新对象后继续')}}</p></div>
     <div class="program-pager"><button class="btn secondary small" :disabled="busy||listOffset===0" @click="page(Math.max(0,listOffset-200))">{{t('上一页')}}</button><span>{{Math.floor(listOffset/200)+1}}</span><button class="btn secondary small" :disabled="busy||nextOffset===undefined" @click="page(nextOffset!)">{{t('下一页')}}</button></div>
    </aside>
    <main class="program-main">
     <div class="object-designer-tabs"><button v-for="item in tabs.filter(item=>item.key!=='original'||baseline)" :key="item.key" :class="{active:tab===item.key}" @click="tab=item.key">{{t(item.label)}}</button><span class="toolbar-spacer"/><button :disabled="busy" @click="refresh">{{t('刷新结构')}}</button></div>
     <div class="object-designer-body">
      <p v-if="error" class="inline-message error" role="alert">{{localize(error)}}</p><p v-if="message" class="inline-message" role="status">{{message}}</p>
-     <p v-if="baseline?.reason" class="helper">{{localize(baseline.reason)}}</p>
+     <p v-if="stale" class="inline-message error">{{t('对象定义已失效，请重新加载后继续。')}}<template v-if="requested"> · {{requested.name}}</template></p><p v-if="baseline?.reason" class="helper">{{localize(baseline.reason)}}</p>
      <div v-if="!writable" class="design-toolbar"><span>{{t('当前会话只读，请先点击右上角“启用写入”。')}}</span><button class="btn secondary small" :disabled="busy" @click="unlock">{{t('启用写入')}}</button></div>
      <p v-if="session.transaction" class="inline-message">{{t('当前已有未完成事务，请先提交或回滚。')}}</p>
      <template v-if="tab==='properties'">
-      <div class="design-property-grid"><label class="field">{{t('对象类型')}}<select :value="draft.kind" :aria-label="t('对象类型')" :disabled="busy||!!baseline" @change="changeKind"><option v-for="kind in kinds" :key="kind" :value="kind">{{t(programKindLabel(kind))}}</option></select></label><label class="field">{{t('名称')}}<input v-model="draft.name" :aria-label="t('程序对象名称')" :disabled="busy||!!baseline" maxlength="200"/></label></div>
+      <div class="design-property-grid"><label class="field">{{t('对象类型')}}<select :value="draft.kind" :aria-label="t('对象类型')" :disabled="!enabled||!!baseline" @change="changeKind"><option v-for="kind in kinds" :key="kind" :value="kind">{{t(programKindLabel(kind))}}</option></select></label><label class="field">{{t('名称')}}<input v-model="draft.name" :aria-label="t('程序对象名称')" :disabled="!enabled||!!baseline" maxlength="200"/></label></div>
       <p v-if="baseline" class="helper">{{t('编辑现有对象仅替换 SQL 正文，保留原生参数、返回类型、定义者、安全模式及创建上下文。')}}</p>
       <template v-else>
        <template v-if="draft.kind==='view'"><div class="design-property-grid"><label class="field design-full">{{t('视图列名（逗号分隔，可选）')}}<input v-model="columnsText" :disabled="busy" @input="setColumns"/></label><template v-if="engine==='mysql'||engine==='mariadb'"><label class="field">ALGORITHM<select v-model="draft.algorithm" :disabled="busy"><option>UNDEFINED</option><option>MERGE</option><option>TEMPTABLE</option></select></label><label class="field">SQL SECURITY<select v-model="draft.security" :disabled="busy"><option>INVOKER</option><option>DEFINER</option></select></label><label class="field">CHECK OPTION<select v-model="draft.checkOption" :disabled="busy"><option>NONE</option><option>LOCAL</option><option>CASCADED</option></select></label></template></div></template>
@@ -89,11 +118,11 @@ onMounted(()=>{void work(async()=>{await list();if(props.entity&&props.kind)awai
      <template v-else-if="tab==='body'"><p class="helper">{{t(draft.kind==='view'?'输入 SELECT 查询；保存只创建或修改视图定义。':engine==='sqlite'?'输入触发器内部语句，无需 BEGIN END。':engine==='clickhouse'?'输入 SQL Lambda 表达式，无需参数列表与箭头。':'输入单条语句或 BEGIN END 正文，无需 DELIMITER。')}}</p><div class="program-code" :aria-label="t('SQL 正文')"><CodeEditor v-model="draft.body" :readonly="!enabled" :sql-dialect="engine" :server-version="session.serverVersion"/></div></template>
      <template v-else-if="tab==='preview'"><p v-if="plan.error" class="inline-message error" role="alert">{{localize(plan.error)}}</p><pre class="design-ddl program-preview">{{plan.value?.statements.map(sql=>sql+';').join('\n\n')||t('请完善对象定义。')}}</pre><p v-if="plan.value?.transactional" class="helper">{{t('SQLite 在单个事务中替换定义并验证依赖；失败会回滚。')}}</p></template>
      <pre v-else class="design-ddl program-preview">{{baseline?.definition}}</pre>
-     <label v-if="plan.value?.replacement" class="program-replacement"><input v-model="replaceAcknowledged" type="checkbox" :disabled="busy"/><span>{{t('我了解此引擎需要原生替换，期间可能短暂缺少对象；失败时尝试恢复，部分失败需人工检查。')}}</span></label>
+     <label v-if="plan.value?.replacement" class="program-replacement"><input v-model="replaceAcknowledged" type="checkbox" :disabled="!enabled"/><span>{{t('我了解此引擎需要原生替换，期间可能短暂缺少对象；失败时尝试恢复，部分失败需人工检查。')}}</span></label>
     </div>
    </main>
   </div>
-  <footer class="dialog-footer"><button v-if="baseline" class="btn danger-text" :disabled="busy||!writable||!baseline.droppable||session.transaction" @click="drop">{{t('删除程序对象')}}</button><span class="design-bottom-note">{{t('保存前重新读取并校验原生定义；不会自动调用函数或存储过程。')}}</span><button class="btn secondary" :disabled="busy" @click="close">{{t('关闭')}}</button><button class="btn primary" :disabled="!canSave" @click="save">{{t('保存程序对象')}}</button></footer>
+  <footer class="dialog-footer"><button v-if="baseline" class="btn danger-text" :disabled="busy||stale||!catalogReady||!writable||!baseline.droppable||session.transaction" @click="drop">{{t('删除程序对象')}}</button><span class="design-bottom-note">{{t('保存前重新读取并校验原生定义；不会自动调用函数或存储过程。')}}</span><button class="btn secondary" :disabled="busy" @click="close">{{t('关闭')}}</button><button class="btn primary" :disabled="!canSave" @click="save">{{t('保存程序对象')}}</button></footer>
  </section></div></Teleport>
 </template>
 <style scoped>

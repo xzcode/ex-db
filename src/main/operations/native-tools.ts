@@ -137,8 +137,8 @@ export async function reviewNativeInput(file:string,signal?:AbortSignal,copyTo?:
    }
    position+=bytesRead
   }
-  const after=await input.stat()
-  if(after.size!==before.size||after.mtimeMs!==before.mtimeMs||after.ctimeMs!==before.ctimeMs)throw Error('NATIVE_BACKUP: 文件在审阅后发生变化')
+  const after=await input.stat(),current=await stat(file)
+  if(after.size!==before.size||after.mtimeMs!==before.mtimeMs||after.ctimeMs!==before.ctimeMs||current.dev!==after.dev||current.ino!==after.ino||current.size!==after.size||current.mtimeMs!==after.mtimeMs||current.ctimeMs!==after.ctimeMs)throw Error('NATIVE_BACKUP: 文件在审阅后发生变化')
   checkAborted(signal)
   await output?.sync()
   return {bytes:position,sha256:hash.digest('hex'),gzip,modifiedMs:before.mtimeMs}

@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { t, localize } from '../i18n'
 import { displayOperationError } from '../../shared/confirmation-cancel'
 import { useDialogFocus } from '../dialog-focus'
+import UiIcon from './UiIcon.vue'
 import { ACTIVITY_PAGE_SIZE, activityEngine, normalizeServerActivity, serverActivityPreview, type ServerActivityMode, type ServerActivityOperation, type ServerActivityRow, type ServerActivitySnapshot } from '../../shared/server-activity'
 import type { SessionInfo } from '../../shared/types'
 
@@ -14,12 +15,18 @@ const nodes = ref<string[]>([]), node = ref(''), search = ref(''), busy = ref(fa
 const mode = ref<ServerActivityMode | ''>(''), typed = ref(''), reviewed = ref(false)
 const dialogRoot = ref<HTMLElement>()
 useDialogFocus(dialogRoot, () => dialogRoot.value)
-let disposed = false
+const sessionId=props.session.id
+const current=()=>!disposed&&props.session.id===sessionId
+let disposed=false
+const requestedOffset=ref(0),sort=ref<'native'|'elapsed'|'id'>('native'),capability=ref<'all'|'actionable'|'protected'>('all'),nodesReady=ref(false)
 const visible = computed(() => {
   const q = search.value.trim().toLocaleLowerCase()
-  return (page.value?.rows || []).filter(row => !q || [row.id, row.user, row.host, row.database, row.command, row.state, row.statement].some(value => value.toLocaleLowerCase().includes(q)))
+  const rows=(page.value?.rows||[]).filter(row=>(capability.value==='all'||capability.value==='actionable'&&(row.canQuery||row.canConnection)&&!row.protection||capability.value==='protected'&&!!row.protection)&&(!q||[row.id,row.user,row.host,row.database,row.command,row.state,row.statement].some(value=>value.toLocaleLowerCase().includes(q))))
+  if(sort.value==='elapsed')rows.sort((a,b)=>(b.elapsedSeconds??-1)-(a.elapsedSeconds??-1))
+  if(sort.value==='id')rows.sort((a,b)=>a.id.localeCompare(b.id,undefined,{numeric:true}))
+  return rows
 })
-const selectedSupportsMode = computed(() => !!selected.value && (mode.value === 'query' ? selected.value.canQuery : mode.value === 'connection' && selected.value.canConnection))
+const selectedSupportsMode = computed(() => !!selected.value && visible.value.some(r=>r.id===selected.value!.id&&r.revision===selected.value!.revision) && !selected.value.protection && (mode.value === 'query' ? selected.value.canQuery : mode.value === 'connection' && selected.value.canConnection))
 const editable = computed(() => !busy.value && !stale.value && !!page.value && props.session.writable && !props.session.transaction)
 const previewOperation = computed<ServerActivityOperation | undefined>(() => {
   const snapshot = page.value, target = selected.value
@@ -36,39 +43,46 @@ const effects = computed(() => mode.value === 'connection'
     : '请求中断所选活动查询；已提交的变更不会撤销，取消可能延迟生效。')
 
 function clearSelection() { selected.value = undefined; mode.value = ''; typed.value = ''; reviewed.value = false }
-function select(row: ServerActivityRow) { if (busy.value || stale.value) return; clearSelection(); selected.value = row; notice.value = '' }
+watch(visible,rows=>{if(selected.value&&!rows.some(r=>r.id===selected.value!.id&&r.revision===selected.value!.revision))clearSelection()},{flush:'sync'})
+function select(row: ServerActivityRow) { if (busy.value || stale.value || !visible.value.some(r=>r.id===row.id&&r.revision===row.revision)) return; clearSelection(); selected.value = row; notice.value = '' }
 function resetReview() { typed.value = ''; reviewed.value = false }
 async function task(fn: () => Promise<void>) {
-  if (busy.value || disposed) return
+  if (busy.value || !current()) return
   busy.value = true; error.value = ''; emit('busyChange', true)
-  try { await fn() } catch (e) { if (!disposed) error.value = displayOperationError(e) }
-  finally { if (!disposed) { busy.value = false; emit('busyChange', false) } }
+  try { await fn() } catch (e) { if (current()) error.value = displayOperationError(e) }
+  finally { if (current()) { busy.value = false; emit('busyChange', false) } }
 }
 async function load(offset = 0) {
   await task(async () => {
-    clearSelection(); page.value = undefined; stale.value = true
-    const result = await window.dbex.execute(props.session.id, { action: 'server.activityList', engine: engine.value, ...(node.value ? { node: node.value } : {}), offset, limit: ACTIVITY_PAGE_SIZE })
-    if (disposed) return
+    requestedOffset.value=offset;clearSelection();page.value=undefined;stale.value=true;notice.value=''
+    if(engine.value==='redis'&&!nodesReady.value)throw Error('SERVER_ACTIVITY: Native activity snapshot is unavailable')
+    const requestedNode=node.value
+    const result = await window.dbex.execute(sessionId, { action: 'server.activityList', engine: engine.value, ...(node.value ? { node: node.value } : {}), offset, limit: ACTIVITY_PAGE_SIZE })
+    if (!current()) return
     if (result.disconnected) { emit('disconnect'); return }
-    if (!result.serverActivity || result.serverActivity.engine !== engine.value) throw Error('SERVER_ACTIVITY: Native activity snapshot is unavailable')
+    if (!result.serverActivity || result.serverActivity.engine !== engine.value || result.serverActivity.offset!==offset || requestedNode&&result.serverActivity.node!==requestedNode) throw Error('SERVER_ACTIVITY: Native activity snapshot is unavailable')
     page.value = result.serverActivity; node.value = result.serverActivity.node || ''; stale.value = false
   })
 }
 async function initialize() {
   if (engine.value === 'redis') {
+    nodesReady.value=false;nodes.value=[];node.value='';clearSelection();page.value=undefined;stale.value=true
     await task(async () => {
-      const result = await window.dbex.execute(props.session.id, { action: 'redis.nodes' })
-      if (disposed) return
+      const result = await window.dbex.execute(sessionId, { action: 'redis.nodes' })
+      if (!current()) return
+      if(result.disconnected){emit('disconnect');return}
       nodes.value = result.rows.map(row => row.id).filter((value): value is string => !!value)
-      node.value = nodes.value[0] || ''
+      node.value = nodes.value[0] || '';nodesReady.value=true
     })
   }
-  if (!disposed) await load()
+  if (current()&&(engine.value!=='redis'||nodesReady.value)) await load()
 }
+function refresh(){if(engine.value==='redis'&&!nodesReady.value)void initialize();else void load(requestedOffset.value)}
 async function unlock() {
+  if(props.session.transaction)return
   await task(async () => {
-    const info = await window.dbex.setWriteAccess(props.session.id, true)
-    if (!disposed) { emit('session', info); resetReview() }
+    const info = await window.dbex.setWriteAccess(sessionId, true)
+    if (current()) { emit('session', info); resetReview() }
   })
 }
 async function terminate() {
@@ -76,10 +90,10 @@ async function terminate() {
   if (!canSubmit.value || !operation) return
   await task(async () => {
     try {
-      const result = await window.dbex.execute(props.session.id, JSON.parse(JSON.stringify(operation)))
-      if (disposed) return
+      const result = await window.dbex.execute(sessionId, JSON.parse(JSON.stringify(operation)))
+      if (!current()) return
       if (result.disconnected) { emit('disconnect'); return }
-      if (!result.serverActivityOutcome) throw Error('SERVER_ACTIVITY_UNCERTAIN: Native termination outcome is unavailable; refresh before taking further action')
+      if (!result.serverActivityOutcome||operation.action!=='server.activityTerminate'||result.serverActivityOutcome.id!==operation.target.id||result.serverActivityOutcome.mode!==operation.mode) throw Error('SERVER_ACTIVITY_UNCERTAIN: Native termination outcome is unavailable; refresh before taking further action')
       notice.value = t(result.serverActivityOutcome.state === 'gone' ? '目标已结束，未发送终止命令。' : result.serverActivityOutcome.state === 'not-matched' ? '服务端未终止任何匹配目标，请刷新确认当前状态。' : '终止请求已提交，请刷新确认目标状态。')
       stale.value = true; resetReview()
     } catch (e) {
@@ -93,12 +107,14 @@ onBeforeUnmount(() => { disposed = true; page.value = undefined; clearSelection(
 </script>
 
 <template>
-<Teleport to="body"><div class="modal-backdrop" @keydown.esc.stop="close"><section ref="dialogRoot" class="dialog activity-dialog" role="dialog" aria-modal="true" tabindex="-1" :aria-label="t('活动会话与查询')">
-  <header class="dialog-header"><div><span class="eyebrow">{{ session.name }} · {{ session.displayHost }}</span><h2>{{ t('活动会话与查询') }}</h2></div><button class="icon-button" :aria-label="t('关闭')" :disabled="busy" @click="close">×</button></header>
+<Teleport to="body"><div class="modal-backdrop" @keydown.esc.stop="!$event.isComposing&&close()"><section ref="dialogRoot" class="dialog activity-dialog" role="dialog" aria-modal="true" tabindex="-1" :aria-label="t('活动会话与查询')">
+  <header class="dialog-header"><UiIcon name="activity"/><div class="activity-title"><span class="eyebrow">{{ session.name }} · {{ session.displayHost }}</span><h2>{{ t('活动会话与查询') }}</h2></div><button class="icon-button" :aria-label="t('关闭')" :disabled="busy" @click="close">×</button></header>
   <div class="editor-toolbar activity-toolbar">
     <label v-if="engine==='redis'" class="inline-field">{{ t('节点') }}<select v-model="node" :aria-label="t('节点')" :disabled="busy" @change="notice='';load()"><option v-for="value in [...new Set([...nodes,node].filter(Boolean))]" :key="value" :value="value">{{ value }}</option></select></label>
     <input v-model="search" :aria-label="t('筛选本页活动')" :placeholder="t('筛选本页活动')" :disabled="busy"/>
-    <span class="toolbar-spacer"/><button class="btn secondary small" :disabled="busy" @click="load(page?.offset||0)">{{ t('刷新') }}</button>
+    <select v-model="capability" :aria-label="t('活动能力筛选')" :disabled="busy"><option value="all">{{t('全部活动')}}</option><option value="actionable">{{t('可终止活动')}}</option><option value="protected">{{t('受保护活动')}}</option></select>
+    <select v-model="sort" :aria-label="t('本页活动排序')" :disabled="busy"><option value="native">{{t('服务端顺序')}}</option><option value="elapsed">{{t('耗时降序')}}</option><option value="id">ID</option></select>
+    <span class="toolbar-spacer"/><button class="btn secondary small" :disabled="busy" @click="refresh">{{ t('刷新') }}</button>
     <button v-if="!session.writable" class="btn secondary small" :disabled="busy||session.transaction" @click="unlock">{{ t('启用写入') }}</button>
   </div>
   <p class="compact-help">{{ t('原生活动快照；每页最多 100 项，仅显示当前账户可见的活动。') }}</p>
@@ -111,10 +127,11 @@ onBeforeUnmount(() => { disposed = true; page.value = undefined; clearSelection(
   <p v-if="error" class="inline-message error" role="alert">{{ localize(error) }}</p>
   <p v-if="notice" class="inline-message notice" role="status">{{ notice }}</p>
   <p v-if="stale&&page" class="inline-message notice">{{ t('此快照已失效，请刷新后继续。') }}</p>
+  <div v-if="page" class="activity-summary"><span>{{t('本页活动')}} <strong>{{page.rows.length}}</strong></span><span>{{t('当前筛选')}} <strong>{{visible.length}}</strong></span><span>{{t('可终止活动')}} <strong>{{page.rows.filter(r=>!r.protection&&(r.canQuery||r.canConnection)).length}}</strong></span><span>{{t('快照时间')}}: {{new Date(page.observedAt).toLocaleTimeString()}}</span></div>
   <div class="activity-body">
     <section class="activity-list" :aria-label="t('活动列表')">
       <div class="activity-table-wrap"><table class="activity-table"><thead><tr><th>ID</th><th>{{ t('用户') }}</th><th>{{ t('数据库') }}</th><th>{{ t('命令') }}</th><th>{{ t('耗时（秒）') }}</th></tr></thead><tbody>
-        <tr v-for="row in visible" :key="row.id" :class="{selected:selected?.id===row.id}"><td><button class="activity-target" :disabled="busy||stale" :aria-label="t('查看活动')+' '+row.id" :aria-pressed="selected?.id===row.id" @click="select(row)">{{ row.id }}</button></td><td>{{ row.user||'—' }}</td><td>{{ row.database||'—' }}</td><td>{{ row.command }}<span v-if="row.protection" class="protected-tag"> · {{ t('受保护') }}</span></td><td>{{ row.elapsedSeconds??'—' }}</td></tr>
+        <tr v-for="row in visible" :key="row.id" :class="{selected:selected?.id===row.id}" :aria-selected="selected?.id===row.id" @click="select(row)"><td><button class="activity-target" :disabled="busy||stale" :aria-label="t('查看活动')+' '+row.id" :aria-pressed="selected?.id===row.id" @click.stop="select(row)">{{ row.id }}</button></td><td>{{ row.user||'—' }}</td><td>{{ row.database||'—' }}</td><td>{{ row.command }}<span v-if="row.protection" class="protected-tag"> · {{ t('受保护') }}</span></td><td>{{ row.elapsedSeconds??'—' }}</td></tr>
       </tbody></table><p v-if="!busy&&!visible.length" class="empty-state">{{ t(search?'本页没有匹配的活动':'当前没有可见活动') }}</p></div>
       <div class="editor-toolbar activity-pagination"><span>{{ page?.rows.length?(page.offset+1):0 }}–{{ (page?.offset||0)+(page?.rows.length||0) }}</span><span class="toolbar-spacer"/><button class="btn secondary small" :disabled="busy||!page||page.offset===0" @click="load(Math.max(0,(page?.offset||0)-ACTIVITY_PAGE_SIZE))">{{ t('上一页') }}</button><button class="btn secondary small" :disabled="busy||page?.nextOffset===undefined" @click="load(page?.nextOffset)">{{ t('下一页') }}</button></div>
       <p v-if="page?.truncated" class="compact-help">{{ t('仍有更多活动；翻页期间列表可能变化。') }}</p>
@@ -125,7 +142,7 @@ onBeforeUnmount(() => { disposed = true; page.value = undefined; clearSelection(
         <dl><dt>{{ t('用户') }}</dt><dd>{{ selected.user||'—' }}</dd><dt>{{ t('客户端地址') }}</dt><dd>{{ selected.host||'—' }}</dd><dt>{{ t('数据库') }}</dt><dd>{{ selected.database||'—' }}</dd><dt>{{ t('命令') }}</dt><dd>{{ selected.command||'—' }}</dd><dt>{{ t('状态') }}</dt><dd>{{ selected.state||'—' }}</dd><dt>{{ t('耗时（秒）') }}</dt><dd>{{ selected.elapsedSeconds??'—' }}</dd><template v-if="selected.memoryBytes!==undefined"><dt>{{ t('内存（字节）') }}</dt><dd>{{ selected.memoryBytes }}</dd></template></dl>
         <h3>{{ t('脱敏语句结构') }}</h3><pre v-if="selected.statement">{{ selected.statement }}</pre><p v-else class="compact-help">{{ t('此活动不提供语句正文。') }}</p>
         <p v-if="selected.protection" class="inline-message notice">{{ t(protections[selected.protection]) }}</p>
-        <template v-if="selected.canQuery||selected.canConnection">
+        <template v-if="!selected.protection&&(selected.canQuery||selected.canConnection)">
           <label class="field">{{ t('终止方式') }}<select v-model="mode" :aria-label="t('终止方式')" :disabled="!editable" @change="resetReview"><option value="">{{ t('选择终止方式') }}</option><option v-if="selected.canQuery" value="query">{{ t('仅终止当前查询') }}</option><option v-if="selected.canConnection" value="connection">{{ t('断开客户端连接') }}</option></select></label>
           <template v-if="mode"><p class="inline-message notice">{{ t(effects) }}</p><p v-if="engine==='mysql'||engine==='mariadb'" class="compact-help">{{ t('服务端按连接 ID 终止；重新核验与提交之间，当前语句仍可能改变。') }}</p><h3>{{ t('原生操作预览') }}</h3><pre>{{ preview }}</pre><label class="field">{{ t('输入目标 ID 以确认') }}<input v-model="typed" :aria-label="t('输入目标 ID 以确认')" :placeholder="selected.id" autocomplete="off" :disabled="!editable" @input="reviewed=false"/></label><label class="activity-review"><input v-model="reviewed" type="checkbox" :disabled="!editable||typed!==selected.id"/>{{ t('我已核对目标、终止方式和影响') }}</label></template>
           <p v-if="!session.writable" class="compact-help">{{ t('启用写入后可选择终止操作。') }}</p>
@@ -139,5 +156,5 @@ onBeforeUnmount(() => { disposed = true; page.value = undefined; clearSelection(
 </template>
 
 <style scoped>
-.activity-dialog{width:min(1200px,96vw);height:min(880px,94vh);display:flex;flex-direction:column;overflow:hidden}.activity-toolbar input{min-width:140px;width:220px}.activity-body{display:grid;grid-template-columns:minmax(0,55%) minmax(0,45%);flex:1;min-height:0;overflow:hidden}.activity-list{display:flex;flex-direction:column;min-width:0;border-inline-end:1px solid var(--border)}.activity-table-wrap{overflow:auto;flex:1;min-height:0}.activity-table{width:100%;border-collapse:collapse;font-size:12px;text-align:start}.activity-table th{text-align:start;position:sticky;top:0;background:var(--input);font-weight:500}.activity-table td,.activity-table th{padding:8px;border-bottom:1px solid var(--border);max-width:200px;overflow-wrap:anywhere}.activity-table tr.selected{background:var(--selected)}.activity-target{border:0;background:transparent;color:inherit;text-align:start;cursor:pointer;font-family:var(--font-mono,monospace);font-size:12px;overflow-wrap:anywhere}.activity-target:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.protected-tag{font-size:11px;opacity:.65}.activity-details{overflow:auto;padding:8px 14px;font-size:12px;min-width:0}.activity-details h3{font-size:13px;margin:10px 0}.activity-details dl{display:grid;grid-template-columns:100px minmax(0,1fr);gap:7px 12px}.activity-details dt{opacity:.7}.activity-details dd{margin:0;overflow-wrap:anywhere;user-select:text}.activity-details pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:10px;background:var(--input);max-height:180px;overflow:auto;user-select:text;font-size:12px}.activity-review{display:flex;gap:8px;align-items:flex-start;margin:12px 0}.activity-pagination{font-size:12px;flex-wrap:wrap}.activity-dialog>.compact-help{margin:3px 12px}.activity-list>.compact-help{margin:3px 8px 8px}@media(max-width:760px){.activity-body{grid-template-columns:1fr;grid-template-rows:minmax(120px,40%) minmax(0,60%)}.activity-list{border-inline-end:0;border-bottom:1px solid var(--border)}}
+.activity-dialog .dialog-header{padding:12px 16px;gap:8px;background:var(--panel-raised)}.activity-title{flex:1;min-width:0}.activity-title h2{font-size:16px}.activity-toolbar{flex-wrap:wrap;gap:6px}.activity-summary{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:8px 12px;margin:4px 8px;background:var(--panel-raised);border:1px solid var(--border);font-size:12px;color:var(--muted)}.activity-summary strong{color:var(--text);font-variant-numeric:tabular-nums}.activity-table tbody tr{cursor:pointer}.activity-dialog{width:min(1200px,96vw);height:min(880px,94vh);display:flex;flex-direction:column;overflow:hidden}.activity-toolbar input{min-width:140px;width:220px}.activity-body{display:grid;grid-template-columns:minmax(0,55%) minmax(0,45%);flex:1;min-height:0;overflow:hidden}.activity-list{display:flex;flex-direction:column;min-width:0;border-inline-end:1px solid var(--border)}.activity-table-wrap{overflow:auto;flex:1;min-height:0}.activity-table{width:100%;border-collapse:collapse;font-size:12px;text-align:start}.activity-table th{text-align:start;position:sticky;top:0;background:var(--input);font-weight:500}.activity-table td,.activity-table th{padding:8px;border-bottom:1px solid var(--border);max-width:200px;overflow-wrap:anywhere}.activity-table tr.selected{background:var(--selected)}.activity-target{border:0;background:transparent;color:inherit;text-align:start;cursor:pointer;font-family:var(--font-mono,monospace);font-size:12px;overflow-wrap:anywhere}.activity-target:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.protected-tag{font-size:11px;opacity:.65}.activity-details{overflow:auto;padding:8px 14px;font-size:12px;min-width:0}.activity-details h3{font-size:13px;margin:10px 0}.activity-details dl{display:grid;grid-template-columns:100px minmax(0,1fr);gap:7px 12px}.activity-details dt{opacity:.7}.activity-details dd{margin:0;overflow-wrap:anywhere;user-select:text}.activity-details pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:10px;background:var(--input);max-height:180px;overflow:auto;user-select:text;font-size:12px}.activity-review{display:flex;gap:8px;align-items:flex-start;margin:12px 0}.activity-pagination{font-size:12px;flex-wrap:wrap}.activity-dialog>.compact-help{margin:3px 12px}.activity-list>.compact-help{margin:3px 8px 8px}@media(max-width:760px){.activity-body{grid-template-columns:1fr;grid-template-rows:minmax(120px,40%) minmax(0,60%)}.activity-list{border-inline-end:0;border-bottom:1px solid var(--border)}}
 </style>

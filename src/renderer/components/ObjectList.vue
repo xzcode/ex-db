@@ -40,10 +40,18 @@ function commandKey(event:KeyboardEvent){
  event.preventDefault();event.stopPropagation();buttons[next]?.focus({preventScroll:true})
 }
 const scope=computed(()=>[props.kind,props.node?.category||props.node?.kind||'root'].join(':'))
-const scrollHost=ref<HTMLElement>(),viewport=ref(0),draftWidth=ref<{key:string;width:number}>()
-let observer:ResizeObserver|undefined,stopResize:(()=>void)|undefined
-onMounted(()=>{if(scrollHost.value){viewport.value=scrollHost.value.clientWidth;observer=new ResizeObserver(()=>{viewport.value=scrollHost.value?.clientWidth||0});observer.observe(scrollHost.value)}})
-onBeforeUnmount(()=>{observer?.disconnect();stopResize?.()})
+const scrollHost=ref<HTMLElement>(),viewport=ref(0),viewportHeight=ref(400),scrollTop=ref(0),headerHeight=ref(32),draftWidth=ref<{key:string;width:number}>()
+const CATALOG_ROW_HEIGHT=30,CATALOG_OVERSCAN=8
+let observer:ResizeObserver|undefined,stopResize:(()=>void)|undefined,scrollFrame=0
+function measureCatalog(){
+ const host=scrollHost.value;if(!host)return
+ viewport.value=host.clientWidth;viewportHeight.value=host.clientHeight
+ headerHeight.value=host.querySelector('thead')?.getBoundingClientRect().height||32
+ scrollTop.value=host.scrollTop
+}
+function onCatalogScroll(){if(scrollFrame)return;scrollFrame=requestAnimationFrame(()=>{scrollFrame=0;scrollTop.value=scrollHost.value?.scrollTop||0})}
+onMounted(()=>{if(scrollHost.value){measureCatalog();observer=new ResizeObserver(measureCatalog);observer.observe(scrollHost.value);const header=scrollHost.value.querySelector('thead');if(header)observer.observe(header)}})
+onBeforeUnmount(()=>{observer?.disconnect();stopResize?.();if(scrollFrame)cancelAnimationFrame(scrollFrame)})
 function defaultWidth(column:CatalogColumn){return column.kind==='name'?230:column.kind==='boolean'?100:Math.max(125,Math.min(220,t(column.label).length*14+30))}
 function baseWidth(column:CatalogColumn){return draftWidth.value?.key===column.key?draftWidth.value.width:catalogWidths.value[scope.value]?.[column.key]||defaultWidth(column)}
 function columnWidth(column:CatalogColumn){const base=baseWidth(column);return column.kind==='name'&&!catalogWidths.value[scope.value]?.[column.key]&&draftWidth.value?.key!==column.key?Math.max(base,viewport.value-columns.value.filter(c=>c.key!==column.key).reduce((n,c)=>n+baseWidth(c),0)):base}
@@ -72,13 +80,45 @@ onMounted(()=>window.addEventListener('storage',externalGroupChange));onBeforeUn
 const grouped=computed(()=>groupedObjects(rows.value,organization.value))
 const visibleRows=computed(()=>grouped.value.filter(g=>!organization.value.collapsed.includes(g.id)||!!query.value.trim()||organization.value.flatten).flatMap(g=>g.nodes))
 const visibleIds=computed(()=>visibleRows.value.map(n=>n.id))
-const selectedNodes=computed(()=>visibleRows.value.filter(n=>selection.value.includes(n.id)))
-const tabStop=computed(()=>visibleIds.value.includes(focusedId.value)?focusedId.value:visibleIds.value.includes(selected.value)?selected.value:visibleIds.value[0])
-
+const visibleIdSet=computed(()=>new Set(visibleIds.value))
+const visibleIndex=computed(()=>new Map(visibleIds.value.map((id,index)=>[id,index])))
+const selectedIdSet=computed(()=>new Set(selection.value))
+const selectedNodes=computed(()=>visibleRows.value.filter(n=>selectedIdSet.value.has(n.id)))
+// The fixed-height flat catalog preserves logical selection and row order
+// while mounting only a window of rows. Group headings keep their original
+// layout/drag behavior until a variable-height virtualizer is warranted.
+const catalogVirtual=computed(()=>!organization.value.groups.length&&visibleRows.value.length>200)
+const catalogRange=computed(()=>{
+ const total=visibleRows.value.length
+ if(!catalogVirtual.value)return {start:0,end:total}
+ const count=Math.max(1,Math.ceil((viewportHeight.value-headerHeight.value)/CATALOG_ROW_HEIGHT))
+ const first=Math.min(Math.max(0,Math.floor(scrollTop.value/CATALOG_ROW_HEIGHT)),Math.max(0,total-count))
+ return {start:Math.max(0,first-CATALOG_OVERSCAN),end:Math.min(total,first+count+CATALOG_OVERSCAN)}
+})
+const renderGroups=computed(()=>catalogVirtual.value?[{id:'',name:'',nodes:visibleRows.value.slice(catalogRange.value.start,catalogRange.value.end)}]:grouped.value)
+const topSpace=computed(()=>catalogVirtual.value?catalogRange.value.start*CATALOG_ROW_HEIGHT:0)
+const bottomSpace=computed(()=>catalogVirtual.value?(visibleRows.value.length-catalogRange.value.end)*CATALOG_ROW_HEIGHT:0)
+const tabStop=computed(()=>{
+ const preferred=visibleIdSet.value.has(focusedId.value)?focusedId.value:visibleIdSet.value.has(selected.value)?selected.value:visibleIds.value[0]
+ if(!catalogVirtual.value)return preferred
+ const index=preferred?visibleIndex.value.get(preferred):undefined
+ return index!==undefined&&index>=catalogRange.value.start&&index<catalogRange.value.end?preferred:visibleIds.value[catalogRange.value.start]
+})
+function resetCatalogScroll(){scrollTop.value=0;if(scrollHost.value)scrollHost.value.scrollTop=0}
+watch([query,sortKey,direction,()=>props.connectionId,()=>props.kind,()=>props.node?.id],resetCatalogScroll)
 function focusRow(id:string){
+ const index=visibleIndex.value.get(id)
+ if(index===undefined)return
  focusedId.value=id
+ const host=scrollHost.value
+ if(catalogVirtual.value&&host){
+  const top=index*CATALOG_ROW_HEIGHT,height=Math.max(CATALOG_ROW_HEIGHT,host.clientHeight-headerHeight.value)
+  if(top<host.scrollTop)host.scrollTop=top
+  else if(top+CATALOG_ROW_HEIGHT>host.scrollTop+height)host.scrollTop=top+CATALOG_ROW_HEIGHT-height
+  scrollTop.value=host.scrollTop
+ }
  void nextTick(()=>{
-  if(!visibleIds.value.includes(id))return
+  if(!visibleIdSet.value.has(id))return
   const el=[...scrollHost.value?.querySelectorAll<HTMLElement>('[data-catalog-id]')||[]].find(el=>el.dataset.catalogId===id)
   el?.focus({preventScroll:true});el?.scrollIntoView({block:'nearest'})
  })
@@ -86,7 +126,7 @@ function focusRow(id:string){
 function select(node:ExplorerNode,event?:Pick<MouseEvent,'shiftKey'|'ctrlKey'|'metaKey'>){
  const mode=event?.shiftKey?(event.ctrlKey||event.metaKey?'extend':'range'):event?.ctrlKey||event?.metaKey?'toggle':'single'
  selection.value=selectCatalogRows(visibleIds.value,selection.value,node.id,anchor.value,mode)
- if(visibleIds.value.includes(node.id))focusedId.value=node.id
+ if(visibleIdSet.value.has(node.id))focusedId.value=node.id
  if(!event?.shiftKey)anchor.value=node.id
  emit('select',selection.value.includes(node.id)?node:selectedNodes.value.at(-1))
 }
@@ -106,7 +146,7 @@ function keyRow(event:KeyboardEvent,node:ExplorerNode){
   select(node,{shiftKey:event.shiftKey,ctrlKey:event.shiftKey?event.ctrlKey:true,metaKey:event.metaKey});return
  }
  if(!['ArrowDown','ArrowUp','Home','End'].includes(event.key))return
- const i=visibleIds.value.indexOf(node.id),next=visibleRows.value[event.key==='Home'?0:event.key==='End'?visibleRows.value.length-1:i+(event.key==='ArrowDown'?1:-1)]
+ const i=visibleIndex.value.get(node.id)??-1,next=visibleRows.value[event.key==='Home'?0:event.key==='End'?visibleRows.value.length-1:i+(event.key==='ArrowDown'?1:-1)]
  event.preventDefault();event.stopPropagation()
  if(!next)return
  if(event.shiftKey||!event.ctrlKey&&!event.metaKey)select(next,event)
@@ -148,14 +188,15 @@ const selectedNode=computed(()=>selectedNodes.value.length===1?selectedNodes.val
 // Keep toolbar geometry stable on the first click, including at wrap widths.
 const designAvailable=computed(()=>props.nodes.some(node=>canDesignObject(props.kind,node)))
 watch(visibleIds,ids=>{
- selection.value=selection.value.filter(id=>ids.includes(id))
+ const visibleSet=new Set(ids)
+ selection.value=selection.value.filter(id=>visibleSet.has(id))
  const survivor=selectedNodes.value.at(-1)
- if(!ids.includes(focusedId.value))focusedId.value=survivor?.id||ids[0]||''
- if(!ids.includes(anchor.value))anchor.value=survivor?.id||''
+ if(!visibleSet.has(focusedId.value))focusedId.value=survivor?.id||ids[0]||''
+ if(!visibleSet.has(anchor.value))anchor.value=survivor?.id||''
  // A hidden active row must not clear other selected objects that survived the filter.
- if(selected.value&&!ids.includes(selected.value))emit('select',survivor)
+ if(selected.value&&!visibleSet.has(selected.value))emit('select',survivor)
 })
-watch(()=>props.selectedId,id=>{if(id&&visibleIds.value.includes(id)&&!selection.value.includes(id))selection.value=[id];else if(!id)selection.value=[]},{immediate:true})
+watch(()=>props.selectedId,id=>{if(id&&visibleIdSet.value.has(id)&&!selectedIdSet.value.has(id))selection.value=[id];else if(!id)selection.value=[]},{immediate:true})
 const incomplete=computed(()=>columns.value.length>1&&props.nodes.some(n=>!n.metrics?.length))
 watch([()=>props.connectionId,()=>props.kind,()=>props.node?.id],()=>{query.value='';sortKey.value='name';direction.value=1;selection.value=[];anchor.value='';focusedId.value='';groupDialog.value=false;renameOpen.value=false})
 function sortBy(column:CatalogColumn){direction.value=sortKey.value===column.key&&direction.value===1?-1:1;sortKey.value=column.key}
@@ -205,20 +246,22 @@ function applyRename(){if(!selectedNode.value||!renameValue.value.trim())return;
     <template v-if="inspectorAvailable&&!globalInspectorTab"><UiToolButton icon="info" :label="t('对象信息')" @click="openGlobalInspector('info')"/><UiToolButton icon="code" label="DDL" @click="openGlobalInspector('ddl')"/></template>
    </div>
   </div>
-  <div ref="scrollHost" class="object-list-scroll">
-   <table class="object-list-table" :aria-label="node?title(node):t('对象')" :style="{width:tableWidth+'px'}">
+  <div ref="scrollHost" class="object-list-scroll" @scroll.passive="onCatalogScroll">
+   <table class="object-list-table" :class="{'catalog-virtual':catalogVirtual}" :aria-rowcount="catalogVirtual?visibleRows.length+1:undefined" :aria-label="node?title(node):t('对象')" :style="{width:tableWidth+'px'}">
     <colgroup><col v-for="column in columns" :key="column.key" :style="{width:columnWidth(column)+'px'}"/></colgroup>
     <thead><tr><th v-for="column in columns" :key="column.key" :aria-sort="sortKey===column.key?(direction===1?'ascending':'descending'):undefined"><button type="button" @click="sortBy(column)">{{ t(column.label) }}<span v-if="sortKey===column.key" aria-hidden="true">{{ direction===1?'↑':'↓' }}</span></button><span class="catalog-column-resize" role="separator" aria-orientation="vertical" :aria-label="t('调整列宽')+': '+t(column.label)" :aria-valuemin="catalogWidthMin" :aria-valuemax="catalogWidthMax" :aria-valuenow="columnWidth(column)" tabindex="0" @pointerdown.stop="resize($event,column)" @keydown.stop="resizeKey($event,column)" @dblclick.stop="autoFit(column)"/></th></tr></thead>
     <tbody>
-      <template v-for="group in grouped" :key="group.id">
+      <tr v-if="topSpace" class="catalog-spacer" aria-hidden="true"><td :colspan="columns.length" :style="{height:topSpace+'px'}"/></tr>
+      <template v-for="group in renderGroups" :key="group.id">
       <tr v-if="group.id||dragMembers.length&&organization.groups.length" class="catalog-group-heading" @dragover.prevent @drop.prevent="dropGroup($event,group.id)"><td :colspan="columns.length"><div class="catalog-group-line"><button v-if="group.id" class="catalog-group-toggle" type="button" :aria-expanded="!organization.collapsed.includes(group.id)||!!query.trim()" @click="toggleGroup(group.id)"><UiIcon :name="organization.collapsed.includes(group.id)&&!query.trim()?(locale==='ar'?'chevron-left':'chevron-right'):'chevron-down'"/><span>{{group.name}} ({{group.nodes.length}})</span></button><span v-else>{{t('未分组')}}</span><span class="toolbar-spacer"/><template v-if="group.id"><button class="ghost-icon" :title="t('重命名分组')+' '+group.name" :aria-label="t('重命名分组')+' '+group.name" @click="showGroups('rename',group.id)"><UiIcon name="edit"/></button><button class="ghost-icon" :title="t('删除对象分组')+' '+group.name" :aria-label="t('删除对象分组')+' '+group.name" @click="showGroups('remove',group.id)"><UiIcon name="close"/></button></template></div></td></tr>
       <template v-if="!organization.collapsed.includes(group.id)||query.trim()||organization.flatten">
-      <tr v-for="item in group.nodes" :key="item.id" :data-catalog-id="item.id" :aria-selected="selection.includes(item.id)" :class="{selected:selection.includes(item.id)}" :tabindex="tabStop===item.id?0:-1" :draggable="!!orgScope&&!!objectIdentity(item)&&!busy" @focus="focusedId=item.id" @dragstart="dragStart($event,item)" @dragend="dragMembers=[]" @click="select(item,$event)" @contextmenu="menu($event,item)" @keydown.shift.f10.prevent="menu($event,item)" @keydown="keyRow($event,item)" @dblclick.prevent.stop="open(item)" @keydown.enter.prevent="!$event.isComposing&&open(item)">
+      <tr v-for="item in group.nodes" :key="item.id" :data-catalog-id="item.id" :aria-selected="selectedIdSet.has(item.id)" :aria-rowindex="catalogVirtual?(visibleIndex.get(item.id)??0)+2:undefined" :class="{selected:selectedIdSet.has(item.id),'virtual-even':catalogVirtual&&((visibleIndex.get(item.id)??0)%2===1)}" :tabindex="tabStop===item.id?0:-1" :draggable="!!orgScope&&!!objectIdentity(item)&&!busy" @focus="focusedId=item.id" @dragstart="dragStart($event,item)" @dragend="dragMembers=[]" @click="select(item,$event)" @contextmenu="menu($event,item)" @keydown.shift.f10.prevent="menu($event,item)" @keydown="keyRow($event,item)" @dblclick.prevent.stop="open(item)" @keydown.enter.prevent="!$event.isComposing&&open(item)">
        <td v-for="column in columns" :key="column.key" :class="{'catalog-numeric':column.kind==='number'}" :title="column.kind==='name'?title(item):objectMetric(item,column.key)?.value">
         <template v-if="column.kind==='name'"><ObjectTreeIcon class="catalog-object-icon" :node="item"/>{{ title(item) }}</template><template v-else>{{ value(item,column) }}</template>
        </td>
       </tr>
       </template></template>
+      <tr v-if="bottomSpace" class="catalog-spacer" aria-hidden="true"><td :colspan="columns.length" :style="{height:bottomSpace+'px'}"/></tr>
       <tr v-if="!rows.length" @contextmenu="node&&menu($event,node)"><td :colspan="columns.length" class="empty-grid"><div class="catalog-empty-state"><UiIcon :name="query.trim()?'search':'folder'"/><strong>{{busy?t('正在加载资源…'):t('无可见对象')}}</strong><UiToolButton v-if="query.trim()" icon="close" :label="t('清除搜索')" @click="clearSearch"/></div></td></tr>
     </tbody>
    </table>
@@ -252,7 +295,10 @@ function applyRename(){if(!selectedNode.value||!renameValue.value.trim())return;
 .catalog-column-resize{position:absolute;inset-block:0;inset-inline-end:0;width:7px;cursor:col-resize;touch-action:none;z-index:2}.catalog-column-resize:hover,.catalog-column-resize:focus-visible{background:var(--accent)}
 .object-list-table th button span{color:var(--accent)}
 .object-list-table td{height:29px;padding:4px 10px;white-space:nowrap;border-bottom:1px solid var(--border-soft);color:var(--text);overflow:hidden;text-overflow:ellipsis}
-.object-list-table tbody tr:nth-child(even){background:color-mix(in srgb,var(--panel-raised) 45%,var(--panel))}
+.object-list-table:not(.catalog-virtual) tbody tr:nth-child(even),.catalog-virtual tbody tr.virtual-even{background:color-mix(in srgb,var(--panel-raised) 45%,var(--panel))}
+.catalog-virtual tbody tr[data-catalog-id] td{box-sizing:border-box;height:30px;padding-block:3px;line-height:18px}
+.catalog-virtual tbody .catalog-spacer td{box-sizing:border-box;border:0;padding:0;line-height:0;background:transparent}
+.catalog-virtual tbody .catalog-spacer{pointer-events:none}
 .object-list-table tbody tr:hover,.object-list-table tbody tr.selected{background:var(--selected)}
 .object-list-table tbody tr[data-catalog-id]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .catalog-numeric{font-variant-numeric:tabular-nums;text-align:end}

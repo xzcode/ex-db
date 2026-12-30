@@ -1,5 +1,6 @@
 import { isQueryId,type QueryMode } from './saved-query'
 import { databaseCapabilities } from './database-capabilities'
+import {isExtendedSql} from './extended-sql'
 import {mysqlCategory,type MysqlCategory} from './mysql-catalog'
 import { mongoCategory, type MongoCategory } from './mongo-catalog'
 import type { DatabaseKind, ExplorerNode } from './types'
@@ -16,7 +17,7 @@ export function validWorkbenchTab(kind:DatabaseKind,tab:unknown,readOnly=false):
   const capabilities=databaseCapabilities(kind)
   if(tab===capabilities.editor)return capabilities.editor
   if(tab==='management'&&kind==='clickhouse'&&!readOnly)return 'management'
-  if(tab==='structure'&&capabilities.browser!=='keyspace'&&!readOnly)return 'structure'
+  if(tab==='structure'&&capabilities.browser!=='keyspace'&&(!readOnly||isExtendedSql(kind)))return 'structure'
   return 'data'
 }
 export function workspacePosition(node:ExplorerNode|undefined,tab:unknown,pinned=false):WorkspacePosition{

@@ -168,3 +168,42 @@ test('B14 Oracle-family generated metadata is mandatory, including ordinary DM S
     assert.equal(incomplete.objectCapabilities?.insert,false,kind);assert.equal(incomplete.objectCapabilities?.update,false,kind)
   }
 })
+
+test('B23 native structure review is read-only, bound to one object and refuses truncated native metadata',async()=>{
+ const native=new RecordingConnection(),base=native.query.bind(native)
+ let truncated=false
+ native.query=async request=>{
+  if(request.sql.includes('pg_catalog.pg_get_indexdef(x.indexrelid)')){
+   native.requests.push(request);assert.deepEqual(request.parameters,['public','items'])
+   return {...data(['owner','name','type','unique','primary','status','ready','definition'],[['public','items_pkey','btree',true,true,'VALID','READY','CREATE UNIQUE INDEX items_pkey ON public.items(id)']]),truncated}
+  }
+  if(request.sql.includes('pg_catalog.pg_get_constraintdef(c.oid,true)')){
+   native.requests.push(request);assert.deepEqual(request.parameters,['public','items'])
+   return data(['name','type','state','validation','deferrable','deferred','definition'],[['items_pk','PRIMARY KEY',null,'VALIDATED',false,false,'PRIMARY KEY (id)']])
+  }
+  return base(request)
+ }
+ const ops=new ExtendedSqlOperations(native,cfg()),operation={action:'nativeSql.structureReview',database:'public',entity:'items'} as const
+ const review=(await ops.execute(operation,read)).nativeStructureReview!
+ assert.equal(review.schema,'public');assert.equal(review.entity,'items');assert.equal(review.fields.rows[0]?.[4],null)
+ assert.deepEqual(review.indexes.rows[0]?.slice(0,5),['public','items_pkey','btree','true','true'])
+ assert.equal(review.constraints.rows[0]?.[2],null)
+ assert.equal(native.events[0],'BEGIN READ ONLY');assert.equal(native.events.at(-1),'ROLLBACK')
+ truncated=true
+ await assert.rejects(()=>ops.execute(operation,read),/METADATA_INCOMPLETE/)
+ assert.equal(native.events.at(-1),'ROLLBACK')
+ await ops.execute({action:'mysql.begin'},write)
+ const requests=native.requests.length
+ await assert.rejects(()=>ops.execute(operation,write),/TRANSACTION_ACTIVE/)
+ assert.equal(native.requests.length,requests)
+ await ops.execute({action:'mysql.rollback'},read)
+})
+
+test('B23 inaccessible view definition never masquerades as a replacement CREATE TABLE script',async()=>{
+ const native=new RecordingConnection(),ops=new ExtendedSqlOperations(native,cfg())
+ const response=await ops.execute({action:'mysql.inspect',database:'public',entity:'v_items'},read)
+ assert.equal(response.inspection?.kind,'view')
+ assert.equal(response.inspection?.definition,undefined)
+ assert.match(response.inspection?.definitionNote||'',/无法读取视图定义/)
+ assert.equal(native.events.at(-1),'ROLLBACK')
+})

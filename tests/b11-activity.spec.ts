@@ -136,3 +136,17 @@ test('B11 SQLite has no server activity action', async ({ page }) => {
   await expect(page.getByRole('button', { name: '会话监控', exact: true })).toHaveCount(0)
   expect(await page.evaluate(() => (window as any).__activityCalls.filter((call: any) => call.action === 'server.activityList'))).toEqual([])
 })
+
+test('B20 activity filter clears the inspected row when it becomes hidden', async ({ page }) => {
+  await installActivityBridge(page)
+  const dialog = await openActivity(page)
+  await dialog.getByRole('button', { name: '查看活动 42', exact: true }).click()
+  await expect(dialog.locator('.activity-details')).toContainText('42')
+  await dialog.getByLabel('活动能力筛选', { exact: true }).selectOption('protected')
+  await expect(dialog.locator('tbody tr')).toHaveCount(2)
+  await expect(dialog.getByText('选择活动查看详情', { exact: true })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: '确认终止', exact: true })).toBeDisabled()
+  await dialog.getByLabel('活动能力筛选', { exact: true }).selectOption('actionable')
+  await expect(dialog.locator('tbody tr')).toHaveCount(1)
+  await expect(dialog.getByText('选择活动查看详情', { exact: true })).toBeVisible()
+})

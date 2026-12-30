@@ -1,0 +1,26 @@
+const entries:Record<string,readonly [string,string]>={
+ '本页账户':['Accounts on this page','本頁帳戶'],
+ '活动能力筛选':['Activity capability filter','活動能力篩選'],
+ '全部活动':['All activity','全部活動'],
+ '可终止活动':['Terminable activity','可終止活動'],
+ '受保护活动':['Protected activity','受保護活動'],
+ '本页活动排序':['Sort current activity page','本頁活動排序'],
+ '服务端顺序':['Server order','伺服器順序'],
+ '耗时降序':['Elapsed time descending','耗時遞減'],
+ '本页活动':['Activities on this page','本頁活動'],
+ '当前筛选':['Visible results','目前篩選'],
+ '快照时间':['Snapshot time','快照時間'],
+ '搜索维护对象':['Find maintenance objects','搜尋維護物件'],
+ '筛选隐藏 {0} 个已选对象':['{0} selected objects hidden by filter','篩選隱藏 {0} 個已選物件'],
+ '选择可见对象':['Select visible objects','選取可見物件'],
+ '清除选择':['Clear selection','清除選取'],
+ '没有匹配的维护对象':['No matching maintenance objects','沒有符合的維護物件'],
+ '搜索本页程序对象':['Find program objects on this page','搜尋本頁程序物件'],
+ '本页对象':['Objects on this page','本頁物件'],
+ '对象定义已失效，请重新加载后继续。':['Object definition is stale. Reload before continuing.','物件定義已失效，請重新載入後繼續。'],
+ '搜索本页事件':['Find events on this page','搜尋本頁事件'],
+ '事件状态筛选':['Event status filter','事件狀態篩選'],
+ '已停用':['Disabled','已停用'],
+}
+export const adminEnglish=Object.fromEntries(Object.entries(entries).map(([key,value])=>[key,value[0]]))
+export const adminTraditional=Object.fromEntries(Object.entries(entries).map(([key,value])=>[key,value[1]]))

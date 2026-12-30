@@ -135,6 +135,7 @@ export interface OperationResult extends DataPreview {
   redisBinary?:import('./redis-binary').RedisBinaryPage
   databaseOptions?: import('./database-admin').DatabaseCreationOptions
   inspection?: ObjectInspection
+  nativeStructureReview?:import('./native-structure-review').NativeStructureReview
   totalRows?: string
   countLimited?: boolean
   columnTypes?: string[]
@@ -197,6 +198,7 @@ export interface SqlGridDelete {key:SqlRow;original:SqlRow}
 export interface SqlGridEdit extends SqlGridDelete {changes:SqlRow}
 export interface MongoGridEdit {original:string;document:string}
 export type MysqlOperation =
+  | import('./native-structure-review').NativeStructureReviewOperation
   | import('./schema-model-operations').SchemaModelOperation
   | import('./mysql-advanced').MysqlAdvancedOperation
   | import('./server-activity').ServerActivityOperation
@@ -414,6 +416,7 @@ export interface DbExAPI {
   listBackupHistory(id:string):Promise<import('./backup-history').BackupRecord[]>
   backupToolStatus(id:string):Promise<import('./native-backup').BackupToolStatus[]>
   verifyBackup(id:string,recordId:string):Promise<import('./backup-history').BackupRecord>
+  checkSqliteBackup(id:string,recordId:string):Promise<boolean>
   forgetBackup(id:string,recordId:string):Promise<void>
   restoreBackup(id:string,recordId:string,redisReplace?:boolean,mongoTarget?:import('./backup-history').MongoHistoryTarget):Promise<boolean>
   restoreSqliteFile(id:string):Promise<boolean>
